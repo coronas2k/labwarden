@@ -171,6 +171,9 @@ func TestBackupAndDBCheckCommands(t *testing.T) {
 	if code := runBackup(dataDir, nil, &out, &errBuf); code != 1 {
 		t.Fatalf("runBackup(no args) = %d, want 1", code)
 	}
+	if code := runBackup(dataDir, []string{"--help"}, &out, &errBuf); code != 1 {
+		t.Fatalf("runBackup(--help) = %d, want 1", code)
+	}
 	out.Reset()
 	errBuf.Reset()
 	bakPath := filepath.Join(t.TempDir(), "snap.db")
@@ -186,13 +189,18 @@ func TestBackupAndDBCheckCommands(t *testing.T) {
 
 	out.Reset()
 	errBuf.Reset()
-	if code := runDBCheck(dataDir, &out, &errBuf); code != 0 {
+	if code := runDBCheck(dataDir, []string{"extra"}, &out, &errBuf); code != 1 {
+		t.Fatalf("runDBCheck(extra) = %d, want 1", code)
+	}
+	out.Reset()
+	errBuf.Reset()
+	if code := runDBCheck(dataDir, nil, &out, &errBuf); code != 0 {
 		t.Fatalf("runDBCheck = %d (stderr=%s), want 0", code, errBuf.String())
 	}
 	if !strings.Contains(out.String(), `"ok": true`) {
 		t.Fatalf("runDBCheck stdout = %q", out.String())
 	}
-	if code := runDBCheck(t.TempDir(), &out, &errBuf); code != 1 {
+	if code := runDBCheck(t.TempDir(), nil, &out, &errBuf); code != 1 {
 		t.Fatalf("runDBCheck(missing) = %d, want 1", code)
 	}
 }

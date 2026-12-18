@@ -3314,3 +3314,92 @@ func TestCheckIntegrityDetectsCleanAndCorruptFK(t *testing.T) {
 		t.Fatalf("CheckDatabaseFile(corrupt-fk) = %+v, want OK=false ForeignKeyErrors=1", bad)
 	}
 }
+
+func TestRevivedRetiredTargetAfterV15NeedsReindex(t *testing.T) {
+	ctx := t.Context()
+	path := filepath.Join(t.TempDir(), "v14-retired.db")
+	raw, err := sql.Open("sqlite", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := raw.Exec(`CREATE TABLE schema_migrations (version INTEGER PRIMARY KEY)`); err != nil {
+		t.Fatal(err)
+	}
+	for i := 0; i < 14; i++ {
+		if _, err := raw.Exec(migrations[i]); err != nil {
+			t.Fatalf("apply migration %d: %v", i+1, err)
+		}
+		if _, err := raw.Exec(`INSERT INTO schema_migrations(version) VALUES (?)`, i+1); err != nil {
+			t.Fatalf("record migration %d: %v", i+1, err)
+		}
+	}
+	// Seed a retired target whose v14 target_sboms row still says indexed for sha-retired.
+	for _, stmt := range []string{
+		`INSERT INTO hosts(id, name, kind, first_seen, last_seen) VALUES (1, 'docker-h1', 'docker', '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z')`,
+		`INSERT INTO targets(id, host_id, name, type, first_seen, last_scanned, retired_at) VALUES (10, 1, 'nginx:1.25', 'image', '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z', '2026-01-02T00:00:00Z')`,
+		`INSERT INTO target_sboms(target_id, sha256, size_bytes, meta, received_at, pkgs_sha, pkgs_status, pkgs_error) VALUES (10, 'sha-retired', 100, '{}', '2026-01-01T00:00:00Z', 'sha-retired', 'indexed', '')`,
+		`INSERT INTO target_packages(target_id, seq, name, version, type, purl, location) VALUES (10, 0, 'nginx', '1.25', 'deb', 'pkg:deb/nginx@1.25', '/var/lib/dpkg')`,
+	} {
+		if _, err := raw.Exec(stmt); err != nil {
+			t.Fatalf("seed %s: %v", stmt, err)
+		}
+	}
+	raw.Close()
+
+	s, err := Open(path)
+	if err != nil {
+		t.Fatalf("Open(migrate v14->v15): %v", err)
+	}
+	defer s.Close()
+
+	// Revive the target by re-ingesting the same SBOM SHA; it must request re-indexing!
+	rep := fixture(t, "app-dir.json")
+	res, err := s.IngestReport(ctx, IngestMeta{
+		Host:     "docker-h1",
+		Kind:     "docker",
+		Target:   "nginx:1.25",
+		SBOMSHA:  "sha-retired",
+		SBOMSize: 100,
+	}, rep)
+	if err != nil {
+		t.Fatalf("IngestReport(revive): %v", err)
+	}
+	if !res.NeedsPackageIndex {
+		t.Fatalf("revived target NeedsPackageIndex = false, want true (package set was not migrated for retired targets)")
+	}
+}
+
+func TestDeleteHostPrunesOrphanSBOMPackagesImmediately(t *testing.T) {
+	ctx := t.Context()
+	s := openTest(t)
+	rep := fixture(t, "app-dir.json")
+	res, err := s.IngestReport(ctx, IngestMeta{
+		Host:     "vm-del-host",
+		Kind:     "vm",
+		Target:   "/",
+		SBOMSHA:  "sha-del-host",
+		SBOMSize: 123,
+	}, rep)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.ReplaceTargetPackages(ctx, res.TargetID, "sha-del-host", []PackageEntry{
+		{Name: "curl", Version: "8.0", Type: "deb"},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	var hostID int64
+	if err := s.r.QueryRowContext(ctx, `SELECT host_id FROM targets WHERE id=?`, res.TargetID).Scan(&hostID); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.DeleteHost(ctx, hostID); err != nil {
+		t.Fatal(err)
+	}
+	var setCount int
+	if err := s.r.QueryRowContext(ctx, `SELECT COUNT(*) FROM sbom_package_sets WHERE sha256='sha-del-host'`).Scan(&setCount); err != nil {
+		t.Fatal(err)
+	}
+	if setCount != 0 {
+		t.Fatalf("sbom_package_sets count after DeleteHost = %d, want 0", setCount)
+	}
+}

@@ -8,13 +8,14 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"strings"
 )
 
 // IntegrityReport summarizes a read-only SQLite health and integrity check.
 type IntegrityReport struct {
 	Path             string   `json:"path"`
 	OK               bool     `json:"ok"`
-	SchemaVersion    int      `json:"schema_version"`
+	SchemaVersion    int      `json:"schema_version,omitempty"`
 	PageSize         int64    `json:"page_size"`
 	PageCount        int64    `json:"page_count"`
 	FreelistCount    int64    `json:"freelist_count"`
@@ -161,6 +162,8 @@ func CheckDatabaseFile(ctx context.Context, dbPath string) (*IntegrityReport, er
 	var ver int
 	if err := db.QueryRowContext(ctx, `SELECT COALESCE(MAX(version), 0) FROM schema_migrations`).Scan(&ver); err == nil {
 		rep.SchemaVersion = ver
+	} else if !strings.Contains(err.Error(), "no such table") {
+		return nil, fmt.Errorf("schema_migrations: %w", err)
 	}
 
 	qrows, err := db.QueryContext(ctx, `PRAGMA quick_check`)

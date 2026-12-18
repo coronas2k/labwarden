@@ -46,7 +46,7 @@ func main() {
 		case "backup":
 			os.Exit(runBackup(env("LABWARDEN_DATA", "./data"), os.Args[2:], os.Stdout, os.Stderr))
 		case "db-check":
-			os.Exit(runDBCheck(env("LABWARDEN_DATA", "./data"), os.Stdout, os.Stderr))
+			os.Exit(runDBCheck(env("LABWARDEN_DATA", "./data"), os.Args[2:], os.Stdout, os.Stderr))
 		}
 	}
 	log := slog.New(slog.NewJSONHandler(os.Stdout, nil))
@@ -332,8 +332,10 @@ func startHousekeeping(ctx context.Context, st *store.Store, log *slog.Logger, a
 // not forgotten.
 func housekeeping(ctx context.Context, st *store.Store, log *slog.Logger, authOff bool) {
 	keep, _ := strconv.Atoi(env("LABWARDEN_EVENT_RETENTION", "50000"))
-	scanKeepDays, err := strconv.Atoi(env("LABWARDEN_SCAN_RETENTION_DAYS", "90"))
-	if err != nil {
+	rawScanKeep := env("LABWARDEN_SCAN_RETENTION_DAYS", "90")
+	scanKeepDays, err := strconv.Atoi(rawScanKeep)
+	if err != nil || scanKeepDays < 0 {
+		log.Warn("invalid LABWARDEN_SCAN_RETENTION_DAYS, using default 90", "value", rawScanKeep)
 		scanKeepDays = 90
 	}
 	t := time.NewTicker(time.Hour)

@@ -8,13 +8,14 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
 
 	"github.com/coronas2k/labwarden/server/internal/store"
 )
 
 func runBackup(dataDir string, args []string, stdout, stderr io.Writer) int {
-	if len(args) != 1 || args[0] == "" {
+	if len(args) != 1 || args[0] == "" || strings.HasPrefix(args[0], "-") {
 		fmt.Fprintln(stderr, "usage: labwarden backup <output-path>")
 		return 1
 	}
@@ -39,7 +40,11 @@ func runBackup(dataDir string, args []string, stdout, stderr io.Writer) int {
 	return 0
 }
 
-func runDBCheck(dataDir string, stdout, stderr io.Writer) int {
+func runDBCheck(dataDir string, args []string, stdout, stderr io.Writer) int {
+	if len(args) != 0 {
+		fmt.Fprintln(stderr, "usage: labwarden db-check")
+		return 1
+	}
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 	defer cancel()
 	candidates := []struct {

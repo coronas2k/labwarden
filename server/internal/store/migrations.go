@@ -465,6 +465,10 @@ JOIN target_sboms ts ON ts.target_id = tp.target_id
 JOIN targets t ON t.id = ts.target_id
 WHERE t.retired_at IS NULL AND ts.pkgs_status = 'indexed' AND ts.pkgs_sha <> '';
 
+UPDATE target_sboms
+SET pkgs_sha = '', pkgs_status = 'pending', pkgs_error = ''
+WHERE target_id IN (SELECT id FROM targets WHERE retired_at IS NOT NULL);
+
 DROP TABLE target_packages;
 ANALYZE;
 `,

@@ -36,15 +36,15 @@ func upsertTargetSBOM(ctx context.Context, q sqlQueryer, targetID int64, sha str
 		ON CONFLICT(target_id) DO UPDATE SET
 		  sha256=excluded.sha256, size_bytes=excluded.size_bytes, meta=excluded.meta, received_at=excluded.received_at,
 		  pkgs_sha=CASE
-		    WHEN target_sboms.pkgs_sha=excluded.sha256 AND target_sboms.pkgs_status='indexed' THEN target_sboms.pkgs_sha
 		    WHEN EXISTS(SELECT 1 FROM sbom_package_sets WHERE sha256=excluded.sha256) THEN excluded.sha256
-		    ELSE target_sboms.pkgs_sha END,
+		    WHEN EXISTS(SELECT 1 FROM sbom_package_sets WHERE sha256=target_sboms.pkgs_sha) THEN target_sboms.pkgs_sha
+		    ELSE '' END,
 		  pkgs_status=CASE
-		    WHEN (target_sboms.pkgs_sha=excluded.sha256 AND target_sboms.pkgs_status='indexed')
-		      OR EXISTS(SELECT 1 FROM sbom_package_sets WHERE sha256=excluded.sha256)
-		    THEN 'indexed' ELSE 'pending' END,
+		    WHEN EXISTS(SELECT 1 FROM sbom_package_sets WHERE sha256=excluded.sha256) THEN 'indexed'
+		    ELSE 'pending' END,
 		  pkgs_error=CASE
 		    WHEN target_sboms.pkgs_sha=excluded.sha256 AND target_sboms.pkgs_status='indexed'
+		      AND EXISTS(SELECT 1 FROM sbom_package_sets WHERE sha256=excluded.sha256)
 		    THEN target_sboms.pkgs_error ELSE '' END
 		RETURNING pkgs_status <> 'indexed' OR pkgs_sha <> sha256`,
 		targetID, sha, size, string(meta), ts, sha, sha, sha).Scan(&needsIndex)
