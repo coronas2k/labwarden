@@ -372,7 +372,10 @@ func (s *Store) ListPackages(ctx context.Context, f PackageFilter, p Page) (*Pac
 
 func (s *Store) PackageEcosystems(ctx context.Context) ([]string, error) {
 	return s.strings(ctx, `SELECT DISTINCT sp.type FROM sbom_packages sp
-		JOIN target_sboms ts ON ts.pkgs_sha=sp.sha256 AND ts.pkgs_status='indexed' AND ts.pkgs_sha=ts.sha256
-		JOIN targets t ON t.id=ts.target_id AND t.retired_at IS NULL
-		WHERE sp.type<>'' ORDER BY sp.type`)
+		WHERE sp.type<>'' AND sp.sha256 IN (
+			SELECT ts.pkgs_sha FROM target_sboms ts
+			JOIN targets t ON t.id=ts.target_id AND t.retired_at IS NULL
+			WHERE ts.pkgs_status='indexed' AND ts.pkgs_sha=ts.sha256 AND ts.pkgs_sha<>''
+		)
+		ORDER BY sp.type`)
 }
