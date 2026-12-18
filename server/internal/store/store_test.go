@@ -3150,3 +3150,70 @@ func TestSBOMPackagesSharedAndGarbageCollected(t *testing.T) {
 		t.Fatalf("sbom_packages after prune = %d (err %v), want 0", pkgRows, err)
 	}
 }
+
+func TestPruneScansPreservesLatestTwoAndRespectsCutoff(t *testing.T) {
+	ctx := t.Context()
+	s := openTest(t)
+	rep := fixture(t, "app-dir.json")
+
+	// Target 1: 4 chronological old scans (>90d ago) followed by 1 recent scan.
+	// Expected after PruneScans(90): 3 oldest deleted; 2 newest (1 old + 1 recent) survive for ScanDiff.
+	r1, err := s.IngestReport(ctx, IngestMeta{Host: "vm-prune-1", Kind: "vm"}, rep)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var host1ID int64
+	if err := s.r.QueryRowContext(ctx, `SELECT host_id FROM targets WHERE id=?`, r1.TargetID).Scan(&host1ID); err != nil {
+		t.Fatal(err)
+	}
+	oldTS := time.Now().UTC().AddDate(0, 0, -120).Format(time.RFC3339)
+	if _, err := s.w.ExecContext(ctx, `UPDATE scans SET received_at=?, scanned_at=? WHERE id=?`, oldTS, oldTS, r1.ScanID); err != nil {
+		t.Fatal(err)
+	}
+	for range 3 {
+		if _, err := s.w.ExecContext(ctx, `INSERT INTO scans(target_id, host_id, source, scanned_at, received_at) VALUES(?, ?, 'agent', ?, ?)`,
+			r1.TargetID, host1ID, oldTS, oldTS); err != nil {
+			t.Fatal(err)
+		}
+	}
+	r1Latest, err := s.IngestReport(ctx, IngestMeta{Host: "vm-prune-1", Kind: "vm"}, rep)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Target 2 (stale host): ONLY 2 scans, both older than 90 days.
+	// Both must be preserved so latest_scan_id and ScanDiff remain intact.
+	r2, err := s.IngestReport(ctx, IngestMeta{Host: "vm-prune-stale", Kind: "vm"}, rep)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.IngestReport(ctx, IngestMeta{Host: "vm-prune-stale", Kind: "vm"}, rep); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.w.ExecContext(ctx, `UPDATE scans SET received_at=?, scanned_at=? WHERE target_id=?`, oldTS, oldTS, r2.TargetID); err != nil {
+		t.Fatal(err)
+	}
+
+	// keepDays <= 0 disables pruning.
+	if n, err := s.PruneScans(ctx, 0); err != nil || n != 0 {
+		t.Fatalf("PruneScans(0) = (%d, %v), want (0, nil)", n, err)
+	}
+
+	// Prune older than 90 days: target 1 loses 3 oldest scans (keeping 1 old + 1 recent),
+	// target 2 keeps both of its 2 old scans.
+	pruned, err := s.PruneScans(ctx, 90)
+	if err != nil || pruned != 3 {
+		t.Fatalf("PruneScans(90) = (%d, %v), want (3, nil)", pruned, err)
+	}
+	var t1Count, t2Count int
+	if err := s.r.QueryRowContext(ctx, `SELECT COUNT(*) FROM scans WHERE target_id=?`, r1.TargetID).Scan(&t1Count); err != nil || t1Count != 2 {
+		t.Fatalf("target 1 remaining scans = %d (err %v), want 2", t1Count, err)
+	}
+	if err := s.r.QueryRowContext(ctx, `SELECT COUNT(*) FROM scans WHERE target_id=?`, r2.TargetID).Scan(&t2Count); err != nil || t2Count != 2 {
+		t.Fatalf("stale target 2 remaining scans = %d (err %v), want 2", t2Count, err)
+	}
+	var latestExists int
+	if err := s.r.QueryRowContext(ctx, `SELECT COUNT(*) FROM scans WHERE id=?`, r1Latest.ScanID).Scan(&latestExists); err != nil || latestExists != 1 {
+		t.Fatalf("latest_scan_id %d missing after PruneScans", r1Latest.ScanID)
+	}
+}

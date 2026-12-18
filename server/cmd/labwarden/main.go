@@ -325,6 +325,10 @@ func startHousekeeping(ctx context.Context, st *store.Store, log *slog.Logger, a
 // not forgotten.
 func housekeeping(ctx context.Context, st *store.Store, log *slog.Logger, authOff bool) {
 	keep, _ := strconv.Atoi(env("LABWARDEN_EVENT_RETENTION", "50000"))
+	scanKeepDays, err := strconv.Atoi(env("LABWARDEN_SCAN_RETENTION_DAYS", "90"))
+	if err != nil {
+		scanKeepDays = 90
+	}
 	t := time.NewTicker(time.Hour)
 	defer t.Stop()
 	dirty := time.NewTicker(30 * time.Second)
@@ -338,6 +342,16 @@ func housekeeping(ctx context.Context, st *store.Store, log *slog.Logger, authOf
 		}
 		if err := st.PruneEvents(ctx, keep); err != nil && ctx.Err() == nil {
 			log.Error("prune events", "err", err)
+		}
+		if n, err := st.PruneScans(ctx, scanKeepDays); err != nil && ctx.Err() == nil {
+			log.Error("prune scans", "err", err)
+		} else if n > 0 {
+			log.Info("pruned old scans", "count", n, "keep_days", scanKeepDays)
+		}
+		if n, err := st.PruneOrphanSBOMPackages(ctx); err != nil && ctx.Err() == nil {
+			log.Error("prune orphan sbom packages", "err", err)
+		} else if n > 0 {
+			log.Info("pruned orphan sbom package sets", "count", n)
 		}
 		if err := st.PruneSessions(ctx, api.SessionIdleTimeout); err != nil && ctx.Err() == nil {
 			log.Error("prune sessions", "err", err)
