@@ -28,15 +28,26 @@ func upsertTargetSBOM(ctx context.Context, q sqlQueryer, targetID int64, sha str
 		return false, err
 	}
 	var needsIndex bool
-	err = q.QueryRowContext(ctx, `INSERT INTO target_sboms(target_id, sha256, size_bytes, meta, received_at)
-		VALUES(?,?,?,?,?) ON CONFLICT(target_id) DO UPDATE SET
+	err = q.QueryRowContext(ctx, `INSERT INTO target_sboms(target_id, sha256, size_bytes, meta, received_at, pkgs_sha, pkgs_status, pkgs_error)
+		VALUES(?,?,?,?,?,
+		  CASE WHEN EXISTS(SELECT 1 FROM sbom_package_sets WHERE sha256=?) THEN ? ELSE '' END,
+		  CASE WHEN EXISTS(SELECT 1 FROM sbom_package_sets WHERE sha256=?) THEN 'indexed' ELSE 'pending' END,
+		  '')
+		ON CONFLICT(target_id) DO UPDATE SET
 		  sha256=excluded.sha256, size_bytes=excluded.size_bytes, meta=excluded.meta, received_at=excluded.received_at,
-		  pkgs_status=CASE WHEN target_sboms.pkgs_sha=excluded.sha256 AND target_sboms.pkgs_status='indexed'
+		  pkgs_sha=CASE
+		    WHEN target_sboms.pkgs_sha=excluded.sha256 AND target_sboms.pkgs_status='indexed' THEN target_sboms.pkgs_sha
+		    WHEN EXISTS(SELECT 1 FROM sbom_package_sets WHERE sha256=excluded.sha256) THEN excluded.sha256
+		    ELSE target_sboms.pkgs_sha END,
+		  pkgs_status=CASE
+		    WHEN (target_sboms.pkgs_sha=excluded.sha256 AND target_sboms.pkgs_status='indexed')
+		      OR EXISTS(SELECT 1 FROM sbom_package_sets WHERE sha256=excluded.sha256)
 		    THEN 'indexed' ELSE 'pending' END,
-		  pkgs_error=CASE WHEN target_sboms.pkgs_sha=excluded.sha256 AND target_sboms.pkgs_status='indexed'
+		  pkgs_error=CASE
+		    WHEN target_sboms.pkgs_sha=excluded.sha256 AND target_sboms.pkgs_status='indexed'
 		    THEN target_sboms.pkgs_error ELSE '' END
 		RETURNING pkgs_status <> 'indexed' OR pkgs_sha <> sha256`,
-		targetID, sha, size, string(meta), ts).Scan(&needsIndex)
+		targetID, sha, size, string(meta), ts, sha, sha, sha).Scan(&needsIndex)
 	return needsIndex, err
 }
 

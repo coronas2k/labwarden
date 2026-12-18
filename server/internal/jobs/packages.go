@@ -41,6 +41,11 @@ func (w *indexPackagesWorker) Work(ctx context.Context, job *river.Job[IndexPack
 	if q.sboms == nil {
 		return errors.New("sbom storage is not configured")
 	}
+	if cached, err := q.st.MarkTargetPackagesIndexedIfCached(ctx, a.TargetID, a.SHA256); err != nil {
+		return err
+	} else if cached {
+		return nil
+	}
 	mb := q.cfg.MaxReportMB
 	if mb <= 0 {
 		mb = 256

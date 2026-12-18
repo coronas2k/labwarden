@@ -390,14 +390,13 @@ func (s *Store) CompleteRunWithImages(ctx context.Context, m IngestMeta, status 
 		}
 		retired, _ = res.RowsAffected()
 		if retired > 0 {
-			// Forget the indexed SHA too: the same SBOM must be indexed again
-			// if the target comes back after its package rows are gone.
-			if _, err := tx.ExecContext(ctx, `DELETE FROM target_packages WHERE target_id IN
-				(SELECT id FROM targets WHERE host_id=? AND retired_at IS NOT NULL)`, hostID); err != nil {
-				return 0, err
-			}
+			// Forget the indexed SHA on retired targets and reclaim any
+			// sbom_package_sets no longer referenced by a live target.
 			if _, err := tx.ExecContext(ctx, `UPDATE target_sboms SET pkgs_sha='', pkgs_status='pending', pkgs_error=''
 				WHERE target_id IN (SELECT id FROM targets WHERE host_id=? AND retired_at IS NOT NULL)`, hostID); err != nil {
+				return 0, err
+			}
+			if _, err := pruneOrphanSBOMPackagesTx(ctx, tx); err != nil {
 				return 0, err
 			}
 			// Containers still running under a retired target's image lose

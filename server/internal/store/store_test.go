@@ -353,7 +353,7 @@ func TestPackageIndexLifecycle(t *testing.T) {
 			t.Fatalf("index status = %+v, %v; want %+v", got, err, want)
 		}
 		var n int
-		if err := s.r.QueryRowContext(ctx, `SELECT COUNT(*) FROM target_packages`).Scan(&n); err != nil || n != rows {
+		if err := s.r.QueryRowContext(ctx, `SELECT COUNT(*) FROM sbom_packages`).Scan(&n); err != nil || n != rows {
 			t.Fatalf("stored packages = %d, %v; want %d", n, err, rows)
 		}
 	}
@@ -472,7 +472,7 @@ func TestPackageExactLookupPlan(t *testing.T) {
 		}
 		t.Log(detail)
 		// The four-column membership probe in active is not the outer lookup.
-		if strings.Contains(detail, "SEARCH tp") && strings.Contains(detail, "target_packages_name (name=? AND version=?)") {
+		if strings.Contains(detail, "SEARCH sp") && strings.Contains(detail, "sbom_packages_name (name=? AND version=?)") {
 			found = true
 		}
 	}
@@ -2627,6 +2627,7 @@ func TestMigrateV13ToCurrent(t *testing.T) {
 		`INSERT INTO scans(id, target_id, host_id, scanned_at, received_at) VALUES (100, 10, 1, '` + ts + `', '` + ts + `')`,
 		`INSERT INTO vulns(id, severity, first_seen, updated_at) VALUES ('CVE-1', 'High', '` + ts + `', '` + ts + `')`,
 		`INSERT INTO findings(scan_id, vuln_id, severity, sev_rank, pkg_name, pkg_version, pkg_type, location, fix_state, first_seen) VALUES (100, 'CVE-1', 'High', 4, 'openssl', '3.0', 'deb', '/usr/lib', 'fixed', '` + ts + `')`,
+		`INSERT INTO target_sboms(target_id, sha256, size_bytes, meta, received_at, pkgs_sha, pkgs_status) VALUES (10, 'sha-v13', 100, '{}', '` + ts + `', 'sha-v13', 'indexed')`,
 		`INSERT INTO target_packages(target_id, seq, name, version, type) VALUES (10, 0, 'openssl', '3.0', 'deb')`,
 		`INSERT INTO notify_pending(host_id, host, target_id, target, kind, vuln_id, severity, pkg_name, pkg_version, created_at)
 			VALUES (1, 'vm-1', 10, '/', 'scan', 'CVE-1', 'High', 'openssl', '3.0', '` + ts + `')`,
@@ -2653,7 +2654,7 @@ func TestMigrateV13ToCurrent(t *testing.T) {
 	if err := s.r.QueryRowContext(ctx, `SELECT MAX(version) FROM schema_migrations`).Scan(&ver); err != nil || ver < 14 {
 		t.Fatalf("schema version = %d (err %v), want >= 14", ver, err)
 	}
-	for _, tbl := range []string{"hosts", "targets", "scans", "findings", "target_packages", "notify_pending", "sessions", "events"} {
+	for _, tbl := range []string{"hosts", "targets", "scans", "findings", "sbom_packages", "notify_pending", "sessions", "events"} {
 		var n int
 		if err := s.r.QueryRowContext(ctx, `SELECT COUNT(*) FROM `+tbl).Scan(&n); err != nil || n != 1 {
 			t.Fatalf("%s count = %d (err %v), want 1", tbl, n, err)
@@ -2664,7 +2665,9 @@ func TestMigrateV13ToCurrent(t *testing.T) {
 		"scans_received",
 		"findings_scan_key",
 		"findings_pkg_lookup",
-		"target_packages_type",
+		"sbom_packages_name",
+		"sbom_packages_type",
+		"target_sboms_pkgs_sha",
 		"notify_pending_host",
 		"notify_pending_target",
 		"sessions_last_seen",
@@ -2735,9 +2738,9 @@ func TestQueryPlansUseMigration14Indexes(t *testing.T) {
 			wantIndex: "scans_received",
 		},
 		{
-			name:      "target_packages distinct ecosystems",
-			query:     `SELECT DISTINCT type FROM target_packages WHERE type <> '' ORDER BY type`,
-			wantIndex: "target_packages_type",
+			name:      "sbom_packages distinct ecosystems",
+			query:     `SELECT DISTINCT type FROM sbom_packages WHERE type <> '' ORDER BY type`,
+			wantIndex: "sbom_packages_type",
 		},
 		{
 			name:      "live targets by latest_scan_id",
@@ -3014,5 +3017,136 @@ func TestStreamFindingsSnapshotAndCancellation(t *testing.T) {
 		return nil
 	}); !errors.Is(err, context.Canceled) || seen != 1 {
 		t.Fatalf("canceled stream = (%v, seen=%d), want (context.Canceled, 1)", err, seen)
+	}
+}
+
+func TestMigrateV14ToV15DeduplicatesPackages(t *testing.T) {
+	ctx := t.Context()
+	dbPath := filepath.Join(t.TempDir(), "v14.db")
+	raw, err := sql.Open("sqlite", dbPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := raw.Exec(`CREATE TABLE schema_migrations (version INTEGER PRIMARY KEY)`); err != nil {
+		t.Fatal(err)
+	}
+	for i := range 14 {
+		if _, err := raw.Exec(migrations[i]); err != nil {
+			t.Fatalf("seed migration %d: %v", i+1, err)
+		}
+		if _, err := raw.Exec(`INSERT INTO schema_migrations(version) VALUES (?)`, i+1); err != nil {
+			t.Fatal(err)
+		}
+	}
+	ts := "2026-01-15T12:00:00Z"
+	seeds := []string{
+		`INSERT INTO hosts(id, name, kind, grp, first_seen, last_seen) VALUES (1, 'docker-1', 'docker', 'lab', '` + ts + `', '` + ts + `')`,
+		`INSERT INTO hosts(id, name, kind, grp, first_seen, last_seen) VALUES (2, 'docker-2', 'docker', 'lab', '` + ts + `', '` + ts + `')`,
+		`INSERT INTO targets(id, host_id, name, type, first_seen, last_scanned) VALUES (10, 1, 'nginx:1', 'image', '` + ts + `', '` + ts + `')`,
+		`INSERT INTO targets(id, host_id, name, type, first_seen, last_scanned) VALUES (11, 2, 'nginx:1', 'image', '` + ts + `', '` + ts + `')`,
+		`INSERT INTO targets(id, host_id, name, type, first_seen, last_scanned) VALUES (12, 2, 'redis:7', 'image', '` + ts + `', '` + ts + `')`,
+		`INSERT INTO target_sboms(target_id, sha256, size_bytes, meta, received_at, pkgs_sha, pkgs_status) VALUES (10, 'sha-nginx', 100, '{}', '` + ts + `', 'sha-nginx', 'indexed')`,
+		`INSERT INTO target_sboms(target_id, sha256, size_bytes, meta, received_at, pkgs_sha, pkgs_status) VALUES (11, 'sha-nginx', 100, '{}', '` + ts + `', 'sha-nginx', 'indexed')`,
+		`INSERT INTO target_sboms(target_id, sha256, size_bytes, meta, received_at, pkgs_sha, pkgs_status) VALUES (12, 'sha-redis', 100, '{}', '` + ts + `', 'sha-redis', 'indexed')`,
+		`INSERT INTO target_packages(target_id, seq, name, version, type, purl, location) VALUES (10, 1, 'openssl', '3.0', 'deb', 'pkg:deb/openssl@3.0', '/var/lib/dpkg')`,
+		`INSERT INTO target_packages(target_id, seq, name, version, type, purl, location) VALUES (11, 1, 'openssl', '3.0', 'deb', 'pkg:deb/openssl@3.0', '/var/lib/dpkg')`,
+		`INSERT INTO target_packages(target_id, seq, name, version, type, purl, location) VALUES (12, 1, 'musl', '1.2', 'apk', 'pkg:apk/musl@1.2', '/lib/apk')`,
+	}
+	for _, stmt := range seeds {
+		if _, err := raw.Exec(stmt); err != nil {
+			t.Fatalf("seed: %v\n%s", err, stmt)
+		}
+	}
+	if err := raw.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	s, err := Open(dbPath)
+	if err != nil {
+		t.Fatalf("migrate v14 -> current: %v", err)
+	}
+	defer s.Close()
+
+	var ver int
+	if err := s.r.QueryRowContext(ctx, `SELECT MAX(version) FROM schema_migrations`).Scan(&ver); err != nil || ver < 15 {
+		t.Fatalf("schema version = %d (err %v), want >= 15", ver, err)
+	}
+	var oldExists int
+	if err := s.r.QueryRowContext(ctx, `SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name='target_packages'`).Scan(&oldExists); err != nil || oldExists != 0 {
+		t.Fatalf("target_packages should be dropped, count=%d err=%v", oldExists, err)
+	}
+	var rows int
+	if err := s.r.QueryRowContext(ctx, `SELECT COUNT(*) FROM sbom_packages`).Scan(&rows); err != nil || rows != 2 {
+		t.Fatalf("deduplicated sbom_packages rows = %d (err %v), want 2", rows, err)
+	}
+	list, err := s.ListPackages(ctx, PackageFilter{Name: "openssl"}, Page{Page: 1, Size: 10})
+	if err != nil || list.Total != 1 || list.Items[0].Hosts != 2 || len(list.Items[0].Targets) != 2 {
+		t.Fatalf("ListPackages(openssl) after v15 migration = %+v, %v; want 2 hosts/targets", list, err)
+	}
+}
+
+func TestSBOMPackagesSharedAndGarbageCollected(t *testing.T) {
+	ctx := t.Context()
+	s := openTest(t)
+	rep := fixture(t, "app-dir.json")
+	sha := strings.Repeat("a", 64)
+
+	m1 := IngestMeta{Host: "docker-a", Kind: "docker", Target: "nginx:1", SBOMSHA: sha, SBOMSize: 100}
+	r1, err := s.IngestReport(ctx, m1, rep)
+	if err != nil || !r1.NeedsPackageIndex {
+		t.Fatalf("host 1 ingest = (%+v, %v), want NeedsPackageIndex=true", r1, err)
+	}
+	ok, err := s.ReplaceTargetPackages(ctx, r1.TargetID, sha, []PackageEntry{
+		{Name: "openssl", Version: "3.0", Type: "deb", Location: "/var/lib/dpkg"},
+		{Name: "zlib", Version: "1.3", Type: "deb", Location: "/var/lib/dpkg"},
+	})
+	if err != nil || !ok {
+		t.Fatalf("ReplaceTargetPackages host 1 = (%v, %v)", ok, err)
+	}
+
+	// Second host ingesting the exact same SBOM SHA reuses sbom_packages immediately.
+	m2 := IngestMeta{Host: "docker-b", Kind: "docker", Target: "nginx:1", SBOMSHA: sha, SBOMSize: 100}
+	r2, err := s.IngestReport(ctx, m2, rep)
+	if err != nil || r2.NeedsPackageIndex {
+		t.Fatalf("host 2 ingest with cached SHA = (%+v, %v), want NeedsPackageIndex=false", r2, err)
+	}
+	var pkgRows int
+	if err := s.r.QueryRowContext(ctx, `SELECT COUNT(*) FROM sbom_packages`).Scan(&pkgRows); err != nil || pkgRows != 2 {
+		t.Fatalf("sbom_packages rows = %d (err %v), want 2 (deduplicated)", pkgRows, err)
+	}
+	list, err := s.ListPackages(ctx, PackageFilter{Name: "openssl"}, Page{Page: 1, Size: 10})
+	if err != nil || list.Total != 1 || list.Items[0].Hosts != 2 {
+		t.Fatalf("ListPackages across shared hosts = %+v, %v; want Hosts=2", list, err)
+	}
+
+	// Retiring host 1 must preserve shared packages for live host 2.
+	if _, err := s.CompleteRun(ctx, m1, "ok", []string{}); err != nil {
+		t.Fatal(err)
+	}
+	list, err = s.ListPackages(ctx, PackageFilter{Name: "openssl"}, Page{Page: 1, Size: 10})
+	if err != nil || list.Total != 1 || list.Items[0].Hosts != 1 {
+		t.Fatalf("ListPackages after retiring host 1 = %+v, %v; want Hosts=1", list, err)
+	}
+
+	// Retiring host 2 leaves no live reference; packages are reclaimed.
+	if _, err := s.CompleteRun(ctx, m2, "ok", []string{}); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.r.QueryRowContext(ctx, `SELECT COUNT(*) FROM sbom_packages`).Scan(&pkgRows); err != nil || pkgRows != 0 {
+		t.Fatalf("sbom_packages after retiring last holder = %d (err %v), want 0", pkgRows, err)
+	}
+
+	// Explicit PruneOrphanSBOMPackages reclaims any orphaned SHA left behind by a direct delete.
+	if _, err := s.w.ExecContext(ctx, `INSERT INTO sbom_package_sets(sha256) VALUES ('orphan-sha')`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.w.ExecContext(ctx, `INSERT INTO sbom_packages(sha256, seq, name, version, type) VALUES ('orphan-sha', 1, 'old', '1.0', 'deb')`); err != nil {
+		t.Fatal(err)
+	}
+	if n, err := s.PruneOrphanSBOMPackages(ctx); err != nil || n != 1 {
+		t.Fatalf("PruneOrphanSBOMPackages = (%d, %v), want (1, nil)", n, err)
+	}
+	if err := s.r.QueryRowContext(ctx, `SELECT COUNT(*) FROM sbom_packages`).Scan(&pkgRows); err != nil || pkgRows != 0 {
+		t.Fatalf("sbom_packages after prune = %d (err %v), want 0", pkgRows, err)
 	}
 }
