@@ -14,11 +14,15 @@ docker compose cp "labwarden:/data/tmp/labwarden-$(date +%F).db" ./backups/
 docker compose exec labwarden rm -f "/data/tmp/labwarden-$(date +%F).db"
 ```
 
+Note that `/data/tmp` is cleared whenever the server starts, so always copy the backup file off the volume immediately instead of storing backups there.
+
 Verify database health and WAL/freelist sizes at any time with a read-only integrity check:
 
 ```bash
 docker compose exec labwarden labwarden db-check
 ```
+
+Both `labwarden backup` and `labwarden db-check` open the database read-only. If the container was killed uncleanly (for example `kill -9` or an OOM) leaving an unrecovered WAL file, start the server once to recover the WAL before running either command.
 
 ### Full volume backup (includes SBOMs and session key)
 

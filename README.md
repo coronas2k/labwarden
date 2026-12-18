@@ -69,7 +69,7 @@ Settings are optional. They go in a `.env` file next to `docker-compose.yml`; [`
 | **Image updates** | The server checks every running image against its registry once a day (`LABWARDEN_IMAGE_CHECK_INTERVAL`), and a new image within minutes of the agent run that reports it. Per repository that is one tag list and one `HEAD` per running tag; Docker Hub does not count `HEAD` requests as pulls. One registry request runs at a time, a rate limit (`429`) stops the check of that repository until the next round, and a restart only checks repositories that are due. **Images → Check now** checks everything at once. |
 | **Grype DB** | Only the server has it (about 3.4 GB). It checks for a new one once a day at `LABWARDEN_DB_UPDATE_AT`, downloads it next to the live copy and swaps it in, so there is never a second download and scans never wait. A new DB queues a re-match of every stored SBOM. Settings → System shows the build date, the next update and the last re-match, with **Update DB now** and **Re-match all now** buttons. Agents need no DB and no internet access. |
 
-**Sizing.** Measured on 6 CPUs and 8 GB of RAM: the queue picks a job up within about 100 ms (p99) and handles about 300 jobs a second, so Grype is the limit. Matching an SBOM takes 1–2.5 s once the DB is in memory, with about 115 MB per Grype process. The first matches after a restart or a new DB take longer (up to about 25 s for a full VM) while the DB is read from disk. With `LABWARDEN_SCAN_WORKERS=2`, re-matching 500 targets takes about 10 minutes.
+**Sizing.** Measured on 6 CPUs and 8 GB of RAM: River (`queue.db`) polls the scan queue every 500 ms and batches fan-out inserts, so Grype is the limit. Matching an SBOM takes 1–2.5 s once the DB is in memory, with about 115 MB per Grype process. The first matches after a restart or a new DB take longer (up to about 25 s for a full VM) while the DB is read from disk. With `LABWARDEN_SCAN_WORKERS=2`, re-matching 500 targets takes about 10 minutes.
 
 **Agent cost.** A run is a burst, then nothing until the next one. Measured on 6 CPUs with Syft 1.57 and the agent's defaults (no file hashes, `GOGC=50` for Syft):
 
@@ -164,6 +164,7 @@ Agent options (environment variables, or `/etc/labwarden/agent.env` on VMs):
 | `LABWARDEN_SCAN_WORKERS` | `2` | Grype processes run at once (about 115 MB each) |
 | `LABWARDEN_QUEUE_MAX` | `1000` | When this many scan jobs are waiting, SBOM uploads get `503` and stay in the agent's spool. Inventory and maintenance jobs do not count |
 | `LABWARDEN_EVENT_RETENTION` | `50000` | Number of log events kept |
+| `LABWARDEN_SCAN_RETENTION_DAYS` | `90` | Days of scan history kept (`0` disables pruning; always keeps at least the latest 2 scans per target so scan diffs and stale hosts stay intact) |
 | `LABWARDEN_METRICS` | `off` | `bearer` serves a Prometheus text exposition (0.0.4) on `GET /metrics` behind `Authorization: Bearer`; anything else answers `404`. Session cookies are never accepted, so point a scraper's bearer token at it |
 | `LABWARDEN_METRICS_TOKEN` | | Optional dedicated bearer token for `/metrics` (at least 16 characters, must not start with `vxr_`, never logged or shown). A read-only `vxr_` API token works too |
 | `LABWARDEN_SCHEDULER` | `true` | Central registry scans |
