@@ -3217,3 +3217,100 @@ func TestPruneScansPreservesLatestTwoAndRespectsCutoff(t *testing.T) {
 		t.Fatalf("latest_scan_id %d missing after PruneScans", r1Latest.ScanID)
 	}
 }
+
+func TestBackupToProducesValidCompactedCopyUnderConcurrentWrites(t *testing.T) {
+	ctx := t.Context()
+	s := openTest(t)
+	rep := fixture(t, "app-dir.json")
+	if _, err := s.IngestReport(ctx, IngestMeta{Host: "vm-bak-1", Kind: "vm"}, rep); err != nil {
+		t.Fatal(err)
+	}
+
+	// Concurrent writes while BackupTo runs must not fail either side.
+	done := make(chan struct{})
+	errCh := make(chan error, 1)
+	go func() {
+		defer close(done)
+		for i := range 10 {
+			if err := s.AddEvent(ctx, Event{Level: "info", Source: "test", Message: fmt.Sprintf("evt-%d", i)}); err != nil {
+				errCh <- err
+				return
+			}
+		}
+	}()
+
+	dst := filepath.Join(t.TempDir(), "backup.db")
+	if err := s.BackupTo(ctx, dst); err != nil {
+		t.Fatalf("BackupTo: %v", err)
+	}
+	<-done
+	select {
+	case err := <-errCh:
+		t.Fatalf("concurrent write failed during BackupTo: %v", err)
+	default:
+	}
+
+	info, err := os.Stat(dst)
+	if err != nil || info.Mode().Perm() != 0o600 {
+		t.Fatalf("backup file stat = (%v, %v), want mode 0600", info, err)
+	}
+	chk, err := CheckDatabaseFile(ctx, dst)
+	if err != nil || !chk.OK || chk.SchemaVersion < 15 {
+		t.Fatalf("CheckDatabaseFile(backup) = (%+v, %v), want OK=true schema>=15", chk, err)
+	}
+
+	// Opening the backup independently shows the ingested host.
+	bakStore, err := Open(dst)
+	if err != nil {
+		t.Fatalf("Open(backup): %v", err)
+	}
+	defer bakStore.Close()
+	hosts, err := bakStore.ListHosts(ctx, HostFilter{}, Page{Page: 1, Size: 10})
+	if err != nil || hosts.Total != 1 || hosts.Items[0].Name != "vm-bak-1" {
+		t.Fatalf("backup hosts = (%+v, %v), want [vm-bak-1]", hosts, err)
+	}
+
+	// Refuses overwriting an existing file or targeting the live DB path.
+	if err := s.BackupTo(ctx, dst); !errors.Is(err, os.ErrExist) {
+		t.Fatalf("BackupTo existing file err = %v, want os.ErrExist", err)
+	}
+	if err := s.BackupTo(ctx, s.path); err == nil {
+		t.Fatal("BackupTo live DB path should fail")
+	}
+}
+
+func TestCheckIntegrityDetectsCleanAndCorruptFK(t *testing.T) {
+	ctx := t.Context()
+	s := openTest(t)
+	rep := fixture(t, "app-dir.json")
+	if _, err := s.IngestReport(ctx, IngestMeta{Host: "vm-chk", Kind: "vm"}, rep); err != nil {
+		t.Fatal(err)
+	}
+	clean, err := s.CheckIntegrity(ctx)
+	if err != nil || !clean.OK || clean.PageSize <= 0 || clean.PageCount <= 0 || clean.ForeignKeyErrors != 0 {
+		t.Fatalf("CheckIntegrity(clean) = (%+v, %v), want OK=true", clean, err)
+	}
+
+	// Inject a foreign key violation into a separate copy and verify CheckDatabaseFile catches it.
+	badPath := filepath.Join(t.TempDir(), "corrupt-fk.db")
+	if err := s.BackupTo(ctx, badPath); err != nil {
+		t.Fatal(err)
+	}
+	raw, err := sql.Open("sqlite", badPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := raw.Exec(`PRAGMA foreign_keys = OFF; INSERT INTO targets(host_id, name, type, first_seen, last_scanned) VALUES (99999, '/orphan', 'filesystem', '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z')`); err != nil {
+		raw.Close()
+		t.Fatal(err)
+	}
+	raw.Close()
+
+	bad, err := CheckDatabaseFile(ctx, badPath)
+	if err != nil {
+		t.Fatalf("CheckDatabaseFile(corrupt-fk): %v", err)
+	}
+	if bad.OK || bad.ForeignKeyErrors != 1 {
+		t.Fatalf("CheckDatabaseFile(corrupt-fk) = %+v, want OK=false ForeignKeyErrors=1", bad)
+	}
+}

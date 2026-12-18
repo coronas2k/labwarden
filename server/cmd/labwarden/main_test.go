@@ -157,3 +157,42 @@ func TestStartHousekeepingStopsBeforeStoreClose(t *testing.T) {
 		t.Errorf("housekeeping raced st.Close: %s", logs.b.String())
 	}
 }
+
+func TestBackupAndDBCheckCommands(t *testing.T) {
+	dataDir := t.TempDir()
+	dbPath := filepath.Join(dataDir, "labwarden.db")
+	st, err := store.Open(dbPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+
+	var out, errBuf bytes.Buffer
+	if code := runBackup(dataDir, nil, &out, &errBuf); code != 1 {
+		t.Fatalf("runBackup(no args) = %d, want 1", code)
+	}
+	out.Reset()
+	errBuf.Reset()
+	bakPath := filepath.Join(t.TempDir(), "snap.db")
+	if code := runBackup(dataDir, []string{bakPath}, &out, &errBuf); code != 0 {
+		t.Fatalf("runBackup = %d (stderr=%s), want 0", code, errBuf.String())
+	}
+	if !strings.Contains(out.String(), `"ok":true`) {
+		t.Fatalf("runBackup stdout = %q", out.String())
+	}
+	if code := runBackup(dataDir, []string{bakPath}, &out, &errBuf); code != 1 {
+		t.Fatalf("runBackup(existing) = %d, want 1", code)
+	}
+
+	out.Reset()
+	errBuf.Reset()
+	if code := runDBCheck(dataDir, &out, &errBuf); code != 0 {
+		t.Fatalf("runDBCheck = %d (stderr=%s), want 0", code, errBuf.String())
+	}
+	if !strings.Contains(out.String(), `"ok": true`) {
+		t.Fatalf("runDBCheck stdout = %q", out.String())
+	}
+	if code := runDBCheck(t.TempDir(), &out, &errBuf); code != 1 {
+		t.Fatalf("runDBCheck(missing) = %d, want 1", code)
+	}
+}

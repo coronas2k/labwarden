@@ -39,8 +39,15 @@ func env(key, def string) string {
 }
 
 func main() {
-	if len(os.Args) > 1 && os.Args[1] == "healthcheck" {
-		os.Exit(healthcheck())
+	if len(os.Args) > 1 {
+		switch os.Args[1] {
+		case "healthcheck":
+			os.Exit(healthcheck())
+		case "backup":
+			os.Exit(runBackup(env("LABWARDEN_DATA", "./data"), os.Args[2:], os.Stdout, os.Stderr))
+		case "db-check":
+			os.Exit(runDBCheck(env("LABWARDEN_DATA", "./data"), os.Stdout, os.Stderr))
+		}
 	}
 	log := slog.New(slog.NewJSONHandler(os.Stdout, nil))
 	if err := run(log); err != nil {
