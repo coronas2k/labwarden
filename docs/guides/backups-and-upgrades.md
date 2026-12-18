@@ -4,6 +4,24 @@ All persistent LabWarden state lives in a single Docker volume (`labwarden_labwa
 
 ## Backing up the dashboard
 
+### Online database backup (no downtime)
+
+Use the built-in `labwarden backup` command to create a compacted, transactionally consistent single-file snapshot of `labwarden.db` via SQLite `VACUUM INTO` while the server continues serving requests and ingesting scans. It verifies `PRAGMA quick_check` and `PRAGMA foreign_key_check` on the snapshot before placing it at the destination path:
+
+```bash
+docker compose exec labwarden labwarden backup "/data/tmp/labwarden-$(date +%F).db"
+docker compose cp "labwarden:/data/tmp/labwarden-$(date +%F).db" ./backups/
+docker compose exec labwarden rm -f "/data/tmp/labwarden-$(date +%F).db"
+```
+
+Verify database health and WAL/freelist sizes at any time with a read-only integrity check:
+
+```bash
+docker compose exec labwarden labwarden db-check
+```
+
+### Full volume backup (includes SBOMs and session key)
+
 Stop the dashboard briefly so SQLite WAL files are flushed cleanly, archive the volume while excluding regenerable caches and the plaintext generated password, then restart:
 
 ```bash

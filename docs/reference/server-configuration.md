@@ -32,6 +32,7 @@ All server settings are optional environment variables. Put them in a private `.
 | `LABWARDEN_SCAN_WORKERS` | `2` | Concurrent Grype matching workers (~115 MB RAM each). |
 | `LABWARDEN_QUEUE_MAX` | `1000` | Maximum queued scan jobs before new SBOM uploads receive `503` (inventory and maintenance jobs do not count). |
 | `LABWARDEN_EVENT_RETENTION` | `50000` | Maximum number of log events retained in SQLite. |
+| `LABWARDEN_SCAN_RETENTION_DAYS` | `90` | Days of scan history retained in SQLite (`0` disables pruning). Always keeps at least the latest 2 scans per target so scan diffs and stale hosts stay intact. |
 | `LABWARDEN_SCHEDULER` | `true` | Enables scheduled central registry scans configured in **Settings**. |
 | `LABWARDEN_DB_UPDATE_AT` | `03:00` | Daily time (`HH:MM`, in `TZ`) to check for a new Grype DB and re-match all stored SBOMs. On startup, only checked if missing or older than 36 hours. |
 | `TZ` | `UTC` | Time zone for `LABWARDEN_DB_UPDATE_AT`, `LABWARDEN_NOTIFY_DIGEST_AT`, and the weekly OS EOL refresh (e.g. `Europe/Amsterdam`). |

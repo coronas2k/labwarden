@@ -15,11 +15,20 @@ LabWarden splits cataloging (Syft) from matching (Grype) so vulnerability scanni
 
 Measured on a 6-CPU, 8 GB RAM host:
 
-- **Queue overhead:** River (on `queue.db`) picks up a queued job in ~100 ms (p99) and processes ~300 jobs/s — Grype CPU/IO is always the bottleneck, not SQLite.
+- **Queue overhead:** River (on `queue.db`) polls every 500 ms on the scan queue and batches fan-out inserts — Grype CPU/IO is always the bottleneck, not SQLite.
 - **Per-match time:** 1–2.5 s per SBOM once the Grype DB is warm in page cache, using ~115 MB of RAM per concurrent Grype worker (`LABWARDEN_SCAN_WORKERS`, default `2`).
 - **Cold-cache matches:** The first matches after a server restart or fresh DB download take longer (up to ~25 s for a full VM SBOM) while the DB warms into OS page cache.
 - **Fleet re-match:** With `LABWARDEN_SCAN_WORKERS=2`, re-matching 500 targets after a nightly DB update completes in ~10 minutes.
 - **Recommended minimum:** 2 GB RAM and 10 GB free disk (the server refuses new SBOM uploads with `503` if free disk drops below 1 GB).
+
+### SQLite storage boundaries
+
+LabWarden is designed as a single-instance homelab server backed by local SQLite (WAL mode):
+
+- **Local filesystem required:** Place `LABWARDEN_DATA` on local SSD/NVMe storage (not NFS, SMB, or clustered network filesystems, where SQLite WAL shared-memory locking is unsafe).
+- **Single server instance:** Run one LabWarden container per data directory; SQLite serializes writes through one writer connection while serving concurrent dashboard reads from a read-only pool.
+- **Storage bounds:** Shared container images deduplicate their package inventory by SBOM SHA-256 (`sbom_packages`), events are bounded by `LABWARDEN_EVENT_RETENTION`, and scan history is bounded by `LABWARDEN_SCAN_RETENTION_DAYS`.
+- **When to outgrow SQLite:** Only if you need active-active multi-replica server instances or thousands of concurrently reporting hosts would migrating the store and River queue to PostgreSQL be warranted.
 
 ## Agent resource cost
 
