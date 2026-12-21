@@ -1,6 +1,6 @@
 # Security architecture
 
-This page explains how LabWarden protects your dashboard, your hosts and the data that moves between them. It is for people who run LabWarden, so it describes what each safeguard does for you and what you need to set up yourself, without going deep into the code.
+This page explains how LabWarden protects your dashboard, your hosts and the data that moves between them, and what you need to set up yourself.
 
 To report a vulnerability, see [SECURITY.md](https://github.com/coronas2k/labwarden/blob/main/SECURITY.md). For step-by-step hardening guides, see [Setup & Deployment](./setup/).
 
@@ -53,10 +53,10 @@ There are four kinds of secret, each with a narrow job:
 
 For tools that should see the dashboard without holding the admin password — a monitoring scraper, a reporting script, a second UI — Settings can issue a **read-only API token** (`vxr_…`). It is sent as `Authorization: Bearer vxr_…` and is deliberately weaker than a session:
 
-- **A fixed read-only allowlist.** It works only on `GET` requests to the dashboard data endpoints (summary, trends, vulnerabilities, findings, hosts, OS end of life, images, packages, groups, scans, triage). Anything that mutates, and the GETs that expose secrets or internals — `/tokens`, `/agent-credentials`, `/api-tokens`, `/events`, `/system`, `/central-targets`, and the raw SBOM download — still need a session and refuse a token with 401. The allowlist is affirmative: a new endpoint gets no token access until someone deliberately adds it.
+- **A fixed list of read endpoints.** It works only on `GET` requests to the dashboard data endpoints (summary, trends, vulnerabilities, findings, hosts, OS end of life, images, packages, groups, scans, triage). Anything that mutates, and the `GET` requests that expose secrets or internals — `/tokens`, `/agent-credentials`, `/api-tokens`, `/events`, `/system`, `/central-targets`, and the raw SBOM download — need a session and refuse a token with 401.
 - **Raw SBOMs stay behind the session.** `GET /api/v1/targets/{id}/sbom` returns the stored Syft JSON, i.e. the target's complete package inventory, so only the admin session may pull it; a `vxr_` token gets 401. The file is decompressed as it streams with a bounded size cap (a gzip bomb fails instead of filling memory, and the body is never buffered whole), and the download's filename is built from sanitized host and target names — quotes, newlines and `..` are stripped — so a hostile agent-controlled name cannot break the `Content-Disposition` header.
 - **Stored hashed, scoped, revocable.** Like the other secrets, only a SHA-256 hash is kept, and the token is shown once. Each token can have an expiry and can be revoked in Settings; revocation and expiry are checked on every request.
-- **Throttled without punishing NAT.** An address that keeps presenting bad tokens is locked out for a while, logged without filling the event log, and the token itself is never logged. As with agent credentials, the lockout only refuses *bad* tokens: a valid token still gets through, so one misconfigured client cannot lock out the other tools behind the same NAT address or proxy. Recording a token's `last_used`/`last_ip` is throttled to at most once a minute per token, so a busy or shared scraper never serializes the database's single writer.
+- **Throttled without punishing NAT.** An address that keeps presenting bad tokens is locked out for a while, logged without filling the event log, and the token itself is never logged. As with agent credentials, the lockout only refuses *bad* tokens: a valid token still gets through, so one misconfigured client cannot lock out the other tools behind the same NAT address or proxy. A token's last-used time and address are updated at most once a minute.
 
 A token is better than handing out the password — it can only read, and revoking it doesn't end your sessions — but it still sees everything on the read endpoints, so give it an expiry and keep it over HTTPS like every other secret.
 
@@ -64,9 +64,9 @@ A token is better than handing out the password — it can only read, and revoki
 
 With `LABWARDEN_METRICS=bearer` the dashboard exposes a Prometheus text exposition on `GET /metrics` (anything else answers a plain-text `404`, never the web UI). It is built for scrapers, not browsers:
 
-- **Bearer only, never a session.** The endpoint requires an explicit `Authorization: Bearer …` header with either a read-only `vxr_` API token or the dedicated `LABWARDEN_METRICS_TOKEN` (at least 16 characters, compared in constant time on SHA-256 sums, and refused at startup if it starts with the reserved `vxr_` prefix). A request holding only a valid admin session cookie is refused with 401 — a cookie is no proof that its holder meant to hand the data to a scraper, and a leaked browser session can never unlock it.
+- **Bearer only, never a session.** The endpoint requires an explicit `Authorization: Bearer …` header with either a read-only `vxr_` API token or the dedicated `LABWARDEN_METRICS_TOKEN` (at least 16 characters, and refused at startup if it starts with the reserved `vxr_` prefix). A request holding only a valid admin session cookie is refused with 401 — a cookie is no proof that its holder meant to hand the data to a scraper, and a leaked browser session can never unlock it.
 - **Throttled with static-secret lockout.** Bad bearer tokens count against the client's address through the same per-IP limiter as the read endpoints, and the token itself is never logged. Because a static `LABWARDEN_METRICS_TOKEN` may be operator-chosen, a locked-out address is refused with 429 before comparing it (like enrollment tokens), while valid managed `vxr_` tokens still get through behind shared NAT.
-- **Low cardinality by contract.** Label values come only from fixed lists (severities, host and image statuses, queue states) plus host *group* names — the one dynamic label, bounded by the fleet itself. No host names, target names, image names or vulnerability IDs ever become labels, so the series count stays flat and the output never carries the detail the dashboard pages show.
+- **Low cardinality.** Label values come only from fixed lists (severities, host and image statuses, queue states) plus host *group* names — the one dynamic label, bounded by the fleet itself. No host names, target names, image names or vulnerability IDs ever become labels, so the series count stays flat and the output never carries the detail the dashboard pages show.
 - **Nothing extra leaks.** `GET /api/v1/system` reports only whether metrics are on and whether a dedicated token is set; the token value never appears in any response.
 
 **The browser is told to be strict.** Every page is sent with headers that:
@@ -93,11 +93,11 @@ What this protects against:
 
 On the host, the agent keeps its credential in `/var/lib/labwarden/credential`, readable by root only. The credential is tied to the host name, so if you rename the machine, the agent enrolls again instead of reusing it.
 
-### Agents can't change shared vulnerability data
+### Agents can't change vulnerability data
 
-Earlier versions had an endpoint that let an agent upload finished scan results. Those results could rewrite vulnerability details shared by every host. It has been removed. Agents now send only the list of packages (an SBOM), and the dashboard does all the vulnerability matching itself, with its own vulnerability database.
+Agents send only package lists (SBOMs). The dashboard does all vulnerability matching with its own database, so an agent cannot alter the vulnerability details that other hosts see.
 
-A Docker agent also lists its running containers for the Images page: each container's name, the image reference it was started from, the image ID, digests and build date. The dashboard checks each entry (a real image reference, a `sha256` image ID, at most 1000 per run), and a host's list only ever replaces that host's own containers.
+A Docker agent also lists its running containers for the Images page: each container's name, image reference, image ID, digests and build date. The dashboard checks each entry (a valid image reference, a `sha256` image ID, at most 1000 per run), and a host's list only replaces that host's own containers.
 
 ### The dashboard asks registries about running images
 
@@ -125,8 +125,8 @@ Vulnerability data includes reference links. LabWarden keeps only `http` and `ht
 
 The installer runs as root, so it checks everything it downloads:
 
-1. **Check the installer before running it.** The snippet in Settings downloads `install.sh` to a file, checks it against the SHA-256 shown on that page, and only then runs it. It replaces the old "pipe curl into sudo" pattern.
-2. **Syft is verified.** The installer downloads the exact Syft release LabWarden is pinned to and checks it against SHA-256 checksums built into the installer, for both amd64 and arm64. It no longer runs a remote install script.
+1. **Check the installer before running it.** The commands in Settings download `install.sh` to a file, check it against the SHA-256 shown on that page, and only then run it. Don't pipe `curl` into `sudo sh`.
+2. **Syft is verified.** The installer downloads the exact Syft release LabWarden is pinned to and checks it against SHA-256 checksums built into the installer, for both amd64 and arm64. It runs no remote install script.
 3. **The agent script is verified.** The dashboard writes the agent script's checksum into the installer it serves, and the installer refuses a download that doesn't match.
 4. **Your settings are validated.** Before writing any configuration, the installer rejects odd values: a URL that isn't http(s), a token with unexpected characters, or a schedule containing extra lines. Values such as a group name with a quote in it are safely quoted.
 5. **Unexpected answers stop the download.** If the dashboard answers with a redirect or an error, the installer stops with a clear message instead of saving whatever came back.
@@ -162,11 +162,11 @@ You have two options:
 
 ## Docker access
 
-Access to the Docker socket is effectively root on that host, even when it is mounted read-only. To limit this, a Docker agent can read Docker through a **socket proxy** instead of the socket itself. The Compose snippet in Settings sets this up with `tecnativa/docker-socket-proxy`, allowing only reading containers and images (`CONTAINERS=1 IMAGES=1 POST=0`). Point the agent at it with `LABWARDEN_DOCKER_URL`. The automated tests check that the agent works this way and that the proxy refuses anything that would change Docker.
+Access to the Docker socket is effectively root on that host, even when it is mounted read-only. To limit this, a Docker agent can read Docker through a **socket proxy** instead of the socket itself. The Compose snippet in Settings sets this up with `tecnativa/docker-socket-proxy`, allowing only reading containers and images (`CONTAINERS=1 IMAGES=1 POST=0`). Point the agent at it with `LABWARDEN_DOCKER_URL`.
 
 ## The containers themselves
 
-The shipped `docker-compose.yml` runs the dashboard this way. The Docker agent runs the same way, both in the Compose snippet from Settings and as the testbed agent in `docker-compose.dev.yml`, which the automated tests check:
+The shipped `docker-compose.yml` runs the dashboard this way. The Docker agent in the Compose snippet from Settings runs the same way:
 - with a **read-only root filesystem** (only the data volume and a small `/tmp` are writable)
 - with **no Linux capabilities**. The agent keeps one, `DAC_OVERRIDE`, so it can unpack container filesystems.
 - with **no-new-privileges**, so nothing inside can gain privileges
@@ -178,7 +178,7 @@ The dashboard runs as an unprivileged user (uid 10001).
 - **Pinned images.** The dashboard image comes from GitHub's container registry (`ghcr.io/coronas2k/labwarden`), and `docker-compose.yml` pins it by tag *and* by digest. Every other image LabWarden ships or runs (the agent image, base and tool images, and the socket proxy) is pinned the same way, so a tag that is later changed upstream cannot sneak in different code.
 - **Signed builds.** From v0.2.1, each release signs a build provenance attestation for the dashboard and agent images, tying each image digest to this repository's release workflow. The release page lists the digests. With the GitHub CLI, `gh attestation verify oci://ghcr.io/coronas2k/labwarden@sha256:<digest> --repo coronas2k/labwarden` confirms an image was built here (the same works for `labwarden-agent`).
 - **Pinned tools.** Grype and Syft versions are pinned and updated together on purpose, along with Syft's checksums in the installer.
-- **Automatic checks.** Every test run, including CI, checks the Go code with `govulncheck` and the web dependencies with `npm audit`.
+- **Automatic checks.** `govulncheck` and `npm audit` check the dependencies on every change, and the published images are scanned weekly. Fixable findings are listed in the repository's Security tab.
 
 ## Your checklist
 
@@ -194,12 +194,10 @@ The dashboard runs as an unprivileged user (uid 10001).
 
 ## Known limitations
 
-LabWarden is built for a home lab or a small trusted network. These are known gaps that are tracked in the open:
-- The systemd sandbox has not yet been checked on a real VM ([#14](https://github.com/coronas2k/labwarden/issues/14)). The automated tests use cron.
+LabWarden is built for a home lab or a small trusted network.
+
+- The Linux agent's systemd sandbox has not yet been verified on a real VM ([#14](https://github.com/coronas2k/labwarden/issues/14)).
 
 ## Upgrading from an earlier version
 
-The hardened release deliberately breaks compatibility:
-- Make sure the dashboard has an admin password of at least 12 characters. If you don't set one, the server now generates it on first start (see above).
-- Re-run the installer on every VM and update every Docker agent, so each one enrolls and gets its own credential. Your existing ingest tokens keep working as enrollment tokens.
-- With an installer from LabWarden 0.4.0 or earlier, pass `LABWARDEN_CA_FILE` and `LABWARDEN_DOCKER_URL` again if you use them: those installers rewrote `agent.env` from the settings given. Newer installers keep the settings in `agent.env`.
+Some earlier upgrades require action. See [Notes for older versions](guides/backups-and-upgrades.md#notes-for-older-versions).

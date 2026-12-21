@@ -25,7 +25,7 @@ docker compose up -d
 You have two token options:
 
 - **Managed read-only API token (`vxr_…`, recommended):** Create one in **Settings → Read-only API tokens** with an expiry date. You can rotate or revoke it in the UI without restarting the server, and valid `vxr_` tokens are not blocked behind shared NAT if another client sends bad tokens.
-- **Dedicated static token (`LABWARDEN_METRICS_TOKEN`):** At least 16 characters, cannot start with `vxr_`, compared in constant time on SHA-256 sums, and never logged or displayed in the UI.
+- **Dedicated static token (`LABWARDEN_METRICS_TOKEN`):** At least 16 characters, cannot start with `vxr_`, and never logged or shown in the UI.
 
 ## 3. Configure Prometheus
 
@@ -51,4 +51,4 @@ If LabWarden uses a private CA, add `tls_config: { ca_file: /etc/prometheus/cert
 curl -fsS -H "Authorization: Bearer <token>" https://labwarden.example.lan/metrics | head -n 20
 ```
 
-You should see `# HELP labwarden_info ...` followed by gauge samples. See the [Prometheus Metrics Reference](/reference/metrics) for the complete list of metric names, fixed label sets, and cardinality guarantees.
+You should see `# HELP labwarden_info ...` followed by gauge samples. See the [Prometheus Metrics Reference](../reference/metrics.md) for all metric names and labels.

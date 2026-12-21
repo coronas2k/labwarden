@@ -1,6 +1,6 @@
 # Air-Gapped & Restricted Networks
 
-LabWarden is designed so that **agents never need internet access** after installation — only the central server talks to external services. On networks where outbound connections from the server must also be minimized or disabled, you can turn off optional lookups individually.
+After installation, **agents need no internet access**; only the server contacts external services. You can turn off each optional connection separately.
 
 ## Outbound network traffic overview
 
@@ -33,5 +33,5 @@ Apply with `docker compose up -d`.
 If your server cannot reach public registries (`docker.io`, `ghcr.io`) but *can* reach a local registry on your LAN:
 
 1. Keep `LABWARDEN_IMAGE_CHECK=true`.
-2. Add your internal registry via `LABWARDEN_IMAGE_REGISTRIES=registry.lan:5000` (or provide credentials as described in [Private Registries](/guides/private-registries)).
+2. Add your internal registry via `LABWARDEN_IMAGE_REGISTRIES=registry.lan:5000` (or provide credentials as described in [Private Registries](private-registries.md)).
 3. Any running image from an unreachable or unlisted registry is either skipped or backs off without blocking scans.

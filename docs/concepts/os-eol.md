@@ -16,10 +16,9 @@ LabWarden flags VMs and scan targets whose operating system or container base im
 
 ## Privacy and offline operation
 
-- LabWarden ships with an embedded [endoflife.date](https://endoflife.date/) snapshot compiled into the binary (`server/internal/eol/data/endoflife.json`) and retains any newer cached dates in SQLite.
+- LabWarden ships with an embedded [endoflife.date](https://endoflife.date/) snapshot and keeps any newer dates it has downloaded.
 - Every **Monday at 04:00** in `TZ`, the server fetches fresh lifecycle dates over HTTPS from `https://endoflife.date/api/v1/products/` for a fixed list of products:
   - **No host names, OS versions, or inventory leave your network.**
   - Redirects are refused; responses are capped at 16 MiB and 20 seconds.
-  - A failed refresh logs a warning and keeps the previously cached data intact.
+  - A failed refresh logs a warning and keeps the previous data.
 - Set `LABWARDEN_EOL_CHECK=false` for air-gapped deployments. Local EOL evaluation continues working using the embedded snapshot and cached dates.
-- Maintainers can refresh the bundled snapshot with `scripts/gen-eol.sh`.

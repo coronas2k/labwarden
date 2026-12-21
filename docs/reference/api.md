@@ -7,7 +7,7 @@ LabWarden exposes a JSON REST API under `/api/v1` plus `/healthz` and `/metrics`
 | Credential | Header / mechanism | Access scope |
 |---|---|---|
 | **Admin session** | Session cookie from `POST /api/v1/auth/login` | Full read and write access to all dashboard endpoints, settings, logs, and raw SBOM export |
-| **Read-only API token (`vxr_…`)** | `Authorization: Bearer vxr_…` | Affirmative allowlist of 21 read-only `GET /api/v1/*` endpoints (below) plus `GET /metrics` when `LABWARDEN_METRICS=bearer`. Cannot mutate state or read secrets, logs, system status, or raw SBOMs (`401`). |
+| **Read-only API token (`vxr_…`)** | `Authorization: Bearer vxr_…` | A fixed list of 21 read-only `GET /api/v1/*` endpoints (below) plus `GET /metrics` when `LABWARDEN_METRICS=bearer`. Cannot mutate state or read secrets, logs, system status, or raw SBOMs (`401`). |
 | **Enrollment token (`vxe_…`)** | `Authorization: Bearer vxe_…` | `POST /api/v1/ingest/enroll` only |
 | **Host credential (`vxa_…`)** | `Authorization: Bearer vxa_…` | `/api/v1/ingest/{run,sbom,event}` for its own bound host only (`403` for any other host) |
 
@@ -114,7 +114,7 @@ curl -fsS \
 
 ## Admin session endpoints (summary)
 
-All mutating operations and sensitive reads require an authenticated admin session cookie (and pass cross-origin CSRF protection):
+All mutating operations and sensitive reads require an admin session cookie. Requests that come from another site are refused.
 
 - **Auth:** `POST /api/v1/auth/login`, `POST /api/v1/auth/logout`, `GET /api/v1/auth/me`, `POST /api/v1/auth/logout-all`
 - **Triage:** `PUT /api/v1/vulnerabilities/{id}/triage`, `POST /api/v1/triage` (bulk), `DELETE /api/v1/triage/{id}`

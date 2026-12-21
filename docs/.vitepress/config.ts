@@ -8,7 +8,7 @@ export default defineConfig({
   lang: 'en-US',
   base,
   cleanUrls: true,
-  srcExclude: ['brand/**', 'README.md'],
+  srcExclude: ['brand/**', 'development/**', 'README.md'],
   rewrites: {
     'setup/README.md': 'setup/index.md',
   },
@@ -90,14 +90,6 @@ export default defineConfig({
           { text: 'HTTP API', link: '/reference/api' },
           { text: 'Agent Ingest Protocol', link: '/reference/ingest-protocol' },
           { text: 'Prometheus Metrics', link: '/reference/metrics' },
-        ],
-      },
-      {
-        text: 'Development',
-        items: [
-          { text: 'Local Setup', link: '/development/local-setup' },
-          { text: 'Testing & Verification', link: '/development/testing' },
-          { text: 'Releasing', link: '/development/releasing' },
         ],
       },
     ],
