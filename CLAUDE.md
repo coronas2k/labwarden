@@ -48,6 +48,7 @@ Generic rules live in `~/.claude/CLAUDE.md`. This file adds the project rules.
 | Weekly Grype scan of the published images (pinned Grype from the Dockerfile) into the Security tab | `.github/workflows/image-scan.yml` |
 | Weekly and manual full-stack E2E workflow (`scripts/e2e.sh`) | `.github/workflows/e2e.yml` |
 | Setup guides for users (Compose, agents, Caddy, nginx) | `docs/setup/` |
+| Developer docs (local setup, testing, releasing; not on the published site) | `docs/development/` |
 | Documentation site (VitePress, published to GitHub Pages by `.github/workflows/docs.yml`) | `docs/`, `scripts/docs.sh` |
 | Logo masters, guidelines, generator scripts (dashboard copies in `web/public/` and `web/src/assets/brand/`) | `docs/brand/` |
 | Release: release PRs and tags (release-please), then multi-arch (amd64 + arm64) images to GHCR, release notes and the pin PR | `.github/workflows/release-please.yml`, `release-please-config.json`, `.github/workflows/release.yml` |
@@ -67,5 +68,5 @@ docker compose up -d --build   # dashboard built from source on http://localhost
 
 ## Contracts
 
-- Agents talk to the server only through `/api/v1/ingest/*`. `POST /ingest/enroll` trades an enrollment token for a host credential; every other ingest call sends `Authorization: Bearer <credential>` and may only speak for that host. Changing these endpoints or their query parameters means updating `agent/labwarden-agent.sh` and the README in the same commit.
+- Agents talk to the server only through `/api/v1/ingest/*`. `POST /ingest/enroll` trades an enrollment token for a host credential; every other ingest call sends `Authorization: Bearer <credential>` and may only speak for that host. Changing these endpoints or their query parameters means updating `agent/labwarden-agent.sh` and `docs/reference/ingest-protocol.md` in the same commit.
 - Schema changes are additive migrations appended in `server/internal/store/migrations.go`; never edit an applied migration.

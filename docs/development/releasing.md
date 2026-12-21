@@ -29,6 +29,10 @@ When unsure between `feat` and `fix`, choose `fix`. To override the calculated v
    - `README.md`, `docs/setup/agent-docker.md`, and `web/src/lib/agent.ts` (agent image)
    - Review and merge this PR like any other PR.
 
+## Manual tag (fallback)
+
+Pushing a tag by hand (`git tag vX.Y.Z && git push origin vX.Y.Z`) still runs the release workflow. The release then gets GitHub's generated notes, and you must set `.release-please-manifest.json` to that version in a pull request afterwards. Use this only if release-please is broken.
+
 ## Tooling pins & Dependabot
 
 - **Pinned by tag and multi-arch index digest:** Dockerfiles, `scripts/go.sh` (must match `Dockerfile`'s Go stage — CI enforces this), `docker-compose.yml`, `docker-compose.dev.yml`, `scripts/docs.sh`, and agent snippets.
