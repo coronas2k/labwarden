@@ -327,11 +327,23 @@ func startHousekeeping(ctx context.Context, st *store.Store, log *slog.Logger, a
 	}
 }
 
+// eventRetention returns how many log events to keep. 0 keeps none; a bad
+// value must not be read as 0, because that would delete the whole log.
+func eventRetention(log *slog.Logger) int {
+	raw := env("LABWARDEN_EVENT_RETENTION", "50000")
+	keep, err := strconv.Atoi(raw)
+	if err != nil || keep < 0 {
+		log.Warn("invalid LABWARDEN_EVENT_RETENTION, using default 50000", "value", raw)
+		return 50000
+	}
+	return keep
+}
+
 // housekeeping keeps one trend point per day, bounds the event log and drops
 // ended sessions. With authentication off it says so every hour, so it is
 // not forgotten.
 func housekeeping(ctx context.Context, st *store.Store, log *slog.Logger, authOff bool) {
-	keep, _ := strconv.Atoi(env("LABWARDEN_EVENT_RETENTION", "50000"))
+	keep := eventRetention(log)
 	rawScanKeep := env("LABWARDEN_SCAN_RETENTION_DAYS", "90")
 	scanKeepDays, err := strconv.Atoi(rawScanKeep)
 	if err != nil || scanKeepDays < 0 {

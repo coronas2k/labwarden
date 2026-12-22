@@ -204,3 +204,42 @@ func TestBackupAndDBCheckCommands(t *testing.T) {
 		t.Fatalf("runDBCheck(missing) = %d, want 1", code)
 	}
 }
+
+func TestHousekeepingEventRetentionValues(t *testing.T) {
+	for _, tc := range []struct {
+		raw      string
+		want     int
+		wantWarn bool
+	}{
+		{"50k", 5, true},
+		{"-1", 5, true},
+		{"0", 0, false},
+		{"2", 2, false},
+	} {
+		t.Run(tc.raw, func(t *testing.T) {
+			st, err := store.Open(filepath.Join(t.TempDir(), "labwarden.db"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { st.Close() })
+			for i := range 5 {
+				if err := st.AddEvent(t.Context(), store.Event{Level: "info", Source: "system", Message: fmt.Sprintf("e-%d", i)}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			t.Setenv("LABWARDEN_EVENT_RETENTION", tc.raw)
+			logs := &lockedBuf{}
+			keep := eventRetention(slog.New(slog.NewTextHandler(logs, nil)))
+			if err := st.PruneEvents(t.Context(), keep); err != nil {
+				t.Fatal(err)
+			}
+			evs, err := st.ListEvents(t.Context(), store.EventFilter{}, store.Page{Size: 10})
+			if err != nil || evs.Total != tc.want {
+				t.Fatalf("events left = %+v (err %v), want %d", evs, err, tc.want)
+			}
+			if warned := logs.count("invalid LABWARDEN_EVENT_RETENTION") > 0; warned != tc.wantWarn {
+				t.Errorf("warned = %v, want %v", warned, tc.wantWarn)
+			}
+		})
+	}
+}
