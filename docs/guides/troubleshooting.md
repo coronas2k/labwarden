@@ -1,6 +1,6 @@
 # Troubleshooting
 
-Common issues when operating LabWarden and how to resolve them cleanly.
+Common problems, their causes and fixes.
 
 ## Sign-in fails immediately after entering the right password
 
@@ -9,7 +9,7 @@ Common issues when operating LabWarden and how to resolve them cleanly.
 **Cause:** `LABWARDEN_COOKIE_SECURE=true` is set (or `LABWARDEN_PUBLIC_URL` starts with `https://`) while your browser is connecting over plain `http://`. Browsers silently discard `Secure` / `__Host-` cookies on plain HTTP.
 
 **Fix:**
-- Connect over HTTPS via [Caddy](/setup/reverse-proxy-caddy), [nginx](/setup/reverse-proxy-nginx), or [direct TLS](/setup/server-docker-compose#https-without-a-reverse-proxy), **or**
+- Connect over HTTPS via [Caddy](../setup/reverse-proxy-caddy.md), [nginx](../setup/reverse-proxy-nginx.md), or [direct TLS](../setup/server-docker-compose.md#https-without-a-reverse-proxy), **or**
 - Remove `LABWARDEN_COOKIE_SECURE=true` and use an `http://` `LABWARDEN_PUBLIC_URL` if you are only testing locally over plain HTTP.
 
 ## Login lockouts show the reverse proxy's IP instead of your client IP
@@ -73,5 +73,5 @@ Never run both a Linux VM agent and a Docker agent under the same `LABWARDEN_HOS
 
 **Fix:**
 - Check **Settings → System → Image updates** to verify checks are enabled and see the allowed registries.
-- Add private or self-hosted registries via `LABWARDEN_IMAGE_REGISTRIES` or mount credentials as described in [Private Registries](/guides/private-registries).
+- Add private or self-hosted registries via `LABWARDEN_IMAGE_REGISTRIES` or mount credentials as described in [Private Registries](private-registries.md).
 - Click **Images → Check now** to trigger an immediate sweep.

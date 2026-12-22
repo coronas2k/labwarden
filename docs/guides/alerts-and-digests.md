@@ -1,10 +1,10 @@
 # Alerts & Digests
 
-LabWarden sends webhook notifications when new vulnerabilities appear, when operational problems arise, or as a daily/weekly fleet summary. You configure alerts through environment variables in `.env` so webhook URLs (which often embed secrets) never appear in the database or UI.
+LabWarden sends webhook notifications when new vulnerabilities appear, when operational problems arise, or as a daily/weekly fleet summary. You configure alerts in `.env`, so webhook URLs (which often contain secrets) are never stored in the database or shown in the UI.
 
 ## How finding alerts work
 
-After each stored scan or nightly Grype DB re-match, LabWarden compares the new findings against the target's previous scan and queues new matches in SQLite.
+After each stored scan or nightly Grype DB re-match, LabWarden compares the new findings against the target's previous scan and queues the new ones.
 
 1. **Coalescing window:** Every `LABWARDEN_NOTIFY_WINDOW` (default `60s`, minimum `30s`), the server flushes queued alerts into compact messages:
    - Nightly DB re-match findings across all hosts are combined into **one** message.

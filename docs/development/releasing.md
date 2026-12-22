@@ -29,6 +29,14 @@ When unsure between `feat` and `fix`, choose `fix`. To override the calculated v
    - `README.md`, `docs/setup/agent-docker.md`, and `web/src/lib/agent.ts` (agent image)
    - Review and merge this PR like any other PR.
 
+## Manual tag (fallback)
+
+Use this only if release-please is broken. The release workflow builds what the tag holds and does not set the agent version.
+
+1. In a pull request, set `AGENT_VERSION` in `agent/labwarden-agent.sh` to the new version, keeping the `x-release-please-version` comment, and merge it. Otherwise the new dashboard does not flag older agents as outdated.
+2. Tag the merged commit on `main`: `git fetch origin main && git tag vX.Y.Z origin/main && git push origin vX.Y.Z`. The release workflow runs, and the release gets GitHub's generated notes.
+3. In a second pull request, set `.release-please-manifest.json` and `version.txt` to the new version.
+
 ## Tooling pins & Dependabot
 
 - **Pinned by tag and multi-arch index digest:** Dockerfiles, `scripts/go.sh` (must match `Dockerfile`'s Go stage — CI enforces this), `docker-compose.yml`, `docker-compose.dev.yml`, `scripts/docs.sh`, and agent snippets.

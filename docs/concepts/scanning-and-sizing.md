@@ -1,34 +1,36 @@
 # Scanning, Scheduling & Sizing
 
-LabWarden splits cataloging (Syft) from matching (Grype) so vulnerability scanning fits comfortably inside homelab hardware budgets.
+This page explains when scans run and what hardware they need. Agents list packages with Syft; the server matches them with Grype.
 
 ## How scans are scheduled
 
 | Source | Mechanism |
 |---|---|
-| **Linux VMs** | `install.sh` sets up a **systemd timer** (`OnCalendar` every 6 hours, `RandomizedDelaySec=15m`, `Persistent=true` so missed runs catch up after reboot). Without systemd (Alpine, containers), it writes `/etc/cron.d/labwarden-agent` at a random minute. A private lock in `/var/lib/labwarden` prevents overlapping runs. |
-| **Docker hosts** | The `labwarden-agent` container runs a scan, sleeps `LABWARDEN_INTERVAL` seconds (default `21600`), and repeats. It lists running containers via the read-only Docker socket proxy and catalogs each distinct image. If a tag moved due to a rebuild, it scans the exact image ID currently running; if that image was already deleted, it falls back to the container filesystem. `LABWARDEN_DOCKER_LABEL` restricts scanning to labeled containers. |
-| **Central registry scans** | Added under **Settings → Central scans**. Every configured interval, the server catalogs `registry:<ref>` with Syft, stores the SBOM, and queues Grype matching — no agent needed. |
+| **Linux VMs** | `install.sh` sets up a **systemd timer** (`OnCalendar` every 6 hours, `RandomizedDelaySec=15m`, `Persistent=true` so missed runs catch up after reboot). Without systemd (Alpine, containers), it writes `/etc/cron.d/labwarden-agent` at a random minute. A lock in `/var/lib/labwarden` prevents overlapping runs. |
+| **Docker hosts** | The `labwarden-agent` container runs a scan, sleeps `LABWARDEN_INTERVAL` seconds (default `21600`), and repeats. It lists running containers through the Docker socket (mounted read-only) or a socket proxy and catalogs each distinct image. If a tag moved due to a rebuild, it scans the exact image ID currently running; if that image was already deleted, it falls back to the container filesystem. `LABWARDEN_DOCKER_LABEL` restricts scanning to labeled containers. |
+| **Central registry scans** | Added under **Settings → Central registry scans**. Every configured interval, the server catalogs `registry:<ref>` with Syft, stores the SBOM, and queues Grype matching — no agent needed. |
 | **Nightly Grype DB update** | At `LABWARDEN_DB_UPDATE_AT` (default `03:00` in `TZ`), the server checks for a new Grype DB (~3.4 GB), downloads it beside the live copy, and swaps it in atomically so scans never wait. A new DB queues a re-match of every stored SBOM. On startup, the DB is only checked if missing or older than 36 hours. |
+
+**Settings → System** shows the database build date, the next update and the last re-match, and has **Update DB now** and **Re-match all now** buttons. Agents need no vulnerability database.
 
 ## Server sizing
 
 Measured on a 6-CPU, 8 GB RAM host:
 
-- **Queue overhead:** River (on `queue.db`) polls every 500 ms on the scan queue and batches fan-out inserts — Grype CPU/IO is always the bottleneck, not SQLite.
+- **Job queue:** workers check for new jobs every 500 ms, so a queued job usually starts within about half a second when a worker is free. Grype is the limit, not the queue.
 - **Per-match time:** 1–2.5 s per SBOM once the Grype DB is warm in page cache, using ~115 MB of RAM per concurrent Grype worker (`LABWARDEN_SCAN_WORKERS`, default `2`).
 - **Cold-cache matches:** The first matches after a server restart or fresh DB download take longer (up to ~25 s for a full VM SBOM) while the DB warms into OS page cache.
 - **Fleet re-match:** With `LABWARDEN_SCAN_WORKERS=2`, re-matching 500 targets after a nightly DB update completes in ~10 minutes.
 - **Recommended minimum:** 2 GB RAM and 10 GB free disk (the server refuses new SBOM uploads with `503` if free disk drops below 1 GB).
 
-### SQLite storage boundaries
+### Storage limits
 
-LabWarden is designed as a single-instance homelab server backed by local SQLite (WAL mode):
+LabWarden keeps its data in SQLite files on the server and is built to run as a single instance:
 
-- **Local filesystem required:** Place `LABWARDEN_DATA` on local SSD/NVMe storage (not NFS, SMB, or clustered network filesystems, where SQLite WAL shared-memory locking is unsafe).
-- **Single server instance:** Run one LabWarden container per data directory; SQLite serializes writes through one writer connection while serving concurrent dashboard reads from a read-only pool.
-- **Storage bounds:** Shared container images deduplicate their package inventory by SBOM SHA-256 (`sbom_packages`), events are bounded by `LABWARDEN_EVENT_RETENTION`, and scan history is bounded by `LABWARDEN_SCAN_RETENTION_DAYS`.
-- **When to outgrow SQLite:** Only if you need active-active multi-replica server instances or thousands of concurrently reporting hosts would migrating the store and River queue to PostgreSQL be warranted.
+- **Use a local disk.** Keep the data volume on local storage, preferably an SSD. Network file systems such as NFS and SMB can corrupt the database.
+- **Run one server per data volume.** Two servers must never share it.
+- **History is limited.** The server keeps the newest `LABWARDEN_EVENT_RETENTION` log events and `LABWARDEN_SCAN_RETENTION_DAYS` days of scan history. Package lists of identical SBOMs are stored once.
+- **Not supported:** several active servers for high availability. That would need a different database, such as PostgreSQL.
 
 ## Agent resource cost
 
@@ -48,5 +50,3 @@ An agent run is a short burst followed by idle sleep. Measured on 6 CPUs with pi
   - **systemd:** `Nice=10`, idle I/O scheduling class, `CPUWeight=20`
   - **cron:** `nice`
   - **Docker agent snippets:** `cpu_shares: 256` (adding `cpus: "1"` caps CPU strictly at roughly 2× scan duration)
-
-You can reproduce these benchmarks on your own hardware using `scripts/agent-bench.sh`.

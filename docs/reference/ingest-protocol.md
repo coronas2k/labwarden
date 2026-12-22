@@ -1,6 +1,6 @@
 # Agent Ingest Protocol
 
-Agents communicate with the server exclusively through `/api/v1/ingest/*`. The protocol is strictly push-only: the server never initiates connections to agents.
+This page describes what agents send to the server. Agents use only `/api/v1/ingest/*`, and the server never connects to them.
 
 ## Lifecycle of a scan run
 
@@ -52,8 +52,9 @@ Records the start or completion of a scan run.
 | `status` | `string` | Yes | `started`, `ok`, or `error` |
 | `message` | `string` | No | Optional human-readable summary |
 | `targets` | `string[]` | On `ok` | Complete list of scanned target names. On `status="ok"`, targets absent from this list are **retired** (`[]` retires all; omitted/`null` retires none; ignored on `error`). |
-| `images` | `object[]` | Docker only | Complete list of running containers on this host (max `1000` entries; more returns `400`). Each entry has `{ container, ref, image_id, repo_digests, created }`. Replaces the host's stored container list and queues upstream image checks. Invalid individual entries are dropped with a warning event. |
+| `images` | `object[]` | Docker only | Complete list of running containers on this host (max `1000` entries; more returns `400`). Each entry has `{ container, ref, image_id, repo_digests, created }`. Replaces the host's stored container list and queues upstream image checks. Omit the field to keep the stored list; `[]` means nothing is running. An entry with an invalid name, reference or image ID is dropped with a warning in **Logs**. |
 
+- **Compatibility:** `images` requires LabWarden 0.3.0 or later. An older server answers `400` to the unknown field, and the agent sends the run again without it. Upgrade the server before the agents.
 - **Response:** `202 Accepted` (`{"ok": true}` on `started`; `{"ok": true, "retired": <count>}` on `ok`/`error`).
 
 ---
@@ -65,7 +66,7 @@ Uploads a Syft JSON SBOM for one scan target and queues asynchronous Grype match
 - **Auth:** `Authorization: Bearer <host-credential>`
 - **Headers:** `Content-Encoding: gzip` (recommended; plain JSON also accepted)
 - **Query parameters:** `host` (required), `target`, `kind`, `group`, `os`, `arch`, `ip`, `agent_version`, `interval`, `run_id`, `duration_ms`
-- **Size limits:** Compressed body capped at `LABWARDEN_MAX_REPORT_MB` (default `256` MiB); decompressed gzip stream capped at `4 × LABWARDEN_MAX_REPORT_MB` to defeat gzip bombs.
+- **Size limits:** Compressed body capped at `LABWARDEN_MAX_REPORT_MB` (default `256` MiB); decompressed gzip stream capped at `4 × LABWARDEN_MAX_REPORT_MB` to block decompression bombs.
 - **Idempotency:** Retrying the same `(host, target, run_id)` is deduplicated and not matched twice.
 - **Responses:**
   - `202 Accepted` — `{"queued": true, "job_id": <id>}`
@@ -76,7 +77,7 @@ Uploads a Syft JSON SBOM for one scan target and queues asynchronous Grype match
 
 ## `POST /api/v1/ingest/event`
 
-Submits an agent warning or error to the dashboard's **Logs** view.
+Submits an agent warning or error, such as a Syft failure or a failed upload, to the dashboard's **Logs** view.
 
 - **Auth:** `Authorization: Bearer <host-credential>`
 - **Body (`application/json`):** `{ "host": "...", "level": "info|warn|error", "message": "...", "run_id": "..." }`
