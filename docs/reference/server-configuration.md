@@ -8,7 +8,7 @@ All server settings are optional environment variables. Put them in a private `.
 |---|---|---|
 | `LABWARDEN_ADMIN_PASSWORD` | *(generated)* | Admin password for the web UI, at least 12 characters (any password containing `change-me` or `changeme`, case-insensitive, is rejected). If unset, LabWarden generates a random password on first start and writes it to `$LABWARDEN_DATA/admin-password` (mode `0600`, never logged). Setting this variable deletes the generated file. Changing it signs out all sessions. Sessions also end after 24 hours without use, after 7 days in any case, or with **Settings → Sign out all sessions**. |
 | `LABWARDEN_AUTH_DISABLED` | `false` | `true` disables password auth (use only on a trusted private network; logs a warning every hour). Cannot be combined with `LABWARDEN_ADMIN_PASSWORD`. |
-| `LABWARDEN_INGEST_TOKEN` | *(unset)* | Optional bootstrap enrollment token (at least 16 characters, never expires). Imported once on startup; revoking it in **Settings** persists across restarts. Short-lived tokens created in the UI are safer. |
+| `LABWARDEN_INGEST_TOKEN` | *(unset)* | Optional bootstrap enrollment token (at least 16 characters, never expires; use only letters, digits, `_` and `-`, or agents reject it). Imported once on startup; revoking it in **Settings** persists across restarts. Short-lived tokens created in the UI are safer. |
 | `LABWARDEN_COOKIE_SECURE` | `false` | `true` marks the session cookie `Secure` with the `__Host-` prefix. Enabled automatically for direct TLS, trusted proxy `X-Forwarded-Proto: https`, or matching an `https://` `LABWARDEN_PUBLIC_URL`. Leave off if you ever open the UI over plain HTTP: the browser drops a `Secure` cookie there, so sign-in fails. |
 
 ## Networking, TLS & reverse proxies

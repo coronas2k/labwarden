@@ -38,15 +38,23 @@ docker compose up -d
 docker compose exec labwarden cat /data/admin-password   # the generated admin password
 ```
 
-Open `http://<server-host>:8080` and sign in. On first start the server downloads the vulnerability database (about 3.4 GB). **Settings → System** shows the progress.
+Sign in on the server itself at `http://localhost:8080`. If the server has no browser, run this on your computer and open the same address there:
+
+```bash
+ssh -L 8080:localhost:8080 <user>@<server-host>
+```
+
+Don't sign in over plain HTTP from another machine: the admin password would cross your network unencrypted.
+
+On first start the server downloads the vulnerability database (about 3.4 GB). **Settings → System** shows the progress.
 
 Settings are optional. Put them in a `.env` file next to `docker-compose.yml`; [`.env.example`](.env.example) lists the common ones.
 
-Before you connect hosts, serve the dashboard over HTTPS with [Caddy](docs/setup/reverse-proxy-caddy.md), [nginx](docs/setup/reverse-proxy-nginx.md) or the [built-in TLS support](docs/setup/server-docker-compose.md#https-without-a-reverse-proxy).
+Before you sign in from other machines or connect hosts, serve the dashboard over HTTPS with [Caddy](docs/setup/reverse-proxy-caddy.md), [nginx](docs/setup/reverse-proxy-nginx.md) or the [built-in TLS support](docs/setup/server-docker-compose.md#https-without-a-reverse-proxy).
 
 ## Connect a host
 
-1. In the dashboard, click **Add host** in the sidebar.
+1. Open the dashboard at its HTTPS address, not `localhost`: the commands use the address in your browser. Then click **Add host** in the sidebar.
 2. Choose the kind of host:
 
    | Kind | What it scans |

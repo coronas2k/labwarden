@@ -31,7 +31,11 @@ When unsure between `feat` and `fix`, choose `fix`. To override the calculated v
 
 ## Manual tag (fallback)
 
-Pushing a tag by hand (`git tag vX.Y.Z && git push origin vX.Y.Z`) still runs the release workflow. The release then gets GitHub's generated notes, and you must set `.release-please-manifest.json` to that version in a pull request afterwards. Use this only if release-please is broken.
+Use this only if release-please is broken. The release workflow builds what the tag holds and does not set the agent version.
+
+1. In a pull request, set `AGENT_VERSION` in `agent/labwarden-agent.sh` to the new version, keeping the `x-release-please-version` comment, and merge it. Otherwise the new dashboard does not flag older agents as outdated.
+2. Tag the merged commit on `main`: `git tag vX.Y.Z && git push origin vX.Y.Z`. The release workflow runs, and the release gets GitHub's generated notes.
+3. In a second pull request, set `.release-please-manifest.json` and `version.txt` to the new version.
 
 ## Tooling pins & Dependabot
 

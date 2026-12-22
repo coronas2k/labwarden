@@ -30,7 +30,15 @@ On first start the server generates a random admin password. It stores it in the
 docker compose exec labwarden cat /data/admin-password
 ```
 
-Open `http://<host>:8080` and sign in with it. On first start the server also downloads the vulnerability database, which takes a few minutes. **Settings → System** shows its progress.
+Sign in with it on the server itself at `http://localhost:8080`. If the server has no browser, run this on your computer and open the same address there:
+
+```bash
+ssh -L 8080:localhost:8080 <user>@<server-host>
+```
+
+Don't sign in over plain HTTP from another machine: the admin password would cross your network unencrypted. To sign in from other machines, set up HTTPS first: [without a reverse proxy](#https-without-a-reverse-proxy), with [Caddy](reverse-proxy-caddy.md) or with [nginx](reverse-proxy-nginx.md).
+
+On first start the server also downloads the vulnerability database, which takes a few minutes. **Settings → System** shows its progress.
 
 ## Your settings file
 

@@ -70,7 +70,7 @@ Hosts running an older agent version are flagged in the **Hosts** view.
 
 - The admin password must have at least 12 characters. If you don't set one, the server generates one on first start.
 - The server no longer accepts ingest tokens for reports, and `/api/v1/ingest/report` was removed.
-- Upgrade the server, then re-run `install.sh` on every Linux host and update every Docker agent, so each one enrolls and receives its own credential. Existing ingest tokens work as enrollment tokens.
+- Upgrade the server, then re-run `install.sh` on every Linux host and update every Docker agent, so each one enrolls and receives its own credential. An existing ingest token works as an enrollment token if it contains only letters, digits, `_` and `-` (the Linux installer also requires 16 to 255 characters). Otherwise, create a new enrollment token in **Settings → Enrollment tokens**.
 
 **Installers from LabWarden 0.4.0 and earlier** rewrote `/etc/labwarden/agent.env` from the options given on each run. If you use `LABWARDEN_CA_FILE` or `LABWARDEN_DOCKER_URL`, pass them again when you update with one of these installers.
 

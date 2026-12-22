@@ -30,15 +30,23 @@ On first start, LabWarden generates a random admin password, stores it in the da
 docker compose exec labwarden cat /data/admin-password
 ```
 
-Open `http://<server-host>:8080` in your browser and sign in. On first start the server also downloads the Grype vulnerability database (about 3.4 GB). **Settings → System** shows the progress.
+Sign in on the server itself at `http://localhost:8080`. If the server has no browser, run this on your computer and open the same address there:
 
-::: tip Use HTTPS for real hosts
-Before you connect hosts you care about, serve the dashboard over HTTPS so that tokens, credentials and package lists are not sent as plain text. Follow [HTTPS with Caddy](../setup/reverse-proxy-caddy.md), [HTTPS with nginx](../setup/reverse-proxy-nginx.md), or [direct TLS in Docker Compose](../setup/server-docker-compose.md#https-without-a-reverse-proxy).
-:::
+```bash
+ssh -L 8080:localhost:8080 <user>@<server-host>
+```
 
-## Step 3: Enroll your first host
+Don't sign in over plain HTTP from another machine: the admin password would cross your network unencrypted.
 
-1. Click **Add host** in the left sidebar.
+On first start the server also downloads the Grype vulnerability database (about 3.4 GB). **Settings → System** shows the progress.
+
+## Step 3: Set up HTTPS
+
+Serve the dashboard over HTTPS before you sign in from other machines or connect hosts, so that passwords, tokens, credentials and package lists are not sent as plain text. Use [HTTPS with Caddy](../setup/reverse-proxy-caddy.md), [HTTPS with nginx](../setup/reverse-proxy-nginx.md) or [direct TLS](../setup/server-docker-compose.md#https-without-a-reverse-proxy).
+
+## Step 4: Enroll your first host
+
+1. Open the dashboard at its HTTPS address, not `localhost`: the commands use the address in your browser. Then click **Add host** in the left sidebar.
 2. Choose the kind of host:
    - **Linux VM or server:** scans the machine's packages and, if Docker is present, its running containers.
    - **Docker host:** scans running container images through the Docker socket.
@@ -48,7 +56,7 @@ Before you connect hosts you care about, serve the dashboard over HTTPS so that 
 
 The panel confirms when the host has enrolled.
 
-## Step 4: Inspect your findings
+## Step 5: Inspect your findings
 
 Findings appear a few minutes after the first scan finishes:
 
