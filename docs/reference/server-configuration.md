@@ -6,10 +6,10 @@ All server settings are optional environment variables. Put them in a private `.
 
 | Variable | Default | Description |
 |---|---|---|
-| `LABWARDEN_ADMIN_PASSWORD` | *(generated)* | Admin password for the web UI, at least 12 characters (any password containing `change-me` or `changeme`, case-insensitive, is rejected). If unset, LabWarden generates a random password on first start and writes it to `$LABWARDEN_DATA/admin-password` (mode `0600`, never logged). Setting this variable deletes the generated file. Changing it signs out all sessions. |
+| `LABWARDEN_ADMIN_PASSWORD` | *(generated)* | Admin password for the web UI, at least 12 characters (any password containing `change-me` or `changeme`, case-insensitive, is rejected). If unset, LabWarden generates a random password on first start and writes it to `$LABWARDEN_DATA/admin-password` (mode `0600`, never logged). Setting this variable deletes the generated file. Changing it signs out all sessions. Sessions also end after 24 hours without use, after 7 days in any case, or with **Settings → Sign out all sessions**. |
 | `LABWARDEN_AUTH_DISABLED` | `false` | `true` disables password auth (use only on a trusted private network; logs a warning every hour). Cannot be combined with `LABWARDEN_ADMIN_PASSWORD`. |
-| `LABWARDEN_INGEST_TOKEN` | *(unset)* | Optional bootstrap enrollment token (at least 16 characters, never expires). Imported once on startup; revoking it in **Settings** persists across restarts. Short-lived tokens created in the UI are safer. |
-| `LABWARDEN_COOKIE_SECURE` | `false` | `true` marks the session cookie `Secure` with the `__Host-` prefix. Enabled automatically for direct TLS, trusted proxy `X-Forwarded-Proto: https`, or matching an `https://` `LABWARDEN_PUBLIC_URL`. Leave off when opening the UI over plain HTTP. |
+| `LABWARDEN_INGEST_TOKEN` | *(unset)* | Optional bootstrap enrollment token (at least 16 characters, never expires; use only letters, digits, `_` and `-`, or agents reject it). Imported once on startup; revoking it in **Settings** persists across restarts. Short-lived tokens created in the UI are safer. |
+| `LABWARDEN_COOKIE_SECURE` | `false` | `true` marks the session cookie `Secure` with the `__Host-` prefix. Enabled automatically for direct TLS, trusted proxy `X-Forwarded-Proto: https`, or matching an `https://` `LABWARDEN_PUBLIC_URL`. Leave off if you ever open the UI over plain HTTP: the browser drops a `Secure` cookie there, so sign-in fails. |
 
 ## Networking, TLS & reverse proxies
 
@@ -17,8 +17,8 @@ All server settings are optional environment variables. Put them in a private `.
 |---|---|---|
 | `LABWARDEN_PORT` | `8080` | Compose host port binding (`8080` or `127.0.0.1:8080` behind a reverse proxy). |
 | `LABWARDEN_ADDR` | `:8080` | Server listen address (`host:port`, e.g. `127.0.0.1:9000`, `[::1]:8080`). The container health check probes this same port on `127.0.0.1` when the host is empty, `0.0.0.0`, or `::`. |
-| `LABWARDEN_PUBLIC_URL` | *(unset)* | External URL used to reach the dashboard (e.g. `https://labwarden.example.lan`). Used for links in alert messages and to allow cross-origin checks when a reverse proxy rewrites the `Host` header. |
-| `LABWARDEN_TRUSTED_PROXIES` | *(unset)* | Comma-separated IP addresses or CIDRs of reverse proxies allowed to supply `X-Forwarded-For` and `X-Forwarded-Proto` (e.g. `172.30.0.10`). List only the proxy's fixed address, never a whole Docker bridge subnet. |
+| `LABWARDEN_PUBLIC_URL` | *(unset)* | External URL used to reach the dashboard (e.g. `https://labwarden.example.lan`). Used for links in alert messages and to accept requests from this origin when a reverse proxy rewrites the `Host` header. Without it, the proxy must pass `Host` through unchanged. |
+| `LABWARDEN_TRUSTED_PROXIES` | *(unset)* | Comma-separated IP addresses or CIDRs of reverse proxies allowed to supply `X-Forwarded-For` and `X-Forwarded-Proto` (e.g. `172.30.0.10`). List only the proxy's fixed address, never a whole Docker subnet: it includes Docker's gateway, which direct connections to a published port come from. Without this setting, login lockouts behind a proxy apply to the proxy as a whole. |
 | `LABWARDEN_TLS_CERT`, `LABWARDEN_TLS_KEY` | *(unset)* | Paths to a PEM certificate chain and private key inside the container to serve HTTPS directly (TLS 1.2+). Renewed files reload within one minute or immediately on `SIGHUP`. Set both or neither. |
 
 ## Storage, queue & scanning
@@ -62,4 +62,4 @@ All server settings are optional environment variables. Put them in a private `.
 | `SYFT_REGISTRY_AUTH_AUTHORITY`, `…_USERNAME`, `…_PASSWORD`, `…_TOKEN` | *(unset)* | Single-registry credentials for central scans and image checks (legacy `GRYPE_REGISTRY_AUTH_*` names also work). |
 | `LABWARDEN_EOL_CHECK` | `true` | `false` disables weekly refreshes from `endoflife.date` and evaluates OS support offline using the embedded snapshot and cached dates. |
 | `LABWARDEN_METRICS` | `off` | `off` (default) disables `GET /metrics` (returns plain-text `404`); `bearer` enables Prometheus exposition behind `Authorization: Bearer`. Any other value is rejected at startup. |
-| `LABWARDEN_METRICS_TOKEN` | *(unset)* | Optional dedicated bearer token for `/metrics` (at least 16 characters, must not start with `vxr_`). Read-only `vxr_` API tokens are also accepted. |
+| `LABWARDEN_METRICS_TOKEN` | *(unset)* | Optional dedicated bearer token for `/metrics` (at least 16 characters, must not start with `vxr_`, never logged or shown). Read-only `vxr_` API tokens are also accepted. |

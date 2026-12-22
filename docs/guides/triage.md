@@ -1,6 +1,6 @@
 # Triage & Risk Management
 
-Not every vulnerability reported by a scanner requires immediate patching — a vulnerable code path may not be reachable in your homelab, or you may be waiting on an upstream image rebuild. LabWarden's triage rules let you document decisions, suppress noise in alerts and default views, and automatically resurface exceptions when they expire.
+Not every finding needs a patch right away: the vulnerable code may be unreachable, or you may be waiting for an upstream image rebuild. Triage rules record your decision, remove accepted findings from alerts and default views, and bring them back when the rule expires.
 
 ## Triage statuses
 
@@ -24,11 +24,11 @@ When multiple rules match a finding, the most specific active rule wins.
 
 ## Expiring exceptions
 
-Attach an optional **expiry date** (`YYYY-MM-DD`, evaluated in UTC) when creating a rule. Once the date passes:
+When you create a rule, you can set it to expire after a number of days or on a date (`YYYY-MM-DD`, at the end of that day in UTC). After it expires:
 
 - The rule stops suppressing the finding automatically.
 - The finding returns to active status; expired rules remain visible in the audit trail for 30 days before being pruned automatically.
-- You can filter rules expiring soon or already expired in the triage exceptions view (or via `GET /api/v1/triage?expired=soon` / `?expired=true`).
+- The **Exceptions** view on the **Vulnerabilities** page filters rules that are expired or expire within 7 days (`GET /api/v1/triage?expired=true` or `?expired=soon`).
 
 ## Working through findings efficiently
 

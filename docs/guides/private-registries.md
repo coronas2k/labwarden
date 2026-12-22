@@ -3,7 +3,7 @@
 LabWarden contacts container registries for two features:
 
 - **Image update checks** (the **Images** page compares running container digests and tags against upstream registries)
-- **Central registry scans** (**Settings → Central scans** catalogs `registry:<ref>` with Syft directly from the server)
+- **Central registry scans** (**Settings → Central registry scans**, run by the server without an agent)
 
 To authenticate against private registries, supply read-only pull credentials through either a mounted Docker `config.json` (recommended for multiple registries) or `SYFT_REGISTRY_AUTH_*` environment variables (for a single registry).
 
@@ -72,7 +72,7 @@ Legacy `GRYPE_REGISTRY_AUTH_*` variable names continue to work and are passed th
 
 ## Registry allowlist behavior
 
-To protect your internal network from SSRF via untrusted image names, LabWarden only contacts registries on its allowlist:
+Image names are reported by agents, so LabWarden only contacts allowed registries. This prevents a compromised host from making the server call addresses on your network.
 
 - **Default public registries:** `docker.io`, `ghcr.io`, `quay.io`, `lscr.io`, `gcr.io`, `registry.k8s.io`, `mcr.microsoft.com`, `public.ecr.aws`.
 - **Registries with credentials:** Automatically added to the allowlist — you do not need to repeat them in `LABWARDEN_IMAGE_REGISTRIES`.
@@ -80,4 +80,4 @@ To protect your internal network from SSRF via untrusted image names, LabWarden 
 
 ## Verify
 
-Open **Settings → System → Image updates**. Under **With credentials**, LabWarden lists the registry host names it loaded. Credential values are never stored in SQLite, displayed in the UI, or written to logs.
+Open **Settings → System → Image updates**. Under **With credentials**, LabWarden lists the registry host names it loaded. Credential values are never stored in the database, shown in the UI or written to logs. Keep `registry-auth/` out of git and out of backups that others can read.

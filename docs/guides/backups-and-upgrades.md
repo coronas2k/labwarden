@@ -4,7 +4,7 @@ All persistent LabWarden state lives in a single Docker volume (`labwarden_labwa
 
 ## Backing up the dashboard
 
-Stop the dashboard briefly so SQLite WAL files are flushed cleanly, archive the volume while excluding regenerable caches and the plaintext generated password, then restart:
+Stop the dashboard so the databases are consistent, archive the volume, then start it again. The command leaves out the vulnerability database and temporary files, which are downloaded or created again, and the generated admin password, so the archive holds no plain-text password.
 
 ```bash
 mkdir -p backups && chmod 700 backups
@@ -19,10 +19,10 @@ docker compose start labwarden
 ```
 
 ::: warning Treat backups as sensitive
-Archives contain your full host/package inventory and the session signing key. Enrollment tokens, host credentials, and API tokens inside SQLite are stored only as SHA-256 hashes. Keep backup files private.
+Archives contain your host, package and vulnerability data and the session signing key. Tokens and credentials are stored only as SHA-256 hashes. Keep backup files private.
 :::
 
-Never run `docker compose down -v` — `-v` permanently deletes the data volume.
+Never run `docker compose down -v`. The `-v` option permanently deletes the data volume.
 
 ## Restoring from a backup
 
@@ -46,11 +46,11 @@ curl -fsSLO https://raw.githubusercontent.com/coronas2k/labwarden/main/docker-co
 docker compose pull && docker compose up -d
 ```
 
-Database schema migrations are additive and run automatically on startup. Check the [GitHub Releases](https://github.com/coronas2k/labwarden/releases) notes before upgrading for any breaking changes.
+The database is migrated automatically on startup. Check the [GitHub Releases](https://github.com/coronas2k/labwarden/releases) notes before upgrading for any breaking changes.
 
 ### 2. Verify image provenance (optional)
 
-Every release image carries a signed SLSA build provenance attestation:
+Images of releases from v0.2.1 carry signed build provenance:
 
 ```bash
 gh attestation verify oci://ghcr.io/coronas2k/labwarden@sha256:<digest> --repo coronas2k/labwarden
@@ -64,7 +64,14 @@ Hosts running an older agent version are flagged in the **Hosts** view.
 - **Linux VMs:** Copy the update commands from **Settings → Connect a host → Linux VM → Update an installed Linux agent** (download `install.sh`, verify SHA-256, run `sudo sh lw-install.sh`). Current installers preserve `/etc/labwarden/agent.env` and require no enrollment token on an already enrolled host.
 - **Docker hosts:** Update the pinned `ghcr.io/coronas2k/labwarden-agent:<tag>@sha256:<digest>` image in your agent's `compose.yaml` from **Settings → Connect a host → Docker Compose**, then run `docker compose pull && docker compose up -d`.
 
-## Historical upgrade notes
+## Notes for older versions
 
-- **Upgrading from pre-0.4.0 / legacy agent 2.x:** The hardened release broke compatibility — the admin password must be at least 12 characters, `/api/v1/ingest/report` was removed, and every agent must re-enroll for a per-host credential. Installers from `0.4.0` and earlier rewrote `agent.env`, so pass `LABWARDEN_CA_FILE` and `LABWARDEN_DOCKER_URL` again when upgrading from those versions.
-- **Switching from a source build to the published image:** In an existing clone, run `git pull && docker compose pull && docker compose up -d`. Your existing `labwarden_labwarden-data` volume and settings stay intact.
+**Agents older than 3.0.** Agents were numbered 3.x before LabWarden 0.4.0; since then they carry the LabWarden release version. Agent 3.0 broke compatibility:
+
+- The admin password must have at least 12 characters. If you don't set one, the server generates one on first start.
+- The server no longer accepts ingest tokens for reports, and `/api/v1/ingest/report` was removed.
+- Upgrade the server, then re-run `install.sh` on every Linux host and update every Docker agent, so each one enrolls and receives its own credential. An existing ingest token works as an enrollment token if it contains only letters, digits, `_` and `-` (the Linux installer also requires 16 to 255 characters). Otherwise, create a new enrollment token in **Settings → Enrollment tokens**. Pass it as `LABWARDEN_TOKEN` when you re-run the installer, which replaces the stored one, and set it in each Docker agent's configuration before you restart the agent.
+
+**Installers from LabWarden 0.4.0 and earlier** rewrote `/etc/labwarden/agent.env` from the options given on each run. If you use `LABWARDEN_CA_FILE` or `LABWARDEN_DOCKER_URL`, pass them again when you update with one of these installers.
+
+**Switching from a source build to the published image.** In your existing clone, run `git pull`, then `docker compose pull && docker compose up -d`. The `labwarden_labwarden-data` volume is kept. If you move to a new folder instead, copy `.env` and any `docker-compose.override.yml` there first; without the old `.env`, the server generates a new admin password, which ends all sessions. To keep building from source instead, see the [development setup](https://github.com/coronas2k/labwarden/blob/main/docs/development/local-setup.md).

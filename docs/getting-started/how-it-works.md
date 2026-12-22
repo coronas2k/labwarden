@@ -1,48 +1,42 @@
 # How LabWarden Works
 
-LabWarden separates **cataloging packages** (on your hosts) from **matching vulnerabilities** (on one central server). That keeps agents lightweight, avoids copying a 3.4 GB vulnerability database to every machine, and lets the server re-evaluate your entire fleet whenever new CVEs are published.
+LabWarden separates two tasks: your hosts **list their packages**, and one central server **matches them against vulnerabilities**. Agents stay small, the vulnerability database (about 3.4 GB) is stored once, and new CVEs are detected without rescanning your hosts.
 
 ## Architecture
 
 ```text
- VM (systemd timer / cron)          Docker host (agent container)        Dashboard container
- ┌──────────────────────┐           ┌──────────────────────────┐        ┌────────────────────────────┐
- │ labwarden-agent.sh   │           │ labwarden-agent.sh (loop)│        │ Go server (chi)            │
- │  syft dir:/   ───────┼── gzip ──▶│  syft docker:<image>  ───┼──────▶ │  /api/v1/ingest/* (cred)   │
- │  spool on failure    │   SBOM    │  via socket proxy        │        │  job queue (River, SQLite) │
- └──────────────────────┘           └──────────────────────────┘        │  grype sbom: + grype DB    │
-                                                                        │  SQLite (WAL), SBOM files  │
-                                                                        │  React UI (Chakra UI v3)   │
-                                                                        └────────────────────────────┘
+Linux machine (agent, systemd or cron) ──┐
+                                         ├── SBOMs over HTTP(S) ──▶ LabWarden server ──▶ web UI
+Docker host (agent container) ───────────┘                          Grype + vulnerability database
+                                                                    results and SBOMs
 ```
 
 ## Components
 
-| Part | Implementation | Responsibility |
+| Component | What it does | Requirements |
 |---|---|---|
-| **Server** | Go 1.27, `chi`, pure-Go SQLite (`modernc`), single static binary with embedded UI | Serves the web UI and REST API, stores SBOMs and results, runs Grype matching, checks image updates and OS EOL, sends alerts |
-| **Web UI** | React 19, Vite, Chakra UI v3, TanStack Query, Recharts | Dashboard for Overview, Inventory, Vulnerabilities, Hosts, Images, Scans, Logs, and Settings |
-| **Job queue** | [River](https://riverqueue.com) on a separate SQLite file (`queue.db`) | Processes SBOM matching, package indexing, central registry scans, nightly re-matches, image update checks, OS EOL refreshes, and alert digests |
-| **Agent** | POSIX `sh` requiring only `curl`, `gzip`, and pinned Syft (`v1.57.0`) | Runs on Linux VMs or as a Docker container, builds Syft JSON SBOMs, and pushes them over HTTP(S) |
-| **Container image** | Alpine Linux, non-root (`uid 10001`), read-only rootfs, health-checked | Bundles the server binary with pinned Grype and Syft binaries |
+| **Server** | Serves the web UI and API, stores SBOMs and results, matches vulnerabilities, checks image updates and OS end of life, sends alerts | Runs as a container: non-root (`uid 10001`), read-only root filesystem, health-checked, with Grype and Syft included |
+| **Agent** | Lists packages with Syft and sends the list (a Syft JSON SBOM) to the server | `sh`, `curl`, `gzip` and Syft `v1.57.0` (the Linux installer and the agent image provide Syft) |
 
-## Three ways targets enter LabWarden
+## Three ways to add something to scan
 
-1. **Linux VM agent:** Runs via a sandboxed `systemd` timer (or cron on non-systemd systems) every 6 hours. Scans `/` by default and, if Docker is present, scans running container images as well.
-2. **Docker host agent:** Runs as a hardened container talking to a read-only Docker socket proxy. Scans every running container image on the host and reports running container metadata for the **Images** page.
-3. **Central registry scans:** Configured in **Settings → Central scans**. The server pulls `registry:<ref>` metadata directly with Syft on a schedule — no agent needed.
+1. **Linux agent:** runs every 6 hours from a sandboxed `systemd` timer, or from cron on systems without systemd. It scans `/` by default and, if Docker is present, the running containers.
+2. **Docker agent:** runs as a container and scans the image of every running container. It also reports the container list shown on the **Images** page. With the Compose setup, it reaches Docker through a read-only socket proxy.
+3. **Central registry scans:** added under **Settings → Central registry scans**. The server scans a registry image on a schedule, without an agent.
 
-## Nightly re-matching without re-scanning hosts
+## Daily re-matching
 
-Because the server keeps the latest gzipped Syft SBOM for every active target:
+The server keeps the latest SBOM of every target. Each day at `LABWARDEN_DB_UPDATE_AT` (default `03:00` in `TZ`), it checks for a new Grype database. When there is one, it downloads it, switches to it and matches every stored SBOM again. Your hosts do no extra work.
 
-- Each night at `LABWARDEN_DB_UPDATE_AT` (default `03:00` in `TZ`), the server checks for an updated Grype database, downloads it beside the live copy, and swaps it in atomically.
-- Whenever a new database arrives, the server queues a re-match of every stored SBOM. Newly disclosed CVEs appear automatically without waiting for hosts to scan again or consuming host CPU.
+## Host status
 
-## Security model at a glance
+- **Stale:** the host has not reported for more than 2.5 times its scan interval.
+- **Failing:** the last run ended in an error.
 
-- **Agents only push.** The server never opens connections to agents or executes remote commands.
-- **Per-host credentials.** Enrollment tokens (`vxe_…`) are single-purpose and short-lived; each enrolled host receives its own credential (`vxa_…`) that can only report for that host.
-- **Scoped read access.** Scripts and monitoring tools use read-only API tokens (`vxr_…`) restricted to an affirmative allowlist of `GET` endpoints.
+## Security at a glance
 
-Read the full [Security Architecture](/security-architecture) for trust boundaries, TLS options, container hardening, and supply-chain verification.
+- **Agents only push.** The server never connects to them or runs commands on them.
+- **Each host has its own credential.** An enrollment token (`vxe_…`) only enrolls hosts. The credential a host receives (`vxa_…`) can only report for that host.
+- **Read access is scoped.** Scripts and monitoring tools use read-only API tokens (`vxr_…`) that can only read a fixed list of endpoints.
+
+See [Security Architecture](../security-architecture.md) for details.

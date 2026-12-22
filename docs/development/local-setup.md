@@ -21,9 +21,7 @@ COMPOSE_FILE=docker-compose.yml:docker-compose.dev.yml
 
 Because `COMPOSE_FILE` combines the production Compose file with the development override, plain `docker compose` commands automatically build the dashboard from source and include the optional `testbed` profile.
 
-::: info Custom overrides
-When `COMPOSE_FILE` is set, Docker Compose no longer loads `docker-compose.override.yml` automatically. Append it to `COMPOSE_FILE` if you use one.
-:::
+> **Custom overrides:** when `COMPOSE_FILE` is set, Docker Compose no longer loads `docker-compose.override.yml` automatically. Append it to `COMPOSE_FILE` if you use one.
 
 ## 2. Run the dashboard from source
 
@@ -39,9 +37,7 @@ To start the proving ground alongside the dashboard (a deliberately vulnerable D
 docker compose --profile testbed up -d --build
 ```
 
-::: danger Proving ground safety
-`testbed/` intentionally pins vulnerable software (`log4j 2.14.1`, outdated Django/lodash manifests, old Alpine). Never reuse `testbed/` pins or images anywhere outside the testbed.
-:::
+> **Proving ground safety:** `testbed/` intentionally pins vulnerable software (`log4j 2.14.1`, outdated Django/lodash manifests, old Alpine). Never reuse `testbed/` pins or images anywhere outside the testbed.
 
 ## 3. Container helper scripts
 

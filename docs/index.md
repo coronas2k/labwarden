@@ -2,8 +2,8 @@
 layout: home
 
 hero:
-  text: Homelab vulnerability visibility, without the bloat.
-  tagline: Push-only Syft agents on your VMs and Docker hosts send SBOMs to one central server running Grype. Track CVEs, CISA KEV, package inventory, image drift, and OS end of life in one dashboard.
+  text: Vulnerability tracking for your homelab
+  tagline: Agents on your Linux machines and Docker hosts report their installed packages to one server, which matches them with Grype and shows the results in one dashboard.
   actions:
     - theme: brand
       text: Quick Start
@@ -16,18 +16,18 @@ hero:
       link: /security-architecture
 
 features:
-  - title: One Vulnerability DB
-    details: Only the server holds the Grype database and updates it nightly, automatically re-matching every stored SBOM. Agents need only Syft and no internet access.
-  - title: Push-Only Agents
-    details: Agents on Linux VMs (systemd/cron) and Docker hosts (via a read-only socket proxy) enroll once and push SBOMs. The server never connects back to your hosts.
-  - title: Remediation-First Views
-    details: Pivot findings by CVE, remediation package, host, or file path. Prioritize CISA KEV and fixable issues, apply scoped or expiring triage rules, and inspect per-scan diffs.
-  - title: Fleet Package Inventory & SBOM Export
-    details: Search every installed package across your live hosts — even those without current CVEs — and stream raw Syft JSON SBOMs per target from the admin UI.
-  - title: Image Updates & OS End of Life
-    details: Compare running Docker images against their registries without burning Docker Hub pull limits, and flag VMs or base images approaching OS end of life.
-  - title: Alerts, API & Prometheus Metrics
-    details: Send coalesced webhook alerts and daily or weekly digests, automate queries with scoped read-only API tokens (vxr_), and scrape low-cardinality Prometheus metrics.
+  - title: One vulnerability database
+    details: Only the server holds the Grype database. It checks for updates daily and matches every stored package list again when a new one arrives.
+  - title: Push-only agents
+    details: Agents on Linux machines and Docker hosts enroll once and send package lists (SBOMs). The server never connects to your hosts.
+  - title: Remediation views
+    details: View findings by CVE, package, host or location. Filter for known exploited and fixable issues, triage with expiring rules and compare scans.
+  - title: Package inventory and SBOM export
+    details: Search installed packages across all hosts, including those with no known vulnerabilities, and download the SBOM of any target.
+  - title: Image updates and OS end of life
+    details: See which running images have a newer build or version, and which operating systems are at or near end of life.
+  - title: Alerts, API and metrics
+    details: Receive webhook alerts and digests, query data with read-only API tokens and scrape Prometheus metrics.
 ---
 
 <div class="lw-screenshot">

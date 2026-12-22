@@ -30,7 +30,15 @@ On first start the server generates a random admin password. It stores it in the
 docker compose exec labwarden cat /data/admin-password
 ```
 
-Open `http://<host>:8080` and sign in with it. On first start the server also downloads the vulnerability database, which takes a few minutes. **Settings → System** shows its progress.
+Sign in with it on the server itself at `http://localhost:8080`. If the server has no browser, run this on your computer and open the same address there:
+
+```bash
+ssh -L 8080:localhost:8080 <user>@<server-host>
+```
+
+Don't sign in over plain HTTP from another machine: the admin password would cross your network unencrypted. To sign in from other machines, set up HTTPS first: [without a reverse proxy](#https-without-a-reverse-proxy), with [Caddy](reverse-proxy-caddy.md) or with [nginx](reverse-proxy-nginx.md).
+
+On first start the server also downloads the vulnerability database, which takes a few minutes. **Settings → System** shows its progress.
 
 ## Your settings file
 
@@ -99,56 +107,11 @@ If the certificate comes from your own CA, agents need that CA's certificate. Se
 
 ## Private registries
 
-The Images page asks each image's registry whether a newer build or version exists, and central scans pull images from registries. For a private registry, both need credentials. Give the dashboard a Docker `config.json` that holds them:
-
-1. Create a `registry-auth` folder next to `docker-compose.yml` with a `config.json` in it. Use a read-only (pull) token where the registry has one:
-
-   ```json
-   {
-     "auths": {
-       "registry.example.com:5000": { "username": "reader", "password": "<token>" },
-       "ghcr.io": { "username": "<user>", "password": "<read:packages token>" }
-     }
-   }
-   ```
-
-   Only inline `auths` work. `docker login` on a desktop usually writes `credsStore` or `credHelpers` instead, which point at helper programs the dashboard image does not have, so don't copy that file. The dashboard runs as user 10001, so let it read the file:
-
-   ```bash
-   sudo chown 10001 registry-auth/config.json && sudo chmod 600 registry-auth/config.json
-   ```
-
-2. Mount it in `docker-compose.override.yml`:
-
-   ```yaml
-   services:
-     labwarden:
-       volumes:
-         - ./registry-auth/config.json:/run/secrets/registry/config.json:ro
-   ```
-
-3. Add `DOCKER_CONFIG=/run/secrets/registry` to `.env` and run `docker compose up -d`.
-
-**Settings → System → Image updates** then lists the registry under *With credentials* (the names only; the dashboard never shows or logs the credentials). A registry with credentials is allowed for the image checks without listing it in `LABWARDEN_IMAGE_REGISTRIES`. Keep `registry-auth/` out of git and out of backups that others can read.
+The **Images** page and central registry scans need credentials for private registries. Put a Docker `config.json` with inline `auths` in a `registry-auth` folder, mount it into the dashboard and set `DOCKER_CONFIG`. Follow [Private Registries](../guides/private-registries.md) for the steps.
 
 ## Prometheus metrics
 
-To scrape fleet counts into Prometheus or Grafana:
-
-1. Add `LABWARDEN_METRICS=bearer` to `.env` and run `docker compose up -d`.
-2. Create a read-only API token (`vxr_…`) in **Settings → Read-only API tokens**, or set a dedicated `LABWARDEN_METRICS_TOKEN` (at least 16 characters, not starting with `vxr_`) in `.env`.
-3. Point Prometheus at `/metrics` with a bearer token (session cookies are never accepted):
-
-   ```yaml
-   scrape_configs:
-     - job_name: labwarden
-       scheme: https
-       static_configs:
-         - targets: ["labwarden.example.lan"]
-       authorization:
-         type: Bearer
-         credentials_file: /etc/prometheus/secrets/labwarden-token
-   ```
+To scrape the dashboard with Prometheus, set `LABWARDEN_METRICS=bearer` and follow [Prometheus Metrics](../guides/prometheus-metrics.md).
 
 ## Updating
 
@@ -159,28 +122,11 @@ curl -fsSLO https://raw.githubusercontent.com/coronas2k/labwarden/main/docker-co
 docker compose pull && docker compose up -d
 ```
 
-Read the release notes or the README's upgrade notes first. Some releases require agents to be re-installed.
-
-**Switching from a source build.** If you set up LabWarden from a clone of the repository, you can keep using that folder: run `git pull`, then `docker compose pull && docker compose up -d`. The dashboard keeps its data volume, `labwarden_labwarden-data`, and so its data and sessions. To move to a new folder instead, copy `.env` and any `docker-compose.override.yml` there first. Without the old `.env`, a password you set there is gone: the server generates a new one, which ends all sessions.
+Read the [release notes](https://github.com/coronas2k/labwarden/releases) first. Some releases require agents to be re-installed. See [Backups and upgrades](../guides/backups-and-upgrades.md) for agent updates and notes for older versions.
 
 ## Backups
 
-All state lives in one Docker volume, `labwarden_labwarden-data`: the database, the job queue, the stored package lists (SBOMs), the session key and a generated admin password. Stop the dashboard briefly so the database is consistent, then archive the volume. The vulnerability database and temporary files are skipped, because the server downloads them again. The generated admin password is skipped too, so the archive holds no plaintext password.
-
-```bash
-mkdir -p backups && chmod 700 backups
-docker compose stop labwarden
-docker run --rm -v labwarden_labwarden-data:/data:ro -v "$PWD/backups:/backup" \
-  alpine:3.24@sha256:f59abe656b692d901e184be3445e084786602108599d2a51d229c0f5a48c71bf \
-  tar czf "/backup/labwarden-$(date +%F).tar.gz" -C /data --exclude ./grype-db --exclude ./tmp --exclude ./admin-password .
-docker compose start labwarden
-```
-
-Treat backups as sensitive. They hold your inventory of hosts and vulnerabilities, and the key that protects admin sessions. Tokens and credentials inside are stored only as hashes.
-
-After a restore without `LABWARDEN_ADMIN_PASSWORD` set, the server generates a new admin password. Read it again with `docker compose exec labwarden cat /data/admin-password`. The new password ends all sessions. Any read-only API tokens (`vxr_…`) that were active when the backup was taken remain valid until they expire or are revoked again in Settings, so review **Settings → Read-only API tokens** after restoring an older archive.
-
-Never run `docker compose down -v`: the `-v` deletes the data volume.
+All data is in one Docker volume, `labwarden_labwarden-data`. Follow [Backups and upgrades](../guides/backups-and-upgrades.md) to back it up and restore it. Never run `docker compose down -v`: the `-v` deletes the volume.
 
 ## Secure setup checklist
 
@@ -192,6 +138,6 @@ Never run `docker compose down -v`: the `-v` deletes the data volume.
 - **Keep the hardening in `docker-compose.yml`**: read-only root filesystem, no Linux capabilities, `no-new-privileges`. Don't remove it in an override file.
 - **Remove the bootstrap token when you don't need it.** Revoke it in **Settings → Enrollment tokens** and delete `LABWARDEN_INGEST_TOKEN` from `.env`. Create short-lived tokens for each round of installs instead.
 - **Watch Logs.** Failed logins and rejected agent requests show up there as warnings.
-- **Give registry credentials read access only**, and keep `registry-auth/config.json` readable by the dashboard alone (see Private registries).
+- **Give registry credentials read access only**, and keep `registry-auth/config.json` readable by the dashboard alone (see [Private registries](#private-registries)).
 - **Back up regularly and keep backups private.**
 - **Update regularly**, so you get security fixes and current scanners.

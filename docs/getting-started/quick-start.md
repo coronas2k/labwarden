@@ -1,6 +1,6 @@
 # Quick Start
 
-After completing this tutorial, you will have the LabWarden dashboard running in Docker Compose, your first host enrolled, and live vulnerability findings appearing in the UI in under 15 minutes.
+This tutorial takes you from nothing to a running dashboard with one enrolled host and its vulnerability findings.
 
 ## Prerequisites
 
@@ -20,7 +20,7 @@ docker compose up -d
 docker compose ps
 ```
 
-Wait until the `labwarden` service reports `healthy`.
+Wait until `docker compose ps` shows the `labwarden` service as `healthy`.
 
 ## Step 2: Sign in
 
@@ -30,24 +30,35 @@ On first start, LabWarden generates a random admin password, stores it in the da
 docker compose exec labwarden cat /data/admin-password
 ```
 
-Open `http://<server-host>:8080` in your browser and sign in. In the background, the server downloads the Grype vulnerability database (about 3.4 GB); you can watch its progress under **Settings → System**.
+Sign in on the server itself at `http://localhost:8080`. If the server has no browser, run this on your computer and open the same address there:
 
-::: tip Going beyond a local test?
-Before connecting production homelab hosts, put the dashboard behind HTTPS so enrollment tokens, host credentials, and package lists never travel in plain text. Follow [HTTPS with Caddy](/setup/reverse-proxy-caddy), [HTTPS with nginx](/setup/reverse-proxy-nginx), or [direct TLS in Docker Compose](/setup/server-docker-compose#https-without-a-reverse-proxy).
-:::
+```bash
+ssh -L 8080:localhost:8080 <user>@<server-host>
+```
 
-## Step 3: Enroll your first host
+Don't sign in over plain HTTP from another machine: the admin password would cross your network unencrypted.
 
-1. Click **Add host** in the left sidebar.
-2. Choose **Linux VM** (scans the OS filesystem and any local Docker containers) or **Docker host** (scans running containers only, with nothing installed on the host).
-3. LabWarden creates a short-lived enrollment token and fills in the exact commands with your dashboard URL and installer SHA-256 checksum.
-4. Run the commands on the target host.
+On first start the server also downloads the Grype vulnerability database (about 3.4 GB). **Settings → System** shows the progress.
 
-The **Add host** sheet watches for the enrollment and confirms as soon as the host checks in.
+## Step 3: Set up HTTPS
 
-## Step 4: Inspect your findings
+Serve the dashboard over HTTPS before you sign in from other machines or connect hosts, so that passwords, tokens, credentials and package lists are not sent as plain text. Use [HTTPS with Caddy](../setup/reverse-proxy-caddy.md), [HTTPS with nginx](../setup/reverse-proxy-nginx.md) or [direct TLS](../setup/server-docker-compose.md#https-without-a-reverse-proxy).
 
-Within a few minutes of the first scan finishing:
+## Step 4: Enroll your first host
+
+1. Open the dashboard at its HTTPS address, not `localhost`: the commands use the address in your browser. Then click **Add host** in the left sidebar.
+2. Choose the kind of host:
+   - **Linux VM or server:** scans the machine's packages and, if Docker is present, its running containers.
+   - **Docker host:** scans running container images through the Docker socket.
+   - **Docker Compose:** the same, through a read-only socket proxy. This is the recommended choice for Docker hosts.
+3. Create the enrollment token. LabWarden fills in the commands with your dashboard URL, the token and, for Linux, the installer checksum.
+4. Run the commands on the host.
+
+The panel confirms when the host has enrolled.
+
+## Step 5: Inspect your findings
+
+Findings appear a few minutes after the first scan finishes:
 
 - **Overview** shows critical and high counts, known exploited vulnerabilities (CISA KEV), fix availability, end-of-life OS warnings, and your riskiest hosts.
 - **Vulnerabilities** lets you switch between per-CVE, per-remediation-package, per-host, and per-location views.
@@ -56,6 +67,6 @@ Within a few minutes of the first scan finishing:
 
 ## Next steps
 
-- Harden your deployment with the [Setup Overview](/setup/) and [Security Architecture](/security-architecture).
-- Configure [Alerts & Digests](/guides/alerts-and-digests) so new critical or KEV findings notify you automatically.
-- Explore every server setting in [Server Configuration](/reference/server-configuration).
+- Harden your deployment with the [Setup Overview](../setup/README.md) and [Security Architecture](../security-architecture.md).
+- Configure [Alerts & Digests](../guides/alerts-and-digests.md) so new critical or KEV findings notify you automatically.
+- Explore every server setting in [Server Configuration](../reference/server-configuration.md).
