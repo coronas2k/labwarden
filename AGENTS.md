@@ -39,6 +39,7 @@ Project rules for coding agents. `CLAUDE.md` holds the same rules. Change both f
 | OS and distro EOL normalization, embedded `endoflife.date` snapshot (`data/endoflife.json`), weekly fetcher (`scripts/gen-eol.sh` refreshes the snapshot) | `server/internal/eol` |
 | Coalesced finding alerts, operational alerts and daily/weekly digests | `server/internal/notify` |
 | React UI (Vite, Chakra UI v3, TanStack Query), embedded into the binary | `web/` |
+| Design mock of a possible new console (shadcn/ui, Tailwind; not shipped, not built by CI). `mockups/console/serve.sh` tests, builds and serves it on port 4180. It talks to `mockups/console/api.sh`: this branch's server on a private copy of an install's data, with its own login (password in the gitignored `mockups/console/.env`) and no internet; `api.sh --fresh` copies again | `mockups/console/` |
 | Agent script, installer, Docker agent image | `agent/` |
 | Proving ground (vulnerable "VM" + docker agent) | `testbed/` |
 | End-user Compose file: published dashboard image, hardening | `docker-compose.yml` |

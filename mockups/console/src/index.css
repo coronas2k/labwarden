@@ -1,0 +1,272 @@
+@import "tailwindcss";
+@import "tw-animate-css";
+@import "shadcn/tailwind.css";
+@import "@fontsource-variable/inter";
+@import "@fontsource-variable/jetbrains-mono";
+
+@custom-variant dark (&:is(.dark *));
+
+/* Two steps above a laptop: a desktop at 1920, and 4K at low or no scaling. */
+@theme {
+    --breakpoint-desk: 112.5rem;
+    --breakpoint-wall: 150rem;
+}
+
+@theme inline {
+    --font-heading: var(--font-sans);
+    --font-sans: 'Inter Variable', ui-sans-serif, system-ui, sans-serif;
+    --font-mono: 'JetBrains Mono Variable', ui-monospace, monospace;
+    --color-ground: var(--ground);
+    --color-hover: var(--hover);
+    --color-chosen: var(--chosen);
+    --color-code: var(--code);
+    --color-code-foreground: var(--code-foreground);
+    --color-code-muted: var(--code-muted);
+    --color-code-note: var(--code-note);
+    --color-signal: var(--signal);
+    --color-tile: var(--tile);
+    --color-tile-empty: var(--tile-empty);
+    --color-critical: var(--critical);
+    --color-critical-deep: var(--critical-deep);
+    --color-critical-1: var(--critical-1);
+    --color-critical-2: var(--critical-2);
+    --color-critical-3: var(--critical-3);
+    --color-cleared: var(--cleared);
+    --color-cleared-tile: var(--cleared-tile);
+    --shadow-control: var(--control-shadow);
+    --shadow-pane: var(--pane-shadow);
+    --shadow-float: var(--float-shadow);
+    --color-ring: var(--ring);
+    --color-input: var(--input);
+    --color-border: var(--border);
+    --color-destructive: var(--destructive);
+    --color-accent-foreground: var(--accent-foreground);
+    --color-accent: var(--accent);
+    --color-muted-foreground: var(--muted-foreground);
+    --color-muted: var(--muted);
+    --color-secondary-foreground: var(--secondary-foreground);
+    --color-secondary: var(--secondary);
+    --color-primary-foreground: var(--primary-foreground);
+    --color-primary: var(--primary);
+    --color-popover-foreground: var(--popover-foreground);
+    --color-popover: var(--popover);
+    --color-card-foreground: var(--card-foreground);
+    --color-card: var(--card);
+    --color-foreground: var(--foreground);
+    --color-background: var(--background);
+    --radius-sm: calc(var(--radius) * 0.6);
+    --radius-md: calc(var(--radius) * 0.8);
+    --radius-lg: var(--radius);
+    --radius-xl: calc(var(--radius) * 1.4);
+    --radius-2xl: calc(var(--radius) * 1.8);
+    --radius-3xl: calc(var(--radius) * 2.2);
+    --radius-4xl: calc(var(--radius) * 2.6);
+}
+
+/* Ink, slate and paper from the brand. White panes lie on a paper ground.
+   Colour is kept for facts: red is critical (deeper means more of them),
+   green is cleared by a selected fix, Signal orange is known exploited. */
+:root {
+    --ground: #f3f1ec;
+    --background: #ffffff;
+    --foreground: #14171b;
+    --card: #ffffff;
+    --card-foreground: #14171b;
+    --popover: #ffffff;
+    --popover-foreground: #14171b;
+    --primary: #171b20;
+    --primary-foreground: #ffffff;
+    --secondary: #ece9e3;
+    --secondary-foreground: #14171b;
+    --muted: #f5f3ef;
+    --muted-foreground: #5d6673;
+    --accent: #f1eee8;
+    --accent-foreground: #14171b;
+    --destructive: #b3162b;
+    --border: #14171b17;
+    --input: #14171b2b;
+    --ring: #3b4654;
+    --hover: #14171b08;
+    --chosen: #f1eee7;
+    --code: #171b20;
+    --code-foreground: #eceae6;
+    --code-muted: #98a1ad;
+    --code-note: #e7c58e;
+    --signal: #ff5a1f;
+    --tile: #14171b17;
+    --tile-empty: #14171b08;
+    --critical: #a5122a;
+    --critical-deep: #7c0a1d;
+    --critical-1: #fbdfdc;
+    --critical-2: #f7c4c0;
+    --critical-3: #f1a29f;
+    --cleared: #12663d;
+    --cleared-tile: #cfead9;
+    --control-shadow: 0 1px 2px #14171b12;
+    --pane-shadow: 0 0 0 1px #14171b12, 0 1px 3px #14171b0d;
+    --float-shadow: 0 0 0 1px #14171b14, 0 8px 20px -6px #14171b26, 0 24px 48px -12px #14171b2e;
+    --radius: 0.4375rem;
+}
+
+.dark {
+    --ground: #0b0d10;
+    --background: #14171b;
+    --foreground: #ebe9e5;
+    --card: #14171b;
+    --card-foreground: #ebe9e5;
+    --popover: #1d2127;
+    --popover-foreground: #ebe9e5;
+    --primary: #ebe9e5;
+    --primary-foreground: #14171b;
+    --secondary: #282d34;
+    --secondary-foreground: #ebe9e5;
+    --muted: #1b1f24;
+    --muted-foreground: #a0a8b3;
+    --accent: #252a31;
+    --accent-foreground: #ebe9e5;
+    --destructive: #ff8f8a;
+    --border: #ffffff17;
+    --input: #ffffff2e;
+    --ring: #aab3bf;
+    --hover: #ffffff0a;
+    --chosen: #23282f;
+    --code: #0b0d10;
+    --tile: #ffffff21;
+    --tile-empty: #ffffff08;
+    --critical: #ff9d96;
+    --critical-deep: #ffc4bf;
+    --critical-1: #43202a;
+    --critical-2: #632530;
+    --critical-3: #8a2c3a;
+    --cleared: #86d3a5;
+    --cleared-tile: #173b2a;
+    --control-shadow: 0 1px 2px #00000059;
+    --pane-shadow: 0 0 0 1px #ffffff14;
+    --float-shadow: 0 0 0 1px #ffffff1f, 0 24px 56px -8px #000000b3;
+}
+
+@layer base {
+  * {
+    @apply border-border outline-ring/50;
+  }
+  html {
+    @apply font-sans;
+    /* Everything is sized in rem. Past 1920 the page grows with the screen, to
+       half as big again at 3840. A percentage keeps the reader's own size. */
+    font-size: clamp(100%, 100% + (100vw - 1920px) * 0.00417, 150%);
+    scrollbar-color: var(--input) transparent;
+    scrollbar-width: thin;
+  }
+  body {
+    @apply bg-ground text-[0.8125rem] leading-5 text-foreground antialiased;
+    font-feature-settings: "cv05", "cv08", "ss03";
+    font-variant-numeric: tabular-nums;
+    /* Places glyphs between pixels; without it word gaps vanish at 13 px. */
+    text-rendering: geometricPrecision;
+  }
+  h1, h2, h3 {
+    font-weight: 600;
+    letter-spacing: -0.008em;
+    text-wrap: balance;
+  }
+  button:not(:disabled), [role="button"]:not(:disabled), label:has(button) {
+    cursor: pointer;
+  }
+  ::selection {
+    background: #ff5a1f33;
+  }
+}
+
+@utility link {
+  font-weight: 500;
+  text-decoration: underline;
+  text-decoration-color: color-mix(in srgb, currentColor 28%, transparent);
+  text-underline-offset: 3px;
+  border-radius: 3px;
+  transition: text-decoration-color 120ms;
+  &:hover {
+    text-decoration-color: currentColor;
+  }
+}
+
+/* The table every list uses. It runs to the edges of its pane; the head stays. */
+@utility tbl {
+  width: 100%;
+  border-collapse: separate;
+  border-spacing: 0;
+  & thead th {
+    position: sticky;
+    top: 0;
+    z-index: 5;
+    height: 2.25rem;
+    padding: 0 0.75rem;
+    text-align: left;
+    font-size: 0.75rem;
+    font-weight: 500;
+    color: var(--muted-foreground);
+    background: var(--card);
+    border-bottom: 1px solid var(--border);
+    @media (width >= 48rem) {
+      white-space: nowrap;
+    }
+  }
+  & td {
+    height: 2.5rem;
+    padding: 0.3125rem 0.75rem;
+    border-bottom: 1px solid var(--border);
+    transition: background-color 90ms;
+  }
+  & tbody tr:hover > td {
+    background: var(--hover);
+  }
+  & tbody tr[data-on="true"] > td {
+    background: var(--chosen);
+  }
+  & tbody tr[data-on="true"] > td:first-child {
+    box-shadow: inset 2px 0 var(--foreground);
+  }
+  & tbody th {
+    padding: 1.25rem 0.75rem 0.375rem;
+    text-align: left;
+    font-weight: 600;
+    border-bottom: 1px solid var(--border);
+  }
+  & :is(th, td):first-child {
+    padding-left: 1.25rem;
+  }
+  & :is(th, td):last-child {
+    padding-right: 1.25rem;
+  }
+  & .n {
+    text-align: right;
+  }
+}
+
+/* A tick is drawn, not switched on. */
+[data-slot="checkbox-indicator"] path {
+  stroke-dasharray: 24;
+  animation: draw 180ms ease-out;
+}
+@keyframes draw {
+  from {
+    stroke-dashoffset: 24;
+  }
+}
+
+/* The column under the pointer, set by the grid. */
+[data-grid] [data-col] {
+  transition: background-color 90ms, color 90ms;
+}
+[data-grid] td[data-col].col-on {
+  background: var(--hover);
+}
+[data-grid] th[data-col].col-on {
+  color: var(--foreground);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *, ::before, ::after {
+    animation-duration: 1ms !important;
+    transition-duration: 1ms !important;
+  }
+}
