@@ -85,15 +85,16 @@ The dashboard uses the same palette as the logo. The tokens live in `web/src/ind
 
 | Token | Light | Dark | Use it for |
 |---|---|---|---|
-| `background` | Paper | `#0A0C0F` | The ground: top bar, workspace framing, login page |
-| `card` | White | Ink | Workspace panes, inspectors, side sheets |
-| `primary` | Ink | White | Primary buttons and the selected state |
-| `muted-foreground` | Slate | `#9CA3AF` | Secondary text |
+| `background` | White | Ink (`#111418`) | Top bar, main workspace canvas, tables |
+| `muted` | Warm stone (`#F4F2EE`) | `#1B2026` | Right-hand inspector pane, login page, selected rows |
+| `code` | White | Ink (`#111418`) | Command boxes inside inspectors and settings |
+| `primary` | Ink | Warm white | Primary buttons and the selected state |
+| `muted-foreground` | Slate | `#98A1AD` | Secondary text |
 
-- The top bar sits on the ground (`background`). Each page is one or two rounded `card` panes on top of it.
-- Corners: controls 8 px, panes 12 px (`rounded-xl`), dialogs and sheets 16 px.
-- Workspace panes use a subtle edge shadow (`shadow-pane`); floating sheets, menus and dialogs use the deeper `shadow-float`.
-- Tables have no outer frame. Column headers are compact muted labels, and rows stay dense enough to scan across hosts and packages.
+- Edge-to-edge flat planes: the top bar sits flush with a bottom hairline above the main workspace (`background`) and right-hand inspector (`muted`). No outer card frames or drop shadows on panes.
+- Corners: crisp 4 px (`rounded`) for controls, inputs, code boxes, dialogs and popovers; 3 px for matrix tiles.
+- Shadows are only for things that float above the page (popovers, tooltips, dialogs, mobile sticky bars) via `shadow-float`.
+- Tables have no outer frame. Column headers are compact regular-weight muted labels, and rows stay dense enough to scan across hosts and packages without pill clutter.
 
 **Colour**
 

@@ -1,7 +1,7 @@
 import { useState, type ReactNode } from "react"
 import { Link, useParams } from "react-router"
 import { useMutation, useQuery, useQueryClient, type UseQueryResult } from "@tanstack/react-query"
-import { Bell, CloudCog, Database, KeyRound, Layers, LogOut, Play, Plus, RefreshCw, Server, type LucideIcon } from "lucide-react"
+import { Bell, CloudCog, KeyRound, LogOut, Play, Plus, RefreshCw, Server } from "lucide-react"
 import { toast } from "sonner"
 import { Commands, CopyButton, Empty, Failed, Health, Inspector, Nothing, Notice, Rows, SideSheet, When, Workspace } from "@/components/parts"
 import { readScanner } from "@/components/scanner"
@@ -22,35 +22,35 @@ import { useSheet } from "@/lib/useSheet"
 import { Confirm } from "@/pages/host"
 import { insecure } from "@/pages/login"
 
-const SECTIONS: { id: string; label: string; icon: LucideIcon; note: string; wide?: boolean; body: () => ReactNode }[] = [
-  { id: "enrollment", label: "Enrollment", icon: Server, wide: true, note: "An agent uses a token once, then keeps its own credential. Revoking a token only stops new enrollments.", body: () => <Enrollment /> },
-  { id: "api", label: "API tokens", icon: KeyRound, note: "Read-only access for scripts and dashboards. A token cannot change anything or read secrets.", body: () => <ApiTokens /> },
-  { id: "registry", label: "Registry scans", icon: Layers, note: "Images the server pulls and scans itself. They need no agent.", body: () => <Registry /> },
-  { id: "notifications", label: "Notifications", icon: Bell, note: "Set on the server through its environment, so they show here but do not change here.", body: () => <Notifications /> },
-  { id: "system", label: "Scanner and system", icon: Database, note: "One vulnerability database on the server. Each new one is matched against every stored package list.", body: () => <System /> },
+const SECTIONS: { id: string; label: string; note: string; wide?: boolean; body: () => ReactNode }[] = [
+  { id: "enrollment", label: "Enrollment", wide: true, note: "An agent uses a token once, then keeps its own credential. Revoking a token only stops new enrollments.", body: () => <Enrollment /> },
+  { id: "api", label: "API tokens", note: "Read-only access for scripts and dashboards. A token cannot change anything or read secrets.", body: () => <ApiTokens /> },
+  { id: "registry", label: "Registry scans", note: "Images the server pulls and scans itself. They need no agent.", body: () => <Registry /> },
+  { id: "notifications", label: "Notifications", note: "Set on the server through its environment, so they show here but do not change here.", body: () => <Notifications /> },
+  { id: "system", label: "Scanner and system", note: "One vulnerability database on the server. Each new one is matched against every stored package list.", body: () => <System /> },
 ]
 
 export function SettingsPage() {
   const { section = "enrollment" } = useParams()
   const s = SECTIONS.find((x) => x.id === section)
   return (
-    <Workspace bodyClass="md:grid md:grid-cols-[13rem_minmax(0,1fr)]">
-      <nav aria-label="Settings" className="flex gap-0.5 border-b p-3 max-md:overflow-x-auto md:flex-col md:border-r md:border-b-0">
-        <h1 className="mb-1.5 px-2.5 pt-1 text-lg max-md:sr-only">Settings</h1>
-        {SECTIONS.map((x) => <Link key={x.id} to={`/settings/${x.id}`} replace aria-current={x.id === section ? "page" : undefined} className="flex h-8 shrink-0 items-center gap-2.5 rounded-lg px-2.5 font-medium whitespace-nowrap text-muted-foreground transition-colors outline-none hover:bg-hover hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/50 aria-[current=page]:bg-chosen aria-[current=page]:text-foreground"><x.icon className="size-3.5" />{x.label}</Link>)}
+    <Workspace bodyClass="md:grid md:grid-cols-[12.5rem_minmax(0,1fr)]">
+      <nav aria-label="Settings" className="flex gap-4 px-6 py-4 max-md:overflow-x-auto max-md:border-b md:flex-col md:gap-2 md:pt-6">
+        <h1 className="sr-only">Settings</h1>
+        {SECTIONS.map((x) => <Link key={x.id} to={`/settings/${x.id}`} replace aria-current={x.id === section ? "page" : undefined} className="shrink-0 rounded py-0.5 whitespace-nowrap text-muted-foreground transition-colors outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/50 aria-[current=page]:font-semibold aria-[current=page]:text-foreground">{x.label}</Link>)}
       </nav>
-      <div key={section} className="min-w-0 animate-in p-5 pb-12 duration-200 fade-in md:p-8 md:pt-6 lg:overflow-y-auto">
+      <div key={section} className="min-w-0 p-6 pb-12 md:pt-6 lg:overflow-y-auto">
         {insecure && <div className="mb-6 max-w-[44rem]"><Notice title="This page is not encrypted">Your password and new tokens cross the network readable by others on it. Set LABWARDEN_TLS_CERT and LABWARDEN_TLS_KEY, or put an HTTPS proxy in front.</Notice></div>}
-        {s ? <div className={s.wide ? "max-w-[44rem] desk:max-w-[96rem]" : "max-w-[44rem]"}><h2 className="text-lg">{s.label}</h2><p className="mt-0.5 mb-6 text-muted-foreground">{s.note}</p>{s.body()}</div> : <Nothing>There is no such setting.</Nothing>}
+        {s ? <div className={s.wide ? "max-w-[44rem] xl:max-w-[92rem]" : "max-w-[44rem]"}><h2 className="text-lg">{s.label}</h2><p className="mt-0.5 mb-5 text-muted-foreground">{s.note}</p>{s.body()}</div> : <Nothing>There is no such setting.</Nothing>}
       </div>
     </Workspace>
   )
 }
 
-/** Related rows in one frame. */
-const Group = ({ children, className }: { children: ReactNode; className?: string }) => <div className={cn("overflow-hidden rounded-xl shadow-pane [&_.tbl_tr:last-child>td]:border-0", className)}><div className="overflow-x-auto">{children}</div></div>
+/** Flat editorial section container — no floating card frame. */
+const Group = ({ children, className }: { children: ReactNode; className?: string }) => <div className={cn("overflow-x-auto [&_.tbl_:is(th,td):first-child]:pl-0 [&_.tbl_:is(th,td):last-child]:pr-0", className)}>{children}</div>
 const Title = ({ children, end, id }: { children: ReactNode; end?: ReactNode; id?: string }) => <div id={id} className="mt-9 mb-3 flex min-h-8 scroll-mt-4 items-center justify-between gap-4 first:mt-0"><h3>{children}</h3>{end}</div>
-const Definition = ({ rows }: { rows: [string, ReactNode][] }) => <Group><dl className="divide-y">{rows.map(([k, v]) => <div key={k} className="grid gap-x-4 px-5 py-2.5 sm:grid-cols-[12rem_minmax(0,1fr)]"><dt className="text-muted-foreground">{k}</dt><dd className="min-w-0 [overflow-wrap:anywhere]">{v}</dd></div>)}</dl></Group>
+const Definition = ({ rows }: { rows: [string, ReactNode][] }) => <Group><dl className="divide-y border-y">{rows.map(([k, v]) => <div key={k} className="grid gap-x-4 py-2.5 sm:grid-cols-[12rem_minmax(0,1fr)]"><dt className="text-muted-foreground">{k}</dt><dd className="min-w-0 [overflow-wrap:anywhere]">{v}</dd></div>)}</dl></Group>
 function Loaded<T>({ q, what, children }: { q: UseQueryResult<T>; what: string; children: (d: T) => ReactNode }) {
   return q.data ? children(q.data) : q.isPending ? <Rows rows={3} /> : <Failed what={what} error={q.error!} onRetry={() => void q.refetch()} />
 }
@@ -83,7 +83,7 @@ function TokenForm({ path, ttls, ttl: first, uses, invalidate }: { path: string;
   })
   return (
     <>
-      <form className="flex flex-wrap items-end gap-2 border-b bg-muted px-5 py-4" onSubmit={(e) => { e.preventDefault(); if (name.trim()) create.mutate() }}>
+      <form className="mb-4 flex flex-wrap items-end gap-2" onSubmit={(e) => { e.preventDefault(); if (name.trim()) create.mutate() }}>
         <div className="grid min-w-40 flex-1 gap-1.5"><Label htmlFor="t-name">Name</Label><Input id="t-name" maxLength={64} value={name} onChange={(e) => setName(e.target.value)} /></div>
         {uses && <div className="grid w-24 gap-1.5"><Label htmlFor="t-max">Hosts</Label><Input id="t-max" type="number" min={1} value={max} onChange={(e) => setMax(e.target.value)} placeholder="No limit" /></div>}
         <div className="grid gap-1.5"><Label htmlFor="t-ttl">Valid for</Label><Select value={ttl} onValueChange={setTtl}><SelectTrigger id="t-ttl" className="w-28"><SelectValue /></SelectTrigger><SelectContent position="popper">{ttls.map(([v, l]) => <SelectItem key={v} value={v}>{l}</SelectItem>)}</SelectContent></Select></div>
@@ -103,9 +103,9 @@ function Enrollment() {
   const update = agentUpdateSnippet(system.data?.install_sha256).split("\n")
   const docker = agentSnippets({ sha256: system.data?.install_sha256 }).docker.replace(" -e LABWARDEN_TOKEN=<token>", "").split("\n")
   return (
-    <div className="items-start gap-x-16 desk:grid desk:grid-cols-2">
+    <div className="items-start gap-x-14 xl:grid xl:grid-cols-2">
       <div>
-        <Title end={<Button variant="outline" onClick={addHost.show}><Plus /> Add one host</Button>}>Tokens</Title>
+        <p className="mb-4 text-muted-foreground"><button type="button" onClick={addHost.show} className="link text-foreground">Add one host</button> to get a token and the install command together.</p>
         <Group>
           <TokenForm path="/tokens" ttls={TTL_OPTIONS} ttl="24" uses invalidate="tokens" />
           <Loaded q={tokens} what="The tokens">{(ts) => ts.length ? (
@@ -136,7 +136,7 @@ function Enrollment() {
         </div>
       </div>
       <div>
-        <div className="desk:[&>div]:mt-0"><div className="mt-9 mb-3 flex min-h-8 items-center"><h3>Enrolled hosts</h3></div></div>
+        <div className="xl:[&>div]:mt-0"><div className="mt-9 mb-3 flex min-h-8 items-center"><h3>Enrolled hosts</h3></div></div>
         <Group><Loaded q={creds} what="The enrolled hosts">{(cs) => cs.length ? (
           <table className="tbl"><thead><tr><th>Host</th><th>From</th><th>Enrolled</th><th>With token</th><th className="n">Credential used</th></tr></thead><tbody>{cs.map((c) => <tr key={c.id}><td>{hostIds?.has(c.host) ? <Link to={`/hosts/${hostIds.get(c.host)}`} className="font-medium hover:underline">{c.host}</Link> : <span className="font-medium">{c.host}</span>}<span className="block font-mono text-xs text-muted-foreground">{c.prefix}…</span></td><td className="text-muted-foreground">{c.last_ip || "Not known"}</td><td className="whitespace-nowrap text-muted-foreground"><When t={c.created_at} /></td><td className="text-muted-foreground [overflow-wrap:anywhere]">{c.enrolled_by}</td><td className="n whitespace-nowrap"><When t={c.last_used} /></td></tr>)}</tbody></table>
         ) : <Empty icon={<Server />} title="No enrolled hosts">A host shows up here after its agent's first run.</Empty>}</Loaded></Group>

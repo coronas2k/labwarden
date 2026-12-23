@@ -2,8 +2,8 @@ import { useSheet } from "@/lib/useSheet"
 import { useState, type ReactNode } from "react"
 import { Link, useNavigate, useParams, useSearchParams } from "react-router"
 import { useQuery } from "@tanstack/react-query"
-import { CheckCheck, ChevronLeft, Download, KeyRound, Pencil, ScanLine, ScrollText, Trash2 } from "lucide-react"
-import { Commands, Empty, Exploited, Facts, Failed, FixIcon, HEALTH, Head, Health, Inspector, KIND, KindIcon, Nothing, Notice, Paged, Rows, Section, SevCells, SevHeads, SevTag, Views, When, Workspace, sevText } from "@/components/parts"
+import { CheckCheck, Download, KeyRound, Pencil, ScanLine, ScrollText, Trash2 } from "lucide-react"
+import { Commands, Empty, Exploited, Facts, Failed, HEALTH, Head, Health, Inspector, KIND, Nothing, Notice, Paged, Rows, Section, SevCells, SevHeads, SevTag, Views, When, Workspace, sevText } from "@/components/parts"
 import { EventList, ScanSheet, ScanTable } from "@/components/records"
 import { AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle, AlertDialogTrigger } from "@/components/ui/alert-dialog"
 import { Button } from "@/components/ui/button"
@@ -40,8 +40,8 @@ export function HostPage() {
       panel={side}
       head={
         <Head
-          back={<Link to="/hosts" className="-ml-1 mb-1 inline-flex items-center gap-0.5 rounded text-muted-foreground transition-colors hover:text-foreground"><ChevronLeft className="size-3.5" /> Hosts</Link>}
-          title={<span className="flex items-center gap-2.5"><KindIcon kind={h.kind} className="size-4" />{h.name}</span>}
+          back={<Link to="/hosts" className="link mb-1 inline-block text-xs text-muted-foreground hover:text-foreground">All hosts</Link>}
+          title={h.name}
           note={<span className="flex flex-wrap items-center gap-x-4"><Health health={h.status}>{h.status === "ok" ? `Reported ${ago(h.last_seen)}` : `${HEALTH[h.status]}, last report ${ago(h.last_seen)}`}</Health><span>{findings.length ? `${plural(findings.length, "open finding")}: ${sevText(countSeverity(findings))}` : "No open findings"}</span></span>}
           end={findings.length > 0 && <Button asChild variant="outline"><Link to={`/findings?host_id=${h.id}`}>See all findings</Link></Button>}
         >
@@ -78,7 +78,7 @@ function Fixes({ host: h }: { host: HostRow }) {
             return (
               <tr key={x.id}>
                 <td><Checkbox checked={plan.includes(x.id)} onCheckedChange={() => togglePlan(x.id)} aria-label={`Select ${x.name}`} /></td>
-                <td className="font-medium"><span className="flex items-center gap-2"><FixIcon kind={x.kind} /><Link to={`/?q=${encodeURIComponent(x.name)}`} className="hover:underline">{x.name}</Link>{here.some((y) => y.adv.kev) && <Exploited />}</span></td>
+                <td className="font-medium"><span className="flex items-center gap-1.5"><Link to={`/?q=${encodeURIComponent(x.name)}`} className="hover:underline">{x.name}</Link>{here.some((y) => y.adv.kev) && <Exploited />}</span></td>
                 <td className="text-muted-foreground [overflow-wrap:anywhere]">{x.from}</td><td className="[overflow-wrap:anywhere]">{x.target}</td><SevCells c={countSeverity(here)} />
               </tr>
             )
@@ -100,7 +100,7 @@ function WaitingHere({ host: h }: { host: HostRow }) {
     <>
       <table className="tbl max-md:[&_.wide]:hidden">
         <thead><tr><th>Vulnerability</th><th className="wide">Package</th><th>Severity</th><th className="wide">Why</th></tr></thead>
-        <tbody>{(all ? rows : rows.slice(0, 100)).map((xs) => { const x = xs[0]; const names = [...new Set(xs.map((y) => y.row.pkg_name))]; return <tr key={x.adv.id + x.stuck}><td className="py-2!"><Link to={`/findings/${encodeURIComponent(x.adv.id)}`} className="line-clamp-2 font-medium [overflow-wrap:anywhere] hover:underline">{x.adv.title}{x.adv.kev && <Exploited className="ml-1.5" />}</Link><span className="block text-xs text-muted-foreground">{x.adv.label}</span></td><td className="wide text-muted-foreground" title={names.join(", ")}>{names[0]}{names.length > 1 && ` +${names.length - 1}`}</td><td><SevTag s={x.adv.severity} className="w-18" /></td><td className="wide text-muted-foreground">{WHY[x.stuck!]}</td></tr> })}</tbody>
+        <tbody>{(all ? rows : rows.slice(0, 100)).map((xs) => { const x = xs[0]; const names = [...new Set(xs.map((y) => y.row.pkg_name))]; return <tr key={x.adv.id + x.stuck}><td className="py-2!"><Link to={`/findings/${encodeURIComponent(x.adv.id)}`} className="line-clamp-2 font-medium [overflow-wrap:anywhere] hover:underline">{x.adv.title}{x.adv.kev && <Exploited className="ml-1.5" />}</Link><span className="block text-xs text-muted-foreground">{x.adv.label}</span></td><td className="wide text-muted-foreground" title={names.join(", ")}>{names[0]}{names.length > 1 && ` +${names.length - 1}`}</td><td><SevTag s={x.adv.severity} /></td><td className="wide text-muted-foreground">{WHY[x.stuck!]}</td></tr> })}</tbody>
       </table>
       {!all && rows.length > 100 && <div className="p-5"><Button variant="outline" onClick={() => setAll(true)}>Show {rows.length - 100} more</Button></div>}
     </>

@@ -1,6 +1,5 @@
 import { Link } from "react-router"
 import { Facts } from "@/components/parts"
-import { Button } from "@/components/ui/button"
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover"
 import { cn } from "@/lib/utils"
 import { useSystem } from "@/lib/model"
@@ -30,9 +29,9 @@ export function ScannerStatus() {
   return (
     <Popover>
       <PopoverTrigger asChild>
-        <Button variant="ghost" aria-label={text} className={cn("text-muted-foreground max-md:size-8 max-md:p-0", level === "error" && "text-critical")}>
+        <button type="button" aria-label={text} className={cn("inline-flex items-center gap-1.5 rounded py-1 text-xs text-muted-foreground transition-colors outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/50", level === "error" && "font-medium text-critical")}>
           <span className={cn("size-1.5 rounded-full", DOT[level])} /><span role="status" className="max-xl:sr-only">{text}</span>
-        </Button>
+        </button>
       </PopoverTrigger>
       <PopoverContent align="end" className="w-80 gap-0 p-0">
         <div className="px-4 pt-3.5 pb-4">

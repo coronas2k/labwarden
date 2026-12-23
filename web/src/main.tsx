@@ -34,7 +34,7 @@ const router = createBrowserRouter([
     path: "/",
     element: <Shell />,
     errorElement: <RouteFailed />,
-    HydrateFallback: () => <div className="h-dvh bg-ground" />,
+    HydrateFallback: () => <div className="h-dvh bg-background" />,
     children: [
       { index: true, lazy: async () => ({ Component: (await import("@/pages/patch")).PatchPage }) },
       { path: "findings/:id?", lazy: async () => ({ Component: (await import("@/pages/findings")).FindingsPage }) },
@@ -52,7 +52,7 @@ const router = createBrowserRouter([
 
 function App() {
   const me = useQuery({ queryKey: ["me"], queryFn: () => api.get<Me>("/auth/me"), staleTime: 60_000 })
-  if (me.isPending) return <div className="h-dvh bg-ground" />
+  if (me.isPending) return <div className="h-dvh bg-background" />
   if (!me.data) return <main className="grid min-h-dvh place-items-center"><Failed what="LabWarden" error={me.error!} onRetry={() => void me.refetch()} /></main>
   // Signing in keeps the address, so a shared link still opens its page.
   return me.data.authenticated ? <RouterProvider router={router} /> : <LoginPage />

@@ -64,7 +64,7 @@ function Form({ close, onBusy }: { close: () => void; onBusy: (busy: boolean) =>
         {create.error && <Failed what="The token" error={create.error} onRetry={() => create.mutate()} />}
         {!ready ? (
           <form id="add-host" className="space-y-6" onSubmit={(e) => { e.preventDefault(); create.mutate() }}>
-            <RadioGroup value={kind} onValueChange={(v) => setKind(v as AgentKind)} className="gap-0 divide-y overflow-hidden rounded-lg shadow-pane" aria-label="Kind of host">
+            <RadioGroup value={kind} onValueChange={(v) => setKind(v as AgentKind)} className="gap-0 divide-y overflow-hidden rounded border bg-background" aria-label="Kind of host">
               {AGENT_KINDS.map((k) => (
                 <Label key={k.value} className="flex items-start gap-3 px-3 py-2.5 leading-5 font-normal transition-colors hover:bg-hover has-data-checked:bg-chosen">
                   <RadioGroupItem value={k.value} className="mt-0.5" />
@@ -91,7 +91,7 @@ function Form({ close, onBusy }: { close: () => void; onBusy: (busy: boolean) =>
               <p className="mt-2 text-muted-foreground">{NOTE[kind]}</p>
               {kind === "vm" && <div className="mt-4"><Commands lines={["journalctl -u labwarden-agent -f", "# Without systemd:", "tail -f /var/log/labwarden-agent.log"]} title="Watch the first run" /></div>}
             </div>
-            <div role="status" className="flex gap-3 rounded-lg p-3 shadow-pane">
+            <div role="status" className="flex gap-3 rounded border p-3">
               <span className={fresh ? "mt-1.5 size-2 shrink-0 rounded-full bg-cleared" : "mt-1.5 size-2 shrink-0 animate-pulse rounded-full bg-muted-foreground"} />
               <div><p className="font-medium">{fresh ? `${fresh.name} is connected` : "Waiting for the first report"}</p><p className="text-muted-foreground">{fresh ? "Its packages are being matched. Findings show up in a few seconds." : "You can close this. The host shows up under Hosts once it reports."}</p></div>
             </div>

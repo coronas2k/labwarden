@@ -21,7 +21,7 @@ Generic rules live in `~/.claude/CLAUDE.md`. This file adds the project rules.
    - `refactor`, `test`, `docs`, `ci`, `chore`: nothing changes for them. No release.
    - When unsure between `feat` and `fix`, use `fix`. A wrong version on an open release PR is corrected with a commit whose message has a `Release-As: X.Y.Z` line.
 7. Library APIs (Tailwind CSS v4, Radix UI, TanStack Query, chi, modernc sqlite, River, go-containerregistry) change often: check current docs with ctx7 before writing against them.
-8. Brand: the logo and palette live in `docs/brand/` (read `GUIDELINES.md` first; its section 8 holds the product UI rules). Use the semantic tokens in `web/src/index.css` (`background`, `card`, `muted`, `critical`, `signal`), keep Signal orange for the logo light and the KEV marker only, and never retype the wordmark in a font: use the `brand.tsx` components. URL-backed sheets use `useSheet.ts` (`?sheet=`); destructive confirms stay alert dialogs. Workspace panes use the subtle `shadow-pane` edge and floating surfaces use `shadow-float`. Check a UI change in light and dark with `scripts/screenshots.sh`.
+8. Brand: the logo and palette live in `docs/brand/` (read `GUIDELINES.md` first; its section 8 holds the product UI rules). Use the semantic tokens in `web/src/index.css` (`background`, `muted`, `code`, `critical`, `signal`), keep Signal orange for the logo light and the KEV marker only, and never retype the wordmark in a font: use the `brand.tsx` components. URL-backed sheets use `useSheet.ts` (`?sheet=`); destructive confirms stay alert dialogs. Workspace panes stay flat (no pane shadows); floating surfaces use `shadow-float`. Check a UI change in light and dark with `scripts/screenshots.sh`.
 
 ## Layout
 

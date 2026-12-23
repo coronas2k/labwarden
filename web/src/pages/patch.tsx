@@ -1,11 +1,11 @@
 import { useState, type ReactNode } from "react"
 import { Link } from "react-router"
 import NumberFlow from "@number-flow/react"
-import { ArrowDownWideNarrow, Check, CircleSlash, Hourglass, Layers, PartyPopper, Plus, PowerOff, Unplug } from "lucide-react"
+import { CircleSlash, Hourglass, Layers, PartyPopper, PowerOff, Unplug } from "lucide-react"
 import { toast } from "sonner"
 import { DecisionForm } from "@/components/finding"
 import { HostGrid } from "@/components/grid"
-import { advisories, Capped, Chip, Commands, CopyButton, Empty, Exploited, Facts, FixIcon, GroupPick, Head, heat, Inspector, Notice, Nothing, Pick, Search, Section, Segments, sevText, SideSheet, Views, Workspace } from "@/components/parts"
+import { advisories, Capped, Chip, Commands, CopyButton, Empty, Exploited, Facts, GroupPick, Head, heat, Inspector, Notice, Nothing, Pick, Search, Section, Segments, sevText, SideSheet, Views, Workspace } from "@/components/parts"
 import { Button } from "@/components/ui/button"
 import { Checkbox } from "@/components/ui/checkbox"
 import { Label } from "@/components/ui/label"
@@ -89,7 +89,7 @@ function Fixing() {
   const panel = (
     <Inspector
       key={side === "chosen" && chosen.length ? "chosen" : fix?.id}
-      top={chosen.length > 0 && <div className="shrink-0 border-b px-5 py-3 max-[1179px]:pr-14"><Segments label="Side pane" value={side} onChange={setSide} options={[["fix", "This fix"], ["chosen", `Selected, ${chosen.length}`]]} /></div>}
+      top={chosen.length > 0 && <div className="shrink-0 px-6 pt-5 pb-1 max-[1179px]:pr-14"><Segments label="Side pane" value={side} onChange={setSide} options={[["fix", "This fix"], ["chosen", `${chosen.length} ticked`]]} /></div>}
       {...(side === "chosen" && chosen.length
         ? chosenView({ fixes: chosen, left, maybe: maybe.length, total: active.length, still, onClear: () => { const before = plan; setPlan([]); setSide("fix"); toast("Selection cleared", { action: { label: "Undo", onClick: () => setPlan(before) } }) } })
         : fix ? fixView({ fix, chosen: plan.includes(fix.id), onTick: () => tick(fix.id), onStay: (s) => setStay(fix.id, s) }) : { children: <Nothing>No fix to show.</Nothing> })}
@@ -103,10 +103,9 @@ function Fixing() {
       head={
         <PatchHead view="fix">
           <Search value={q} onChange={(v) => f.set({ q: v })} label="Package, host or CVE" />
-          <Pick label="Sort" value={sort} onChange={(v) => f.set({ sort: v })} idle="urgent" icon={<ArrowDownWideNarrow className="size-3.5 text-muted-foreground" />} options={Object.entries(SORTS).map(([k, [l]]) => [k, l])} />
+          <Pick label="Sort" value={sort} onChange={(v) => f.set({ sort: v })} idle="urgent" options={Object.entries(SORTS).map(([k, [l]]) => [k, l])} />
           <GroupPick value={group} onChange={(v) => f.set({ group: v })} />
           <Chip on={Boolean(only)} onChange={(on) => f.set({ exploited: on ? "1" : "" })}><Exploited label={null} /> Exploited only</Chip>
-          {grid && <Key />}
         </PatchHead>
       }
     >
@@ -116,35 +115,35 @@ function Fixing() {
         <HostGrid
           label="Fixes and the hosts they change"
           heads={["Fix", "Upgrade to"]}
-          rows={shown.map((x) => ({ id: x.id, name: x.name, icon: <FixIcon kind={x.kind} />, from: x.from, to: x.target, findings: x.clears.filter(inGroup) }))}
+          rows={shown.map((x) => ({ id: x.id, name: x.name, from: x.from, to: x.target, findings: x.clears.filter(inGroup) }))}
           hosts={cols}
           active={active.filter(inGroup)}
           picked={plan}
           current={wide && side === "fix" ? fix?.id : undefined}
           onPick={tick}
           onShow={show}
-          foot={{ cleared: cleared.filter(inGroup), left: chosen.length ? `Left after ${plural(chosen.length, "fix", "fixes")}` : "Left after selected fixes" }}
+          foot={{ cleared: cleared.filter(inGroup), left: chosen.length ? `Left after ${plural(chosen.length, "fix", "fixes")}` : "Left after ticked fixes" }}
         />
       ) : (
         <ul className="pb-24">
           {shown.map((x) => {
             const on = plan.includes(x.id)
             return (
-              <li key={x.id} className={cn("flex gap-3 border-b px-5 py-3 transition-colors", on && "bg-cleared-tile/40")}>
+              <li key={x.id} className={cn("flex gap-3 border-b px-6 py-3 transition-colors", on && "bg-cleared-tile/40")}>
                 <Checkbox className="mt-0.5" checked={on} onCheckedChange={() => tick(x.id)} aria-label={`Select ${x.name}`} />
                 <button type="button" onClick={() => show(x.id)} className="min-w-0 flex-1 text-left">
                   <span className="flex items-center gap-1.5 text-sm font-medium"><span className="truncate">{x.name}</span>{x.kev > 0 && <Exploited />}</span>
                   <span className="block text-muted-foreground [overflow-wrap:anywhere]">{x.from} to <span className="text-foreground">{x.target}</span></span>
                   <span className="block truncate text-muted-foreground">{x.hosts.map((h) => h.name).join(", ")}</span>
                 </button>
-                <span className={cn("flex h-7 min-w-9 shrink-0 items-center justify-center rounded-[0.3125rem] px-2 font-semibold", on ? "bg-cleared-tile text-cleared" : x.counts.critical ? heat(x.counts.critical) : "bg-tile")} aria-label={plural(x.clears.length, "finding")}>{on ? <Check className="size-4" /> : num(x.clears.length)}</span>
+                <span className={cn("flex h-7 min-w-9 shrink-0 items-center justify-center rounded-[0.1875rem] px-2 font-medium", on ? "bg-cleared-tile text-cleared" : x.counts.critical ? heat(x.counts.critical) : "bg-tile")} aria-label={plural(x.clears.length, "finding")}>{num(x.clears.length)}</span>
               </li>
             )
           })}
         </ul>
       )}
       {!wide && chosen.length > 0 && (
-        <div className="fixed inset-x-3 bottom-3 z-20 mx-auto flex max-w-lg animate-in items-center justify-between gap-4 rounded-xl bg-primary py-2 pr-2 pl-4 text-primary-foreground shadow-float duration-200 fade-in slide-in-from-bottom-4">
+        <div className="fixed inset-x-3 bottom-3 z-20 mx-auto flex max-w-lg animate-in items-center justify-between gap-4 rounded bg-primary py-2 pr-2 pl-4 text-primary-foreground shadow-float duration-200 fade-in slide-in-from-bottom-4">
           <span><b className="font-semibold">{chosen.length} selected.</b> <NumberFlow value={left} /> of {num(active.length)} left</span>
           <Button variant="secondary" onClick={() => { setSide("chosen"); setSheet(true) }}>Commands</Button>
         </div>
@@ -158,22 +157,12 @@ function FirstRun() {
   const addHost = useSheet("add-host")
   return (
     <Workspace bodyClass="grid place-items-center">
-      <Empty icon={<Unplug />} title="No host reports yet" action={<div className="flex gap-2"><Button onClick={addHost.show}><Plus /> Add host</Button><Button asChild variant="outline"><Link to="/settings/registry">Scan a registry image</Link></Button></div>}>
+      <Empty icon={<Unplug />} title="No host reports yet" action={<div className="flex gap-2"><Button onClick={addHost.show}>Add host</Button><Button asChild variant="outline"><Link to="/settings/registry">Scan a registry image</Link></Button></div>}>
         Install the agent on a machine or Docker host. Its first report shows up here within a few minutes.
       </Empty>
     </Workspace>
   )
 }
-
-const Key = () => (
-  <div className="ml-auto flex items-center gap-4 text-xs text-muted-foreground max-xl:hidden">
-    <span className="flex items-center gap-1.5">
-      Critical on a host
-      <span className="flex gap-px">{([["1", heat(1)], ["2", heat(2)], ["4+", heat(4)]] as const).map(([n, c]) => <span key={n} className={cn("grid h-4 min-w-5 place-items-center px-1 text-[0.6875rem] font-semibold first:rounded-l-[0.25rem] last:rounded-r-[0.25rem]", c)}>{n}</span>)}</span>
-    </span>
-    <span className="flex items-center gap-1.5"><Exploited label={null} /> Exploited</span>
-  </div>
-)
 
 type View = { title?: ReactNode; note?: ReactNode; children: ReactNode; actions?: ReactNode }
 
@@ -183,19 +172,19 @@ export function fixView({ fix: f, chosen, onTick, onStay, more }: { fix: Chosen;
   const vulns = advisories(f.clears)
   const lines = same ? book[0].lines : book.flatMap((b) => [`# ${b.host.name}`, ...b.lines])
   return {
-    title: <span className="flex items-center gap-2"><FixIcon kind={f.kind} className="size-4" /><span className="min-w-0 [overflow-wrap:anywhere]">{f.name}</span></span>,
+    title: <span className="[overflow-wrap:anywhere]">{f.name}</span>,
     note: f.packages.length > 1 ? `${plural(f.packages.length, "package")}: ${f.packages.slice(0, 4).join(", ")}${f.packages.length > 4 ? ` and ${f.packages.length - 4} more` : ""}` : undefined,
     children: (
       <>
         <Facts className="mt-3" rows={[
           ["Installed", f.from],
           ...(f.stay ? [] : [["Upgrade to", <span className="font-medium">{f.to}</span>] as [ReactNode, ReactNode]]),
-          [f.hosts.length === 1 ? "Host" : "Hosts", <HostLinks hosts={f.hosts} />],
-          [f.unconfirmed ? "May clear" : "Clears", <>{plural(f.clears.length, "finding")}: {sevText(countOf(f.clears))}{f.unconfirmed && <span className="block text-xs text-muted-foreground">Unconfirmed until the new image is scanned</span>}</>],
+          ["On", <HostLinks hosts={f.hosts} />],
+          ...(f.unconfirmed ? [["May clear", <>{plural(f.clears.length, "finding")}: {sevText(countOf(f.clears))}<span className="block text-xs text-muted-foreground">Unconfirmed until the new image is scanned</span></>]] as [ReactNode, ReactNode][] : []),
         ]} />
         {f.stay && (
           <Section title="Upgrade to">
-            <RadioGroup value={f.staying ? "stay" : "full"} onValueChange={(v) => onStay(v === "stay")} aria-label="Upgrade to" className="gap-0 divide-y overflow-hidden rounded-lg shadow-pane">
+            <RadioGroup value={f.staying ? "stay" : "full"} onValueChange={(v) => onStay(v === "stay")} aria-label="Upgrade to" className="gap-0 divide-y overflow-hidden rounded border bg-background">
               {([["full", f.to, `Clears all ${f.findings.length}. A new major version, so test it first.`], ["stay", f.stay, `Clears ${f.stayFindings.length} of ${f.findings.length} and keeps the major version.`]] as const).map(([v, version, text]) => (
                 <Label key={v} className="flex items-start gap-3 px-3 py-2.5 leading-5 font-normal transition-colors hover:bg-hover has-data-checked:bg-chosen">
                   <RadioGroupItem value={v} className="mt-0.5" /><span><span className="block font-medium">{version}</span><span className="text-muted-foreground">{text}</span></span>
@@ -204,15 +193,13 @@ export function fixView({ fix: f, chosen, onTick, onStay, more }: { fix: Chosen;
             </RadioGroup>
           </Section>
         )}
-        <div className="mt-5"><Commands lines={lines} title={book.length === 1 ? book[0].host.name : same ? `Each of ${book.length} hosts` : `${book.length} hosts`} /></div>
-        <Section title={plural(vulns.length, "vulnerability", "vulnerabilities")}><Capped vulns={vulns} /></Section>
+        <div className="mt-5"><Commands lines={lines} title={book.length === 1 ? `Run on ${book[0].host.name}` : same ? `Run on each of ${book.length} hosts` : `Run on ${book.length} hosts`} /></div>
+        <div className="mt-3 flex flex-wrap items-center gap-2">
+          <Button variant={chosen ? "outline" : "default"} onClick={onTick}>{chosen ? "Untick this fix" : "Tick this fix"}</Button>
+          <CopyButton text={lines.join("\n")} label="Copy commands" variant="outline" />
+        </div>
+        <Section title={`${f.unconfirmed ? "May clear" : "Clears"} ${plural(vulns.length, "vulnerability", "vulnerabilities")}`}><Capped vulns={vulns} /></Section>
         {more}
-      </>
-    ),
-    actions: (
-      <>
-        <Button variant={chosen ? "outline" : "default"} onClick={onTick}>{chosen ? "Remove from selection" : <><Check /> Select this fix</>}</Button>
-        <CopyButton text={lines.join("\n")} label="Copy commands" variant="outline" />
       </>
     ),
   }
@@ -231,18 +218,18 @@ function chosenView({ fixes, left, maybe, total, still, onClear }: { fixes: Chos
   return {
     children: (
       <>
-        <p className="text-[1.75rem] leading-8 font-semibold tracking-[-0.03em]"><NumberFlow value={left} /> <span className="text-base font-medium tracking-normal text-muted-foreground">of {num(total)} findings left</span></p>
-        <div className="mt-3 h-1.5 overflow-hidden rounded-full bg-tile" role="img" aria-label={`${total - left} of ${total} cleared`}><div className="h-full rounded-full bg-cleared transition-[width] duration-500 ease-out" style={{ width: `${((total - left) / total) * 100}%` }} /></div>
-        {maybe > 0 && <p className="mt-2 text-xs text-muted-foreground">Plus up to {plural(maybe, "finding")} in updated images, confirmed at the next scan.</p>}
-        <p className="mt-3 text-muted-foreground">{still ? <span className="inline-flex items-center gap-1.5 font-medium text-foreground"><Exploited label={null} /> {plural(still, "exploited vulnerability", "exploited vulnerabilities")} still open.</span> : "No exploited vulnerability stays open."} Findings close at the next scan of each host.</p>
-        <Section title={`Commands for ${plural(book.length, "host")}`}>
-          <div className="gap-x-3 @2xl:columns-2">
-            {book.map((b) => <div key={b.host.id} className="break-inside-avoid pb-3"><Commands lines={b.lines} note={b.host.notes || undefined} title={<><Link to={`/hosts/${b.host.id}`} className="font-semibold hover:underline">{b.host.name}</Link> <span className="text-code-muted">{b.host.ip}</span></>} /></div>)}
-          </div>
-        </Section>
+        <p className="text-base font-semibold"><NumberFlow value={left} /> of {num(total)} findings left</p>
+        {maybe > 0 && <p className="mt-1 text-xs text-muted-foreground">Plus up to {plural(maybe, "finding")} in updated images, confirmed at the next scan.</p>}
+        <p className="mt-1.5 text-muted-foreground">{still ? `${plural(still, "exploited vulnerability", "exploited vulnerabilities")} still open.` : "No exploited vulnerability stays open."} A finding closes when the next scan of its host no longer sees the old version.</p>
+        <div className="mt-4 flex flex-wrap items-center gap-2">
+          <CopyButton text={text} label="Copy all commands" />
+          <Button variant="outline" onClick={onClear}>Untick all</Button>
+        </div>
+        <div className="mt-5 space-y-4">
+          {book.map((b) => <Commands key={b.host.id} lines={b.lines} note={b.host.notes || undefined} title={<><Link to={`/hosts/${b.host.id}`} className="font-semibold hover:underline">{b.host.name}</Link> <span className="font-normal text-muted-foreground">{b.host.ip}</span></>} />)}
+        </div>
       </>
     ),
-    actions: <><CopyButton text={text} label="Copy all commands" /><Button variant="outline" onClick={onClear}>Clear selection</Button></>,
   }
 }
 
@@ -306,7 +293,6 @@ function Waiting() {
           <Search value={q} onChange={(v) => f.set({ q: v })} label="Package, host or CVE" />
           <Pick label="Why there is no fix" value={reason || "any"} idle="any" onChange={(v) => f.set({ reason: v === "any" ? "" : v })} options={[["any", "Any reason"], ...present.map((r): [string, string] => [r, REASON[r].label])]} />
           <GroupPick value={group} onChange={(v) => f.set({ group: v })} />
-          {grid && <Key />}
         </PatchHead>
       }
     >

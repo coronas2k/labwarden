@@ -1,9 +1,9 @@
 import { useEffect, useMemo, useRef, useState } from "react"
 import { Link, useNavigate, useParams, useSearchParams } from "react-router"
 import { keepPreviousData, useQuery } from "@tanstack/react-query"
-import { Download, ShieldCheck, X } from "lucide-react"
+import { ShieldCheck, X } from "lucide-react"
 import { DecisionForm, FindingDetail, FIX_STATE, RemoveRule, ruleScope } from "@/components/finding"
-import { Chip, Empty, Exploited, GroupPick, Head, Inspector, KindIcon, Narrowed, Nothing, Notice, Paged, Pager, Pick, PickSeverity, Search, SevCells, SevHeads, SevTag, SideSheet, SortHead, Views, When, Workspace } from "@/components/parts"
+import { Chip, Empty, Exploited, GroupPick, Head, Inspector, Narrowed, Nothing, Notice, Paged, Pager, Pick, PickSeverity, Search, SevCells, SevHeads, SevTag, SideSheet, SortHead, Views, When, Workspace } from "@/components/parts"
 import { Button } from "@/components/ui/button"
 import { Checkbox } from "@/components/ui/checkbox"
 import { useFilters, useMedia, usePaged, useSettled, type Filters } from "@/hooks"
@@ -60,7 +60,7 @@ function Top({ f, on, rows, note }: { f: Filters; on: string; rows: Finding[]; n
   const target = f.get("target_id") && findings.find((x) => x.row.target_id === Number(f.get("target_id")))
   const csv = `/api/v1/vulnerabilities/export.csv${qs(Object.fromEntries(KEYS.map((k) => [k, k === "severity" ? f.get(k).split(",").filter(Boolean).map((s) => s[0].toUpperCase() + s.slice(1)).join(",") : k === "kev" && f.get(k) ? "true" : f.get(k)])))}`
   return (
-    <Head title="Findings" note={note} end={rows.length > 0 && <Button asChild variant="outline"><a href={csv} download><Download /> Export CSV</a></Button>}>
+    <Head title="Findings" note={<>{note}{rows.length > 0 && <> · <a href={csv} download className="link text-foreground">Export as CSV</a></>}</>}>
       <Search id="finding-search" value={f.get("q")} onChange={(q) => f.set({ q })} label="CVE, package, host or words" />
       <Chip on={Boolean(f.get("kev"))} onChange={(c) => f.set({ kev: c ? "true" : "" })}><Exploited label={null} /> Exploited only</Chip>
       <PickSeverity value={f.get("severity")} onChange={(severity) => f.set({ severity })} />
@@ -195,7 +195,7 @@ function List() {
                   <span className="block text-xs text-muted-foreground">{v.adv.label}<span className="md:hidden">, {epss(v.adv.epss)} likelihood</span>{v.open > 0 && !fixable && ", no fix to install"}{fs[0].status !== "open" && `, ${TRIAGE[fs[0].status].label.toLowerCase()}`}</span>
                 </td>
                 <td className="wide text-muted-foreground"><span className="block max-w-40 truncate 2xl:max-w-60" title={packages.join(", ")}>{packages[0]}{packages.length > 1 && ` +${packages.length - 1}`}</span></td>
-                <td><SevTag s={v.adv.severity} className="w-18" /></td>
+                <td><SevTag s={v.adv.severity} /></td>
                 <td className="n hidden text-muted-foreground 2xl:table-cell">{v.adv.cvss ? v.adv.cvss.toFixed(1) : ""}</td>
                 <td className={cn("wide n", v.adv.epss >= 0.5 ? "font-semibold" : v.adv.epss < 0.05 && "text-muted-foreground")} title={v.adv.epssPct ? `Higher than ${Math.min(99, Math.floor(v.adv.epssPct * 100))}% of all known vulnerabilities` : undefined}>{epss(v.adv.epss)}</td>
                 <td className="wide n text-muted-foreground">{v.adv.risk ? v.adv.risk.toFixed(1) : ""}</td>
@@ -209,7 +209,7 @@ function List() {
         </table>
       ) : <Nothing onReset={() => f.clear(KEYS)}>No vulnerability matches.</Nothing>}
       {picked.length > 0 && !bulk && (
-        <div className="sticky bottom-14 z-20 mx-auto mb-4 flex w-fit animate-in items-center gap-2 rounded-xl bg-primary py-1.5 pr-1.5 pl-4 text-primary-foreground shadow-float duration-200 fade-in slide-in-from-bottom-3 max-lg:fixed max-lg:inset-x-0 max-lg:mb-0">
+        <div className="sticky bottom-14 z-20 mx-auto mb-4 flex w-fit animate-in items-center gap-2 rounded bg-primary py-1.5 pr-1.5 pl-4 text-primary-foreground shadow-float duration-200 fade-in slide-in-from-bottom-3 max-lg:fixed max-lg:inset-x-0 max-lg:mb-0">
           <span className="mr-2 font-medium">{picked.length} picked</span>
           <Button variant="secondary" onClick={() => setBulk(true)}>Decide on these</Button>
           <Button variant="ghost" size="icon" className="hover:bg-white/12 hover:text-current dark:hover:bg-black/10" aria-label="Unpick all" onClick={endBulk}><X /></Button>
@@ -245,7 +245,7 @@ function Places() {
           <tbody>{cut(all, page).map((x) => (
             <tr key={x.id}>
               <td className="whitespace-nowrap"><Link to={`/findings/${encodeURIComponent(x.adv.id)}?status=all`} title={x.adv.title} className="font-medium hover:underline">{x.adv.label}</Link>{x.adv.kev && <Exploited className="ml-1.5" />}</td>
-              <td><SevTag s={x.adv.severity} className="w-18" /></td>
+              <td><SevTag s={x.adv.severity} /></td>
               <td className="[overflow-wrap:anywhere]">{x.row.pkg_name}<span className="block text-xs text-muted-foreground">{x.row.pkg_version}, {x.row.pkg_type}</span></td>
               <td className="wide text-muted-foreground"><span className="line-clamp-2 max-w-56 [overflow-wrap:anywhere]" title={x.row.fix_versions}>{x.row.fix_versions || FIX_STATE[x.row.fix_state]}</span></td>
               <td className="wide n">{epss(x.adv.epss)}</td>
@@ -290,7 +290,7 @@ function ByHost() {
           <thead><tr><SortHead {...f.sort("name", "asc")}>Host</SortHead><th className="wide">Group</th><SevHeads /><SortHead className="n" {...f.sort("vulns")}>Vulnerabilities</SortHead><SortHead className="n wide" {...f.sort("places")}>Places</SortHead><th className="n wide">Fixable</th><th className="n wide">Exploited</th><SortHead className="n wide" {...f.sort("risk")}>Highest risk</SortHead><SortHead className="n wide" {...f.sort("seen")}>Newest</SortHead><th><span className="sr-only">Open</span></th></tr></thead>
           <tbody>{rows.map((fs) => { const h = fs[0].host; const kev = vulnCount(fs.filter((x) => x.adv.kev)); return (
             <tr key={h.id}>
-              <td><span className="flex items-center gap-2.5"><KindIcon kind={h.kind} /><Link to={drill({ host_id: h.id })} className="font-medium hover:underline">{h.name}</Link>{kev > 0 && <Exploited className="-ml-1" />}</span></td>
+              <td><span className="flex items-center gap-1.5"><Link to={drill({ host_id: h.id })} className="font-medium hover:underline">{h.name}</Link>{kev > 0 && <Exploited />}</span></td>
               <td className="wide text-muted-foreground">{h.group}</td><SevCells c={countSeverity(fs)} /><td className="n">{num(vulnCount(fs))}</td><td className="n wide">{num(fs.length)}</td><td className="n wide">{num(fs.filter((x) => x.fixId).length)}</td><td className="n wide">{kev || <span className="text-muted-foreground/50">0</span>}</td><td className="n wide">{maxRisk(fs).toFixed(1)}</td><td className="n wide whitespace-nowrap text-muted-foreground"><When t={newest(fs)} /></td>
               <td className="n"><Button asChild variant="ghost" size="sm"><Link to={`/hosts/${h.id}`}>Host page</Link></Button></td>
             </tr>
@@ -361,7 +361,7 @@ function Exceptions() {
               return (
                 <tr key={r.id} className={cn(r.expired && "text-muted-foreground")}>
                   <td className="py-2!"><Link to={`/findings/${encodeURIComponent(r.vuln_id)}?status=all`} className="line-clamp-1 font-medium [overflow-wrap:anywhere] hover:underline">{adv?.title ?? r.vuln_id}</Link><span className="text-xs text-muted-foreground">{adv?.label ?? r.vuln_id}{r.kev && <Exploited className="ml-1.5" />}</span></td>
-                  <td className="wide"><SevTag s={r.severity.toLowerCase() as Severity} className="w-18" /></td>
+                  <td className="wide"><SevTag s={r.severity.toLowerCase() as Severity} /></td>
                   <td className="whitespace-nowrap">{TRIAGE[r.status].label}</td>
                   <td className="wide">{ruleScope(r)}</td>
                   <td className="wide"><span className="line-clamp-2 max-w-96 [overflow-wrap:anywhere]" title={r.note}>{r.note || <span className="text-muted-foreground">None given</span>}</span></td>

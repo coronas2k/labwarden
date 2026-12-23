@@ -14,18 +14,16 @@ import type { HostStatus, List } from "@/lib/api"
 import { useModel, type Advisory, type Counts, type Finding, type FixKind, type Severity } from "@/lib/model"
 import { ago, copy, epss, exact, num } from "@/lib/format"
 
-const PANE = "min-w-0 bg-card lg:rounded-xl lg:shadow-pane"
-
-/** Panes on the paper ground: the work, and beside it what the selection means. */
+/** Edge-to-edge architectural planes: crisp main canvas beside a warm-stone inspector. */
 export function Workspace({ head, children, panel, label, panelClass, bodyClass }: { head?: ReactNode; children: ReactNode; panel?: ReactNode; label?: string; panelClass?: string; bodyClass?: string }) {
   return (
-    <div className="flex min-h-0 flex-1 gap-2 lg:px-2 lg:pb-2">
-      <section className={cn(PANE, "flex flex-1 flex-col overflow-hidden max-lg:overflow-visible")}>
+    <div className="flex min-h-0 flex-1 bg-background">
+      <section className="flex min-w-0 flex-1 flex-col overflow-hidden bg-background max-lg:overflow-visible">
         {head}
         <div className={cn("min-h-0 flex-1 scroll-pt-28 scroll-pb-28 lg:overflow-auto", bodyClass)}>{children}</div>
       </section>
       {panel && (
-        <aside aria-label={label} className={cn(PANE, "hidden w-[24rem] shrink-0 overflow-hidden min-[1180px]:block 2xl:w-[27rem] wall:w-[34%]", panelClass)}>
+        <aside aria-label={label} className={cn("hidden w-[22.5rem] shrink-0 overflow-hidden bg-muted min-[1180px]:block 2xl:w-[25.5rem] wall:w-[32%]", panelClass)}>
           {panel}
         </aside>
       )}
@@ -33,10 +31,10 @@ export function Workspace({ head, children, panel, label, panelClass, bodyClass 
   )
 }
 
-/** Title and controls of a pane. They stay while the list scrolls. */
+/** Title and controls of a page. They stay while the list scrolls. */
 export function Head({ title, note, children, end, back }: { title: ReactNode; note?: ReactNode; children?: ReactNode; end?: ReactNode; back?: ReactNode }) {
   return (
-    <div className="shrink-0 border-b px-5 pt-4 pb-3.5">
+    <div className="shrink-0 px-6 pt-5 pb-3">
       {back}
       <div className="flex flex-wrap items-start justify-between gap-x-6 gap-y-2">
         <div className="min-w-0">
@@ -53,16 +51,16 @@ export function Head({ title, note, children, end, back }: { title: ReactNode; n
 /** A detail pane: scrolls in the middle, keeps its actions in reach. */
 export function Inspector({ title, note, children, actions, top }: { title?: ReactNode; note?: ReactNode; children: ReactNode; actions?: ReactNode; top?: ReactNode }) {
   return (
-    <div className="flex h-full min-h-0 flex-col">
+    <div className="flex h-full min-h-0 flex-col bg-muted">
       {top}
-      <div tabIndex={0} className="@container min-h-0 flex-1 overflow-y-auto px-5 pt-4 pb-6 outline-none focus-visible:ring-2 focus-visible:ring-ring/50 focus-visible:ring-inset">
-        <div className="animate-in duration-200 fade-in slide-in-from-bottom-1">
+      <div tabIndex={0} className="@container min-h-0 flex-1 overflow-y-auto px-6 pt-5 pb-6 outline-none focus-visible:ring-2 focus-visible:ring-ring/50 focus-visible:ring-inset">
+        <div>
           {title && <h2 className="text-base leading-snug break-words max-[1179px]:pr-9">{title}</h2>}
           {note && <div className="mt-0.5 text-muted-foreground">{note}</div>}
           {children}
         </div>
       </div>
-      {actions && <div className="flex shrink-0 flex-wrap items-center gap-2 border-t bg-card px-5 py-3">{actions}</div>}
+      {actions && <div className="flex shrink-0 flex-wrap items-center gap-2 border-t bg-muted px-6 py-3">{actions}</div>}
     </div>
   )
 }
@@ -75,7 +73,7 @@ export const Section = ({ title, end, children, className }: { title: ReactNode;
 )
 
 export const Facts = ({ rows, className }: { rows: [ReactNode, ReactNode][]; className?: string }) => (
-  <dl className={cn("grid grid-cols-[6.25rem_minmax(0,1fr)] gap-x-3 gap-y-1.5", className)}>
+  <dl className={cn("grid grid-cols-[6rem_minmax(0,1fr)] gap-x-3 gap-y-1.5", className)}>
     {rows.map(([k, v], i) => <div key={i} className="contents"><dt className="text-muted-foreground">{k}</dt><dd className="min-w-0 break-words">{v}</dd></div>)}
   </dl>
 )
@@ -91,14 +89,14 @@ export function Exploited({ className, label = "Known exploited" }: { className?
 
 export const SEV: Record<Severity, string> = { critical: "Critical", high: "High", medium: "Medium", low: "Low", negligible: "Negligible", unknown: "Unrated" }
 const TAG: Record<Severity, string> = {
-  critical: "bg-critical-2 text-critical-deep font-semibold",
-  high: "bg-tile font-medium",
-  medium: "bg-tile-empty text-muted-foreground",
-  low: "bg-tile-empty text-muted-foreground",
-  negligible: "bg-tile-empty text-muted-foreground",
-  unknown: "bg-tile-empty text-muted-foreground",
+  critical: "font-medium text-critical",
+  high: "font-medium text-foreground",
+  medium: "text-muted-foreground",
+  low: "text-muted-foreground",
+  negligible: "text-muted-foreground",
+  unknown: "text-muted-foreground",
 }
-export const SevTag = ({ s, className }: { s: Severity; className?: string }) => <span className={cn("inline-flex h-5 items-center justify-center rounded-[0.3125rem] px-1.5 text-xs whitespace-nowrap", TAG[s], className)}>{SEV[s]}</span>
+export const SevTag = ({ s, className }: { s: Severity; className?: string }) => <span className={cn("whitespace-nowrap", TAG[s], className)}>{SEV[s]}</span>
 
 export const heat = (critical: number) => (critical >= 4 ? "bg-critical-3 text-critical-deep" : critical >= 2 ? "bg-critical-2 text-critical-deep" : "bg-critical-1 text-critical")
 
@@ -109,14 +107,14 @@ export const SevHeads = ({ sort }: { sort?: { on: boolean; order: "asc" | "desc"
     {sort ? <SortHead className="n" {...sort}>Critical</SortHead> : <th className="n">Critical</th>}
     <th className="n wide">High</th>
     <th className="n wide">Medium</th>
-    <th className="n wide" title="Low, negligible and unrated">Lower</th>
+    <th className="n wide" title="Low, negligible and unrated">Low</th>
   </>
 )
 export function SevCells({ c }: { c: Counts }) {
   return (
     <>
-      <td className="n">{c.critical ? <span className={cn("inline-flex h-6 min-w-8 items-center justify-center rounded-[0.3125rem] px-1.5 font-semibold", heat(c.critical))}>{c.critical}</span> : <span className="pr-2.5 text-muted-foreground/50">0</span>}</td>
-      {[c.high, c.medium, lower(c)].map((n, i) => <td key={i} className={cn("n wide", n ? (i === 0 ? "font-medium" : "") : "text-muted-foreground/50")}>{n}</td>)}
+      <td className={cn("n", c.critical ? "font-medium text-critical" : "text-muted-foreground/45")}>{c.critical}</td>
+      {[c.high, c.medium, lower(c)].map((n, i) => <td key={i} className={cn("n wide", n ? (i === 0 ? "font-medium" : "") : "text-muted-foreground/45")}>{n}</td>)}
     </>
   )
 }
@@ -125,8 +123,7 @@ export const sevText = (c: Counts) =>
 
 export const HEALTH: Record<HostStatus, string> = { ok: "Reporting", stale: "Silent", failing: "Scan fails" }
 export const Health = ({ health, children }: { health: HostStatus; children?: ReactNode }) => (
-  <span className={cn("inline-flex items-center gap-2 align-middle whitespace-nowrap", health !== "ok" && "font-medium text-critical")}>
-    <span className={cn("size-1.5 shrink-0 rounded-full", health === "ok" ? "bg-cleared" : "bg-critical ring-3 ring-critical-1")} />
+  <span className={cn("whitespace-nowrap", health !== "ok" ? "font-medium text-critical" : "text-muted-foreground")}>
     {children ?? HEALTH[health]}
   </span>
 )
@@ -141,7 +138,7 @@ export function CopyButton({ text, label, variant = "default", size = "default" 
   const [done, setDone] = useState(false)
   return (
     <Button variant={variant} size={size} onClick={async () => { try { await copy(text); setDone(true); setTimeout(() => setDone(false), 1800) } catch { toast.error("Could not copy", { description: "Select the text and copy it manually." }) } }}>
-      {done ? <Check /> : <Copy />} <span aria-live="polite">{done ? "Copied" : label}</span>
+      <span aria-live="polite">{done ? "Copied" : label}</span>
     </Button>
   )
 }
@@ -150,35 +147,32 @@ export function CopyButton({ text, label, variant = "default", size = "default" 
 export function Commands({ lines, title, note }: { lines: string[]; title?: ReactNode; note?: ReactNode }) {
   const [done, setDone] = useState(false)
   return (
-    <div className="overflow-hidden rounded-lg bg-code text-code-foreground dark:ring-1 dark:ring-border">
-      <div className="flex min-h-9 items-center gap-2 border-b border-white/8 py-1 pr-1 pl-3 text-xs">
-        <span className="min-w-0 flex-1 truncate">{title}</span>
+    <div>
+      {title && <p className="mb-1.5 font-medium text-foreground">{title}</p>}
+      {note && <p className="mb-1.5 text-xs text-muted-foreground">{note}</p>}
+      <div className="group/cmd relative rounded border border-border/70 bg-code text-code-foreground">
         <button
           type="button"
           aria-label={`Copy commands${typeof title === "string" ? ` for ${title}` : ""}`}
           onClick={async () => { try { await copy(lines.join("\n")); setDone(true); setTimeout(() => setDone(false), 1600) } catch { toast.error("Could not copy", { description: "Select the commands and copy them manually." }) } }}
-          className="grid size-7 shrink-0 place-items-center rounded-md text-code-muted transition-colors outline-none hover:bg-white/10 hover:text-code-foreground focus-visible:ring-2 focus-visible:ring-white/50"
+          className="absolute top-1.5 right-1.5 grid size-6 place-items-center rounded text-muted-foreground opacity-0 transition-opacity outline-none group-hover/cmd:opacity-100 hover:bg-hover hover:text-foreground focus-visible:opacity-100 focus-visible:ring-2 focus-visible:ring-ring/50"
         >
           {done ? <Check className="size-3.5" /> : <Copy className="size-3.5" />}
         </button>
+        <pre className="px-3.5 py-2.5 font-mono text-xs leading-[1.65] break-words whitespace-pre-wrap [font-feature-settings:normal]">
+          {lines.map((l, i) => (
+            <div key={i} className={l.startsWith("#") ? "text-code-note" : undefined}>{l}</div>
+          ))}
+        </pre>
       </div>
-      {note && <p className="px-3 pt-2 text-xs text-code-note">{note}</p>}
-      <pre className="px-3 py-2.5 font-mono text-xs leading-[1.7] break-words whitespace-pre-wrap [font-feature-settings:normal]">
-        {lines.map((l, i) => {
-          if (l.startsWith("#")) return <div key={i} className="text-code-note">{l}</div>
-          const [cmd, ...rest] = l.split(" ")
-          return <div key={i}><span className="text-code-muted">{cmd}</span> {rest.join(" ")}</div>
-        })}
-      </pre>
     </div>
   )
 }
 
 export function Search({ value, onChange, label, id, className }: { value: string; onChange: (v: string) => void; label: string; id?: string; className?: string }) {
   return (
-    <div className={cn("relative w-full sm:w-64", className)}>
-      <SearchIcon aria-hidden className="pointer-events-none absolute top-1/2 left-2.5 size-3.5 -translate-y-1/2 text-muted-foreground" />
-      <Input id={id} value={value} onChange={(e) => onChange(e.target.value)} placeholder={label} aria-label={label} className="pr-7 pl-8" />
+    <div className={cn("relative w-full sm:w-56", className)}>
+      <Input id={id} value={value} onChange={(e) => onChange(e.target.value)} placeholder={label} aria-label={label} className={value ? "pr-7" : undefined} />
       {value && <button type="button" aria-label="Clear search" onClick={() => onChange("")} className="absolute top-1/2 right-1.5 grid size-5 -translate-y-1/2 place-items-center rounded text-muted-foreground hover:bg-hover hover:text-foreground"><X className="size-3.5" /></button>}
     </div>
   )
@@ -193,7 +187,7 @@ export const Pick = ({ value, onChange, label, options, className, icon, idle }:
 
 /** A filter that is on or off. */
 export const Chip = ({ on, onChange, children }: { on: boolean; onChange: (on: boolean) => void; children: ReactNode }) => (
-  <button type="button" aria-pressed={on} onClick={() => onChange(!on)} className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-input bg-card px-2.5 font-medium whitespace-nowrap shadow-control transition-colors outline-none hover:bg-muted focus-visible:ring-2 focus-visible:ring-ring/50 aria-pressed:border-primary aria-pressed:bg-primary aria-pressed:text-primary-foreground">
+  <button type="button" aria-pressed={on} onClick={() => onChange(!on)} className="inline-flex h-8 items-center gap-1.5 rounded border border-input bg-background px-2.5 font-medium whitespace-nowrap transition-colors outline-none hover:bg-muted focus-visible:ring-2 focus-visible:ring-ring/50 aria-pressed:border-primary aria-pressed:bg-primary aria-pressed:text-primary-foreground">
     {children}
   </button>
 )
@@ -207,8 +201,7 @@ export function Segments<T extends string>({ value, onChange, options, label }: 
     refs.current[idx]?.focus()
   }
   return (
-    <div role="tablist" aria-label={label} className="relative grid h-8 rounded-lg bg-tile-empty p-0.5 ring-1 ring-border ring-inset" style={{ gridTemplateColumns: `repeat(${options.length}, minmax(0, 1fr))` }}>
-      <span aria-hidden className="absolute inset-y-0.5 left-0.5 rounded-[0.375rem] bg-card shadow-[0_0_0_1px_var(--border),0_1px_2px_#14171b1f] transition-transform duration-200 ease-out dark:bg-accent" style={{ width: `calc((100% - 0.25rem) / ${options.length})`, transform: `translateX(${at * 100}%)` }} />
+    <div role="tablist" aria-label={label} className="inline-flex items-center gap-4">
       {options.map(([v, l], i) => (
         <button
           key={v}
@@ -224,7 +217,7 @@ export function Segments<T extends string>({ value, onChange, options, label }: 
             else if (e.key === "Home") { e.preventDefault(); move(0) }
             else if (e.key === "End") { e.preventDefault(); move(options.length - 1) }
           }}
-          className="relative z-10 rounded-[0.375rem] px-3 font-medium whitespace-nowrap text-muted-foreground transition-colors outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/50 aria-selected:text-foreground"
+          className="rounded py-0.5 text-sm text-muted-foreground transition-colors outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/50 aria-selected:font-semibold aria-selected:text-foreground"
         >
           {l}
         </button>
@@ -276,20 +269,17 @@ export const Nothing = ({ children, onReset }: { children: ReactNode; onReset?: 
   </div>
 )
 
-/** Two columns once the pane has room for them. */
+/** Clean stacked advisory list matching the k4 inspector. */
 export const VulnList = ({ vulns }: { vulns: Advisory[] }) => (
-  <ul className="-mx-2 grid gap-x-4 @2xl:grid-cols-2">
+  <ul className="-mx-2 space-y-1">
     {vulns.map((a) => (
       <li key={a.id}>
-        <Link to={`/findings/${encodeURIComponent(a.id)}`} className="group flex items-start gap-3 rounded-lg px-2 py-2 transition-colors outline-none hover:bg-hover focus-visible:ring-2 focus-visible:ring-ring/50">
-          <SevTag s={a.severity} className="w-16 shrink-0" />
-          <span className="min-w-0 flex-1">
-            <span className="line-clamp-2 leading-snug font-medium [overflow-wrap:anywhere]">{a.title}</span>
-            <span className="mt-0.5 flex items-center gap-1.5 text-xs text-muted-foreground">
-              {a.label}, {a.kev ? <span className="inline-flex items-center gap-1 text-foreground"><Exploited label={null} /> known exploited</span> : `${epss(a.epss)} likelihood`}
-            </span>
+        <Link to={`/findings/${encodeURIComponent(a.id)}`} className="block rounded px-2 py-1.5 transition-colors outline-none hover:bg-hover focus-visible:ring-2 focus-visible:ring-ring/50">
+          <span className="line-clamp-2 block leading-snug font-medium [overflow-wrap:anywhere]">{a.title}</span>
+          <span className="mt-0.5 block text-xs text-muted-foreground">
+            <SevTag s={a.severity} />, {a.label}.{" "}
+            {a.kev ? <span className="inline-flex items-center gap-1 text-foreground"><Exploited label={null} /> Known exploited</span> : `${epss(a.epss)} likelihood`}
           </span>
-          <ChevronRight className="mt-0.5 size-3.5 shrink-0 text-muted-foreground opacity-0 transition-opacity group-hover:opacity-100" />
         </Link>
       </li>
     ))}
@@ -301,9 +291,9 @@ export const advisories = (fs: Finding[]) => [...new Map(fs.map((f) => [f.adv.id
 
 /** Views of one page. They are links, so each can be opened and shared. */
 export const Views = ({ items, label }: { items: { to: string; label: string; count?: number; on: boolean }[]; label: string }) => (
-  <nav aria-label={label} className="-mb-3.5 flex w-full gap-5 overflow-x-auto [scrollbar-width:none]">
+  <nav aria-label={label} className="-mx-6 -mb-3 flex w-[calc(100%+3rem)] gap-5 overflow-x-auto border-b px-6 pt-1 [scrollbar-width:none]">
     {items.map((i) => (
-      <Link key={i.to} to={i.to} replace aria-current={i.on ? "page" : undefined} className="relative flex h-9 shrink-0 items-center gap-1.5 rounded-t font-medium whitespace-nowrap text-muted-foreground transition-colors outline-none after:absolute after:inset-x-0 after:bottom-0 after:h-0.5 after:rounded-full after:bg-transparent hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/50 focus-visible:ring-inset aria-[current=page]:text-foreground aria-[current=page]:after:bg-foreground">
+      <Link key={i.to} to={i.to} replace aria-current={i.on ? "page" : undefined} className="relative flex h-9 shrink-0 items-center gap-1.5 rounded-t font-medium whitespace-nowrap text-muted-foreground transition-colors outline-none after:absolute after:inset-x-0 after:bottom-0 after:h-0.5 after:bg-transparent hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/50 focus-visible:ring-inset aria-[current=page]:text-foreground aria-[current=page]:after:bg-foreground">
         {i.label}{i.count !== undefined && <span className="font-normal text-muted-foreground">{num(i.count)}</span>}
       </Link>
     ))}
@@ -315,7 +305,7 @@ export function Pager({ total, page, size, onPage }: { total: number; page: numb
   if (last === 1) return null
   const from = (page - 1) * size + 1
   return (
-    <nav aria-label="Pages" className="sticky bottom-0 left-0 z-10 flex items-center justify-between gap-4 border-t bg-card px-5 py-2 text-muted-foreground">
+    <nav aria-label="Pages" className="sticky bottom-0 left-0 z-10 flex items-center justify-between gap-4 border-t bg-background px-6 py-2 text-muted-foreground">
       <span>{num(from)} to {num(Math.min(total, from + size - 1))} of {num(total)}</span>
       <span className="flex items-center gap-1">
         <Button variant="ghost" size="sm" disabled={page <= 1} onClick={() => onPage(1)}>First</Button>

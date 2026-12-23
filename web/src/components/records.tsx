@@ -14,8 +14,8 @@ import type { Severity } from "@/lib/model"
 
 export const Change = ({ scan: s }: { scan: Pick<ScanRow, "new" | "fixed"> }) => s.new || s.fixed ? (
   <span className="inline-flex gap-1">
-    {s.new > 0 && <span className="rounded-[0.3125rem] bg-secondary px-1.5 leading-5 font-semibold">+{num(s.new)}</span>}
-    {s.fixed > 0 && <span className="rounded-[0.3125rem] bg-cleared-tile px-1.5 leading-5 font-semibold text-cleared">−{num(s.fixed)}</span>}
+    {s.new > 0 && <span className="rounded-[0.1875rem] bg-tile px-1.5 leading-5 font-medium">+{num(s.new)}</span>}
+    {s.fixed > 0 && <span className="rounded-[0.1875rem] bg-cleared-tile px-1.5 leading-5 font-medium text-cleared">−{num(s.fixed)}</span>}
   </span>
 ) : <span className="text-muted-foreground">No change</span>
 
@@ -57,7 +57,7 @@ function ScanDetail({ id, initial }: { id: number; initial?: ScanRow }) {
         </>
       )}
       {q.isPending ? <div className="mt-6 space-y-3">{["w-1/3", "w-full", "w-5/6"].map((w) => <Skeleton key={w} className={cn("h-3", w)} />)}</div> : q.error ? <Failed what="The comparison" error={q.error} onRetry={() => void q.refetch()} /> : d && !d.available ? (
-        <div className="mt-6 flex gap-3 rounded-lg p-3 shadow-pane"><GitCompareArrows className="mt-0.5 size-4 shrink-0 text-muted-foreground" /><div><p className="font-medium">{d.previous_scan_id ? "The list of changes is gone" : "First scan of this target"}</p><p className="text-muted-foreground">{d.reason || "No comparison is available for this scan. The totals above stay."}</p></div></div>
+        <div className="mt-6 flex gap-3 rounded border p-3"><GitCompareArrows className="mt-0.5 size-4 shrink-0 text-muted-foreground" /><div><p className="font-medium">{d.previous_scan_id ? "The list of changes is gone" : "First scan of this target"}</p><p className="text-muted-foreground">{d.reason || "No comparison is available for this scan. The totals above stay."}</p></div></div>
       ) : d && (
         <>
           <Diff title="New" items={d.added} none="Nothing new." />
@@ -71,7 +71,7 @@ function Diff({ title, items, none }: { title: string; items: DiffFinding[]; non
   const [all, setAll] = useState(false)
   return (
     <Section title={<>{title} <span className="ml-1 font-normal text-muted-foreground">{num(items.length)}</span></>}>
-      {!items.length ? <p className="text-muted-foreground">{none}</p> : <ul className="-mx-2">{(all ? items : items.slice(0, 20)).map((f, i) => <li key={i}><Link to={`/findings/${encodeURIComponent(f.vuln_id)}?status=all`} className="flex items-start gap-3 rounded-lg px-2 py-2 hover:bg-hover"><SevTag s={f.severity.toLowerCase() as Severity} className="w-16 shrink-0" /><span className="min-w-0"><span className="font-medium">{f.vuln_id}{f.kev && <Exploited className="ml-1.5" />}</span><span className="block text-xs text-muted-foreground [overflow-wrap:anywhere]">{f.pkg_name} {f.pkg_version}{f.fix_versions && `, fixed in ${f.fix_versions}`}{f.location && `, ${absolute(f.location)}`}</span></span></Link></li>)}</ul>}
+      {!items.length ? <p className="text-muted-foreground">{none}</p> : <ul className="-mx-2">{(all ? items : items.slice(0, 20)).map((f, i) => <li key={i}><Link to={`/findings/${encodeURIComponent(f.vuln_id)}?status=all`} className="flex items-start gap-3 rounded px-2 py-2 hover:bg-hover"><SevTag s={f.severity.toLowerCase() as Severity} className="w-16 shrink-0" /><span className="min-w-0"><span className="font-medium">{f.vuln_id}{f.kev && <Exploited className="ml-1.5" />}</span><span className="block text-xs text-muted-foreground [overflow-wrap:anywhere]">{f.pkg_name} {f.pkg_version}{f.fix_versions && `, fixed in ${f.fix_versions}`}{f.location && `, ${absolute(f.location)}`}</span></span></Link></li>)}</ul>}
       {!all && items.length > 20 && <Button variant="outline" size="sm" className="mt-2" onClick={() => setAll(true)}>Show {items.length - 20} more</Button>}
     </Section>
   )
@@ -92,15 +92,26 @@ export const LEVEL: Record<EventRow["level"], string> = { error: "Error", warn: 
 export const SOURCE: Record<string, string> = { agent: "Agent", ingest: "Reports", scanner: "Scanner", triage: "Decisions", auth: "Sign-in", system: "Server" }
 export function EventList({ rows, host = true, onRun }: { rows: (EventRow & { times?: number; since?: string })[]; host?: boolean; onRun?: (run: string) => void }) {
   return (
-    <ul className="py-1.5">
-      {rows.map((e) => (
-        <li key={e.id} className="group/e grid grid-cols-[0.375rem_minmax(0,1fr)] items-start gap-x-3 px-5 py-2 transition-colors hover:bg-hover md:grid-cols-[0.375rem_8rem_minmax(0,1fr)_auto]">
-          <span className={cn("mt-[0.4375rem] size-1.5 rounded-full", e.level === "error" ? "bg-critical" : e.level === "warn" ? "bg-foreground" : "bg-foreground/20")}><span className="sr-only">{LEVEL[e.level]}</span></span>
-          <time dateTime={e.ts} title={exact(e.ts)} className="text-muted-foreground max-md:text-xs">{stamp(e.ts)}</time>
-          <div className="min-w-0 max-md:col-start-2"><p className={cn("[overflow-wrap:anywhere] whitespace-pre-line", e.level === "error" && "font-medium text-critical", e.level === "warn" && "font-medium")}>{e.message}</p><p className="text-xs text-muted-foreground">{(e.times ?? 1) > 1 && <span className="text-foreground">{num(e.times!)} times since {stamp(e.since!)}. </span>}{SOURCE[e.source] ?? e.source}{e.level !== "info" && `, ${LEVEL[e.level].toLowerCase()}`}{host && e.host && <>, <Link to={`/activity/logs?host=${encodeURIComponent(e.host)}`} className="hover:text-foreground hover:underline">{e.host}</Link></>}</p></div>
-          {onRun && e.run_id ? <button type="button" onClick={() => onRun(e.run_id)} className="rounded text-xs text-muted-foreground opacity-0 outline-none group-hover/e:opacity-100 hover:text-foreground hover:underline focus-visible:opacity-100 focus-visible:ring-2 focus-visible:ring-ring/50 max-md:hidden">Only this run</button> : <span className="max-md:hidden" />}
-        </li>
-      ))}
-    </ul>
+    <table className="tbl">
+      <thead><tr><th>When</th>{host && <th>From</th>}<th>Level</th><th>Message</th></tr></thead>
+      <tbody>
+        {rows.map((e) => (
+          <tr key={e.id} className="group/e">
+            <td className="whitespace-nowrap align-top text-muted-foreground"><time dateTime={e.ts} title={exact(e.ts)}>{stamp(e.ts)}</time></td>
+            {host && <td className="whitespace-nowrap align-top font-medium">{e.host ? <Link to={`/activity/logs?host=${encodeURIComponent(e.host)}`} className="hover:underline">{e.host}</Link> : <span className="font-normal text-muted-foreground">{SOURCE[e.source] ?? e.source}</span>}</td>}
+            <td className={cn("whitespace-nowrap align-top", e.level === "error" ? "font-medium text-critical" : e.level === "warn" ? "font-medium text-foreground" : "text-muted-foreground")}>{LEVEL[e.level]}</td>
+            <td className="align-top">
+              <p className="[overflow-wrap:anywhere] whitespace-pre-line">{e.message}</p>
+              {((e.times ?? 1) > 1 || (onRun && e.run_id)) && (
+                <p className="mt-0.5 flex items-center gap-3 text-xs text-muted-foreground">
+                  {(e.times ?? 1) > 1 && <span className="text-foreground">{num(e.times!)} times since {stamp(e.since!)}</span>}
+                  {onRun && e.run_id && <button type="button" onClick={() => onRun(e.run_id)} className="rounded outline-none hover:text-foreground hover:underline focus-visible:ring-2 focus-visible:ring-ring/50">Only this run</button>}
+                </p>
+              )}
+            </td>
+          </tr>
+        ))}
+      </tbody>
+    </table>
   )
 }
