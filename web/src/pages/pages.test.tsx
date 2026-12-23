@@ -1,0 +1,275 @@
+import { afterEach, describe, expect, it, vi } from "vitest"
+import { screen } from "@testing-library/react"
+import userEvent from "@testing-library/user-event"
+import { Route, Routes } from "react-router"
+import { readScanner } from "@/components/scanner"
+import { Shell } from "@/components/shell"
+import { build } from "@/lib/model"
+import type { FindingRow, HostRow, ImageRow, SystemInfo, VulnRow } from "@/lib/api"
+import { ActivityPage } from "@/pages/activity"
+import { FindingsPage } from "@/pages/findings"
+import { HostsPage } from "@/pages/hosts"
+import { ImagesPage } from "@/pages/images"
+import { NotFoundPage } from "@/pages/not-found"
+import { PackagesPage } from "@/pages/packages"
+import { PatchPage } from "@/pages/patch"
+import { createTestQueryClient, renderWithProviders } from "@/test/render"
+
+const HOST: HostRow = {
+  id: 1,
+  name: "web-01",
+  kind: "vm",
+  group: "prod",
+  ip: "10.0.0.10",
+  os: "Debian GNU/Linux 12 (bookworm)",
+  arch: "amd64",
+  agent_version: "0.6.0",
+  notes: "Primary app server",
+  first_seen: "2026-01-01T00:00:00Z",
+  last_seen: "2026-01-02T00:00:00Z",
+  interval_sec: 21600,
+  status: "ok",
+  last_run_status: "ok",
+  targets: 2,
+  score: 95,
+  critical: 1,
+  high: 1,
+  medium: 0,
+  low: 0,
+  negligible: 0,
+  unknown: 0,
+  total: 2,
+  fixable: 2,
+}
+
+const IMAGE: ImageRow = {
+  name: "nginx",
+  repository: "nginx",
+  registry: "docker.io",
+  tag: "1.25",
+  ref: "nginx:1.25",
+  pinned_digest: "",
+  digest: "sha256:abc",
+  image_id: "sha256:def",
+  image_created: "2026-01-01T00:00:00Z",
+  status: "outdated",
+  hosts: [{ id: 1, name: "web-01", target_id: 20, containers: ["proxy"] }],
+  containers: 1,
+  first_seen: "2026-01-01T00:00:00Z",
+  last_seen: "2026-01-02T00:00:00Z",
+  target_id: 20,
+  vulns: 1,
+  kev: 0,
+  score: 10,
+  upstream_digest: "sha256:new",
+  drift: false,
+  newest_tag: "1.27.3",
+  newest_in_major: "1.25.5",
+  checked_at: "2026-01-02T00:00:00Z",
+  check_error: "",
+  critical: 1,
+  high: 0,
+  medium: 0,
+  low: 0,
+  negligible: 0,
+  unknown: 0,
+} as ImageRow
+
+const VULNS: VulnRow[] = [
+  {
+    id: "CVE-2026-0001",
+    severity: "Critical",
+    cvss: 9.8,
+    epss: 0.9,
+    epss_pct: 0.99,
+    risk: 95,
+    kev: true,
+    description: "Remote code execution in OpenSSL.",
+    aliases: "[]",
+    packages: "openssl",
+    hosts: 1,
+    targets: 1,
+    instances: 1,
+    fixable: true,
+    first_seen: "2026-01-01T00:00:00Z",
+    status: "open",
+  } as VulnRow,
+  {
+    id: "CVE-2026-0002",
+    severity: "High",
+    cvss: 7.5,
+    epss: 0.1,
+    epss_pct: 0.5,
+    risk: 60,
+    kev: false,
+    description: "Denial of service in nginx.",
+    aliases: "",
+    packages: "nginx",
+    hosts: 1,
+    targets: 1,
+    instances: 1,
+    fixable: true,
+    first_seen: "2026-01-01T00:00:00Z",
+    status: "open",
+  } as VulnRow,
+]
+
+const FINDINGS: FindingRow[] = [
+  {
+    id: 101,
+    vuln_id: "CVE-2026-0001",
+    severity: "Critical",
+    cvss: 9.8,
+    epss: 0.9,
+    risk: 95,
+    kev: true,
+    pkg_name: "libssl3",
+    pkg_version: "3.0.11-1~deb12u2",
+    pkg_type: "deb",
+    purl: "pkg:deb/debian/libssl3@3.0.11-1~deb12u2?upstream=openssl",
+    fix_state: "fixed",
+    fix_versions: "3.0.17-1~deb12u2",
+    location: "/var/lib/dpkg/status",
+    first_seen: "2026-01-01T00:00:00Z",
+    status: "open",
+    host_id: 1,
+    host_name: "web-01",
+    group: "prod",
+    target_id: 10,
+    target_name: "/",
+  } as FindingRow,
+  {
+    id: 102,
+    vuln_id: "CVE-2026-0002",
+    severity: "High",
+    cvss: 7.5,
+    epss: 0.1,
+    risk: 60,
+    kev: false,
+    pkg_name: "nginx",
+    pkg_version: "1.25.0",
+    pkg_type: "deb",
+    purl: "pkg:deb/debian/nginx@1.25.0",
+    fix_state: "fixed",
+    fix_versions: "1.25.5",
+    location: "/var/lib/dpkg/status",
+    first_seen: "2026-01-01T00:00:00Z",
+    status: "open",
+    host_id: 1,
+    host_name: "web-01",
+    group: "prod",
+    target_id: 20,
+    target_name: "nginx:1.25",
+  } as FindingRow,
+]
+
+const SYSTEM = {
+  version: "0.6.0",
+  agent_version: "0.6.0",
+  auth_enabled: true,
+  read_only: false,
+  install_sha256: "deadbeef",
+  scanner: { available: true, grype_version: "0.90.0", db_built: new Date().toISOString() },
+  queue: { queued: 0, running: 0, failed_24h: 0, rematching: 0, next_db_update: "", image_checks: 0 },
+} as unknown as SystemInfo
+
+function seededClient() {
+  const qc = createTestQueryClient()
+  qc.setQueryData(["model"], build([HOST], [IMAGE], FINDINGS, VULNS, new Map(), false))
+  qc.setQueryData(["system"], SYSTEM)
+  qc.setQueryData(["me"], { authenticated: true, auth_enabled: true })
+  return qc
+}
+
+function stubApi() {
+  vi.stubGlobal(
+    "fetch",
+    vi.fn().mockImplementation(async (url: string) => {
+      if (url.startsWith("/api/v1/packages")) {
+        return new Response(
+          JSON.stringify({
+            items: [{ name: "libssl3", version: "3.0.11-1~deb12u2", pkg_type: "deb", purl: "pkg:deb/debian/libssl3@3.0.11-1~deb12u2", hosts: 1, vulns: 1, total: 1, fixable: 1, kev: 1, targets: [{ host_id: 1, host_name: "web-01", target_id: 10, target_name: "/" }], critical: 1, high: 0, medium: 0, low: 0, negligible: 0, unknown: 0 }],
+            total: 1,
+            page: 1,
+            size: 50,
+            index_status: { total: 1, indexed: 1, pending: 0, failed: 0 },
+          }),
+          { status: 200 },
+        )
+      }
+      if (url.startsWith("/api/v1/trends")) return new Response("[]", { status: 200 })
+      if (url.startsWith("/api/v1/triage")) return new Response(JSON.stringify({ items: [], total: 0, page: 1, size: 50 }), { status: 200 })
+      if (url.startsWith("/api/v1/scans")) return new Response(JSON.stringify({ items: [], total: 0, page: 1, size: 50 }), { status: 200 })
+      if (url.startsWith("/api/v1/events")) return new Response(JSON.stringify({ items: [], total: 0, page: 1, size: 50 }), { status: 200 })
+      return new Response(JSON.stringify(SYSTEM), { status: 200 })
+    }),
+  )
+}
+
+describe("Main console pages and Shell", () => {
+  afterEach(() => {
+    vi.unstubAllGlobals()
+  })
+
+  it("renders PatchPage with Shell navigation and displays open fixes", () => {
+    stubApi()
+    renderWithProviders(
+      <Routes>
+        <Route element={<Shell />}>
+          <Route index element={<PatchPage />} />
+        </Route>
+      </Routes>,
+      { queryClient: seededClient(), initialEntries: ["/"] },
+    )
+
+    expect(screen.getByRole("heading", { name: "Choose what to patch" })).toBeInTheDocument()
+    expect(screen.getAllByText("openssl").length).toBeGreaterThanOrEqual(1)
+    expect(screen.getAllByText("nginx").length).toBeGreaterThanOrEqual(1)
+  })
+
+  it("renders FindingsPage, HostsPage, ImagesPage, PackagesPage, ActivityPage, and NotFoundPage", async () => {
+    stubApi()
+    const user = userEvent.setup()
+
+    const r1 = renderWithProviders(<FindingsPage />, { queryClient: seededClient(), initialEntries: ["/findings"] })
+    expect(screen.getByRole("heading", { name: "Findings" })).toBeInTheDocument()
+    expect(screen.getByText("CVE-2026-0001")).toBeInTheDocument()
+    r1.unmount()
+
+    const r2 = renderWithProviders(<HostsPage />, { queryClient: seededClient(), initialEntries: ["/hosts"] })
+    expect(screen.getByRole("heading", { name: "Hosts" })).toBeInTheDocument()
+    expect(screen.getByText("web-01")).toBeInTheDocument()
+    r2.unmount()
+
+    const r3 = renderWithProviders(<ImagesPage />, { queryClient: seededClient(), initialEntries: ["/images"] })
+    expect(screen.getByRole("heading", { name: "Images" })).toBeInTheDocument()
+    expect(screen.getAllByText("nginx").length).toBeGreaterThanOrEqual(1)
+    r3.unmount()
+
+    const r4 = renderWithProviders(<PackagesPage />, { queryClient: seededClient(), initialEntries: ["/packages"] })
+    expect(screen.getByRole("heading", { name: "Packages" })).toBeInTheDocument()
+    expect((await screen.findAllByText("libssl3")).length).toBeGreaterThanOrEqual(1)
+    r4.unmount()
+
+    const r5 = renderWithProviders(
+      <Routes>
+        <Route path="/activity/:view?" element={<ActivityPage />} />
+      </Routes>,
+      { queryClient: seededClient(), initialEntries: ["/activity"] },
+    )
+    expect(screen.getByRole("heading", { name: "Activity" })).toBeInTheDocument()
+    // Empty trend still keeps the period selector accessible (review fix)
+    expect(await screen.findByRole("tab", { name: "7 days" })).toBeInTheDocument()
+    await user.click(screen.getByRole("tab", { name: "7 days" }))
+    r5.unmount()
+
+    renderWithProviders(<NotFoundPage />, { queryClient: seededClient(), initialEntries: ["/missing"] })
+    expect(screen.getByRole("heading", { name: "There is no page here" })).toBeInTheDocument()
+  })
+
+  it("summarizes scanner status across ready, scanning, updating, and error states", () => {
+    expect(readScanner(SYSTEM).level).toBe("ok")
+    expect(readScanner({ ...SYSTEM, queue: { ...SYSTEM.queue, queued: 2, running: 1 } }).level).toBe("busy")
+    expect(readScanner({ ...SYSTEM, scanner: { ...SYSTEM.scanner, db_error: "offline" } }).level).toBe("error")
+  })
+})

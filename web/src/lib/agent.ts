@@ -7,13 +7,18 @@
 export const agentImage = import.meta.env.VITE_AGENT_IMAGE || "ghcr.io/coronas2k/labwarden-agent:0.6.0@sha256:9e442e6a7a648484376054db61bb750789b0acfed4a9612e472e4a81549cdb7f"
 
 export const TTL_OPTIONS: [string, string][] = [
-  ["1", "Expires in 1 hour"],
-  ["24", "Expires in 24 hours"],
-  ["168", "Expires in 7 days"],
-  ["0", "Never expires"],
+  ["1", "1 hour"],
+  ["24", "24 hours"],
+  ["168", "7 days"],
+  ["0", "No end"],
 ]
 
 export type AgentKind = "vm" | "docker" | "compose"
+export const AGENT_KINDS: { value: AgentKind; label: string; help: string }[] = [
+  { value: "vm", label: "Linux machine", help: "A VM or bare metal. Installs the agent and a systemd timer." },
+  { value: "docker", label: "Docker host", help: "One container that scans the image of every running container through the Docker socket." },
+  { value: "compose", label: "Docker Compose", help: "The same agent behind a read-only proxy, so it never holds the socket itself." },
+]
 
 // Download install.sh and check it against the SHA-256 from GET /system.
 function installerDownload(sha256?: string): string {
