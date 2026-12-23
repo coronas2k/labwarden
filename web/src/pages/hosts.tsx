@@ -48,9 +48,6 @@ export function HostsPage() {
   if (!hosts.length) return <Workspace bodyClass="grid place-items-center"><Empty icon={<Unplug />} title="No host reports yet" action={<Button onClick={addHost.show}>Add host</Button>}>Install the agent on a machine or Docker host. It shows up here with its first report.</Empty></Workspace>
   return (
     <Workspace
-      label="Operating system support"
-      panelClass="min-[1180px]:hidden min-[1440px]:block bg-background w-[33%] 2xl:w-[34%] desk:w-[38%]"
-      panel={desk ? <Support /> : undefined}
       head={
         <Head title="Hosts" note={quiet.length ? <>{quiet.slice(0, 3).map((h, i) => <span key={h.id}>{i > 0 && " "}<Link className="link text-foreground" to={`/hosts/${h.id}`}>{h.name}</Link> {h.status === "stale" ? `last reported ${ago(h.last_seen)}.` : "fails its scans."}</span>)}{quiet.length > 3 && ` ${quiet.length - 3} more need a look.`}{quiet.length < hosts.length && ` The other ${hosts.length - quiet.length} report on time.`}</> : `${plural(hosts.length, "host")}, all reporting on time`}>
           <Search value={q} onChange={(v) => f.set({ q: v })} label="Name, IP, system or note" />
@@ -63,40 +60,48 @@ export function HostsPage() {
         </Head>
       }
     >
-      {!shown.length ? <Nothing onReset={() => f.clear(KEYS)}>No host matches.</Nothing> : (
-        <div className="max-lg:overflow-x-auto">
-          <table className="tbl min-w-[46rem] whitespace-nowrap">
-            <thead><tr><SortHead {...f.sort("name", "asc")}>Host</SortHead><SevHeads sort={f.sort("score")} /><SortHead className="n" {...f.sort("total")}>All</SortHead><th className="pl-4!">System</th><th>Updates until</th><SortHead className="n" {...f.sort("targets")}>Lists</SortHead><th>Agent</th><SortHead {...f.sort("seen")}>Last report</SortHead></tr></thead>
-            {sections.map(([name, hs]) => (
-              <tbody key={name}>
-                {name && <tr><th colSpan={11}>{name} <span className="ml-1 font-normal text-muted-foreground">{plural(hs.length, "host")}, {plural(hs.reduce((n, h) => n + (byHost.get(h.id)?.length ?? 0), 0), "finding")}</span></th></tr>}
-                {hs.map((h) => {
-                  const fs = byHost.get(h.id) ?? []
-                  return (
-                    <tr key={h.id} onClick={() => navigate(`/hosts/${h.id}`)} className="cursor-pointer">
-                      <td><span className="flex items-center gap-1.5"><Link to={`/hosts/${h.id}`} onClick={(e) => e.stopPropagation()} className="rounded font-medium outline-none focus-visible:ring-2 focus-visible:ring-ring/50">{h.name}</Link>{fs.some((x) => x.adv.kev) && <Exploited />}</span></td>
-                      <SevCells c={countSeverity(fs)} />
-                      <td className="n">{num(fs.length)}</td>
-                      <td className="pl-4!" title={h.os}>{osName(h.os)}{h.ip && <span className="block text-xs text-muted-foreground">{h.ip}</span>}</td>
-                      <td><span className="flex flex-col items-start gap-1">{(h.eol?.eol_from || !(h.eol_targets || h.eol_approaching_targets)) && <EolText eol={h.eol} />}{h.eol_targets ? <Link to={`/hosts/${h.id}?tab=targets`} onClick={(e) => e.stopPropagation()} className="font-medium text-critical hover:underline">{plural(h.eol_targets, "image")} past support</Link> : null}{h.eol_approaching_targets ? <Link to={`/hosts/${h.id}?tab=targets`} onClick={(e) => e.stopPropagation()} className="font-medium hover:underline">{plural(h.eol_approaching_targets, "image")} near the end</Link> : null}</span></td>
-                      <td className="n" title="Package lists: the system itself and each image">{num(h.targets)}</td>
-                      <td className="text-muted-foreground">{h.agent_version || "none"}{agentOutdated(h.agent_version, system.data?.agent_version) && <span className="text-foreground">, needs {system.data?.agent_version}</span>}</td>
-                      <td><Health health={h.status}><span>{h.status !== "ok" && `${HEALTH[h.status]}, `}<When t={h.last_seen} /></span></Health>{h.interval_sec > 0 && <span className="block text-xs text-muted-foreground">every {span(h.interval_sec).replace(/^1 /, "")}</span>}</td>
-                    </tr>
-                  )
-                })}
-              </tbody>
-            ))}
-          </table>
+      <div className="min-[1440px]:grid min-[1440px]:grid-cols-[minmax(0,1fr)_minmax(28rem,35%)] min-[1440px]:items-start min-[1440px]:gap-6 2xl:grid-cols-[minmax(0,1fr)_minmax(30rem,35%)]">
+        <div className="min-w-0">
+          {!shown.length ? <Nothing onReset={() => f.clear(KEYS)}>No host matches.</Nothing> : (
+            <div className="overflow-x-auto">
+              <table className="tbl min-w-[46rem] whitespace-nowrap [&_:is(th,td)]:px-2 [&_:is(th,td):first-child]:pl-6 [&_:is(th,td):last-child]:pr-6 min-[1440px]:[&_:is(th,td):last-child]:pr-2">
+                <thead><tr><SortHead {...f.sort("name", "asc")}>Host</SortHead><SevHeads sort={f.sort("score")} /><SortHead className="n" {...f.sort("total")}>All</SortHead><th className="pl-4!">System</th><th>Updates until</th><SortHead className="n" {...f.sort("targets")}>Lists</SortHead><th>Agent</th><SortHead {...f.sort("seen")}>Last report</SortHead></tr></thead>
+                {sections.map(([name, hs]) => (
+                  <tbody key={name}>
+                    {name && <tr><th colSpan={11}>{name} <span className="ml-1 font-normal text-muted-foreground">{plural(hs.length, "host")}, {plural(hs.reduce((n, h) => n + (byHost.get(h.id)?.length ?? 0), 0), "finding")}</span></th></tr>}
+                    {hs.map((h) => {
+                      const fs = byHost.get(h.id) ?? []
+                      return (
+                        <tr key={h.id} onClick={() => navigate(`/hosts/${h.id}`)} className="cursor-pointer">
+                          <td><span className="flex items-center gap-1.5"><Link to={`/hosts/${h.id}`} onClick={(e) => e.stopPropagation()} className="rounded font-medium outline-none focus-visible:ring-2 focus-visible:ring-ring/50">{h.name}</Link>{fs.some((x) => x.adv.kev) && <Exploited />}</span></td>
+                          <SevCells c={countSeverity(fs)} />
+                          <td className="n">{num(fs.length)}</td>
+                          <td className="pl-4!" title={h.os}>{osName(h.os)}{h.ip && <span className="block text-xs text-muted-foreground">{h.ip}</span>}</td>
+                          <td><span className="flex flex-col items-start gap-1">{(h.eol?.eol_from || !(h.eol_targets || h.eol_approaching_targets)) && <EolText eol={h.eol} />}{h.eol_targets ? <Link to={`/hosts/${h.id}?tab=targets`} onClick={(e) => e.stopPropagation()} className="font-medium text-critical hover:underline">{plural(h.eol_targets, "image")} past support</Link> : null}{h.eol_approaching_targets ? <Link to={`/hosts/${h.id}?tab=targets`} onClick={(e) => e.stopPropagation()} className="font-medium hover:underline">{plural(h.eol_approaching_targets, "image")} near the end</Link> : null}</span></td>
+                          <td className="n" title="Package lists: the system itself and each image">{num(h.targets)}</td>
+                          <td className="text-muted-foreground">{h.agent_version || "none"}{agentOutdated(h.agent_version, system.data?.agent_version) && <span className="text-foreground">, needs {system.data?.agent_version}</span>}</td>
+                          <td><Health health={h.status}><span>{h.status !== "ok" && `${HEALTH[h.status]}, `}<When t={h.last_seen} /></span></Health>{h.interval_sec > 0 && <span className="block text-xs text-muted-foreground">every {span(h.interval_sec).replace(/^1 /, "")}</span>}</td>
+                        </tr>
+                      )
+                    })}
+                  </tbody>
+                ))}
+              </table>
+            </div>
+          )}
         </div>
-      )}
-      {!desk && !f.any(KEYS) && <div className="mt-6 border-t"><Support /></div>}
+        {(desk || !f.any(KEYS)) && (
+          <aside aria-label="Operating system support" className={desk ? "sticky top-0 min-w-0" : "mt-6 border-t"}>
+            <Support inline={desk} />
+          </aside>
+        )}
+      </div>
     </Workspace>
   )
 }
 
 // Support windows on one time axis: what has run out, what is next.
-function Support() {
+function Support({ inline }: { inline?: boolean }) {
   const { hosts } = useModel()
   const q = useQuery({ queryKey: ["eol"], queryFn: () => api.get<EolOverview>("/eol") })
   const all = [...hosts.flatMap((h) => (h.eol?.eol_from ? [{ eol: h.eol, name: h.name }] : [])), ...(q.data?.targets ?? []).filter((t) => t.eol.eol_from).map((t) => ({ eol: t.eol, name: t.name }))]
@@ -108,12 +113,13 @@ function Support() {
   const [from, to] = [Date.UTC(first, 0), Date.UTC(last + 1, 0)]
   const x = (t: number) => Math.min(100, Math.max(0, ((t - from) / (to - from)) * 100))
   const years = Array.from({ length: last - first + 1 }, (_, i) => first + i)
+  const step = years.length > 8 ? 2 : 1
   return (
-    <section className="h-full overflow-auto px-6 pt-5 pb-10">
-      <h2 className="text-base">How long each system still gets security updates</h2>
+    <section className={cn("overflow-x-auto pb-10", inline ? "pt-1.5 pr-6 pl-2" : "px-6 pt-5")}>
+      <h2 className="text-base leading-6">How long each system still gets security updates</h2>
       {!rows.length ? <p className="mt-4 text-muted-foreground">No host reports a system with a known end date.</p> : (
-        <div className="relative mt-5 min-w-[26rem] pr-28 pl-36">
-          <div className="relative h-6 text-xs text-muted-foreground">{years.map((y) => <span key={y} className="absolute" style={{ left: `${x(Date.UTC(y, 0))}%` }}>{y}</span>)}</div>
+        <div className="relative mt-5 min-w-[32rem] pr-32 pl-36">
+          <div className="relative h-6 text-xs text-muted-foreground">{years.filter((_, i) => i % step === 0).map((y) => <span key={y} className="absolute" style={{ left: `${x(Date.UTC(y, 0))}%` }}>{y}</span>)}</div>
           <div className="relative">
             {rows.map((r) => {
               const over = r.end < now
