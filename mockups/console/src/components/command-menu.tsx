@@ -1,10 +1,12 @@
 import { useState } from "react"
+import { useQuery } from "@tanstack/react-query"
 import { useNavigate } from "react-router"
 import { useTheme } from "next-themes"
 import { Command, CommandDialog, CommandEmpty, CommandGroup, CommandInput, CommandItem, CommandList } from "@/components/ui/command"
 import { CornerDownLeft, KeyRound, Layers, Moon, Package, Plus, ShieldAlert } from "lucide-react"
 import { Exploited, KindIcon } from "@/components/parts"
 import { NAV } from "@/components/shell"
+import { api, type PackageList } from "@/lib/api"
 import { imageKey, osName, useModel } from "@/lib/model"
 import { useStore } from "@/lib/store"
 
@@ -28,7 +30,15 @@ function Results({ close }: { close: () => void }) {
     close()
     navigate(to)
   }
-  const packages = [...new Set(vulns.flatMap((v) => v.packages))]
+  const pkgQuery = useQuery({
+    queryKey: ["cmd-packages", q.trim()],
+    queryFn: () => api.get<PackageList>("/packages", { q: q.trim(), size: 8 }),
+    enabled: Boolean(q.trim()),
+  })
+  const packages = [...new Set([
+    ...(pkgQuery.data?.items.map((p) => p.name) ?? []),
+    ...vulns.flatMap((v) => v.packages),
+  ])]
   // Without a query, only the few things worth opening right now.
   const words = q.toLowerCase().split(/\s+/)
   const hit = (text: string) => words.every((w) => text.toLowerCase().includes(w))
@@ -60,7 +70,7 @@ function Results({ close }: { close: () => void }) {
             </CommandGroup>
             <CommandGroup heading="Images">
               {images.map((i) => (
-                <CommandItem key={imageKey(i)} value={`image ${i.name} ${i.tag}`} onSelect={go(`/images?q=${encodeURIComponent(i.name)}`)}>
+                <CommandItem key={imageKey(i)} value={`image ${i.name} ${i.tag}`} onSelect={go(`/images?image=${encodeURIComponent(imageKey(i))}`)}>
                   <Layers /> {i.name} <span className="text-muted-foreground">{i.tag}</span>
                 </CommandItem>
               ))}

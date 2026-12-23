@@ -16,7 +16,7 @@ import { useAction } from "@/hooks"
 import { cn } from "@/lib/utils"
 import { agentSnippets, agentUpdateSnippet, TTL_OPTIONS } from "@/lib/agent"
 import { api, type AgentCredential, type APIToken, type CentralTarget, type Me, type SystemInfo, type Token } from "@/lib/api"
-import { useSystem } from "@/lib/model"
+import { modelQuery, useSystem } from "@/lib/model"
 import { ago, exact, num, plural, span, until } from "@/lib/format"
 import { useStore } from "@/lib/store"
 import { Confirm } from "@/pages/host"
@@ -100,6 +100,7 @@ function Enrollment() {
   const system = useSystem()
   const tokens = useQuery({ queryKey: ["tokens"], queryFn: () => api.get<Token[]>("/tokens") })
   const creds = useQuery({ queryKey: ["credentials"], queryFn: () => api.get<AgentCredential[]>("/agent-credentials") })
+  const hostIds = useQuery({ ...modelQuery, select: (m) => new Map(m.hosts.map((h) => [h.name, h.id])) }).data
   const update = agentUpdateSnippet(system.data?.install_sha256).split("\n")
   const docker = agentSnippets({ sha256: system.data?.install_sha256 }).docker.replace(" -e LABWARDEN_TOKEN=<token>", "").split("\n")
   return (
@@ -117,7 +118,7 @@ function Enrollment() {
         <Title id="update">Update an agent</Title>
         <p className="mb-3 text-muted-foreground">This server hands out agent {system.data?.agent_version ?? ""}. On a Linux machine, run the installer again. It keeps the settings and needs no token.</p>
         <Commands lines={update} title="On the machine" />
-        <p className="mt-3 mb-3 text-muted-foreground">To change a setting while you are at it, put it in front: <Env>sudo LABWARDEN_GROUP=media sh lw-install.sh</Env>. On a Docker host, remove the agent's container and start it again with this. It needs no token: the volume <Env>labwarden-agent-db</Env> holds the credential, so keep it.</p>
+        <p className="mt-3 mb-3 text-muted-foreground">To change a setting while you are at it, put it in front: <Env>sudo LABWARDEN_GROUP=media sh lw-install.sh</Env>. On a Docker host, remove the agent's container and start it again with this. It needs no token: the volume <Env>labwarden-agent-db</Env> holds the credential, so keep it — and only point an existing agent at the same server that enrolled it, because another server will reject and clear the stored credential.</p>
         <Commands lines={docker} title="On the Docker host" />
         <Title>Options of the installer</Title>
         <Definition rows={[
@@ -138,7 +139,7 @@ function Enrollment() {
       <div>
         <div className="desk:[&>div]:mt-0"><div className="mt-9 mb-3 flex min-h-8 items-center"><h3>Enrolled hosts</h3></div></div>
         <Group><Loaded q={creds} what="The enrolled hosts">{(cs) => cs.length ? (
-          <table className="tbl"><thead><tr><th>Host</th><th>From</th><th>Enrolled</th><th>With token</th><th className="n">Credential used</th></tr></thead><tbody>{cs.map((c) => <tr key={c.id}><td><Link to={`/hosts/${encodeURIComponent(c.host)}`} className="font-medium hover:underline">{c.host}</Link><span className="block font-mono text-xs text-muted-foreground">{c.prefix}…</span></td><td className="text-muted-foreground">{c.last_ip || "Not known"}</td><td className="whitespace-nowrap text-muted-foreground"><When t={c.created_at} /></td><td className="text-muted-foreground [overflow-wrap:anywhere]">{c.enrolled_by}</td><td className="n whitespace-nowrap"><When t={c.last_used} /></td></tr>)}</tbody></table>
+          <table className="tbl"><thead><tr><th>Host</th><th>From</th><th>Enrolled</th><th>With token</th><th className="n">Credential used</th></tr></thead><tbody>{cs.map((c) => <tr key={c.id}><td>{hostIds?.has(c.host) ? <Link to={`/hosts/${hostIds.get(c.host)}`} className="font-medium hover:underline">{c.host}</Link> : <span className="font-medium">{c.host}</span>}<span className="block font-mono text-xs text-muted-foreground">{c.prefix}…</span></td><td className="text-muted-foreground">{c.last_ip || "Not known"}</td><td className="whitespace-nowrap text-muted-foreground"><When t={c.created_at} /></td><td className="text-muted-foreground [overflow-wrap:anywhere]">{c.enrolled_by}</td><td className="n whitespace-nowrap"><When t={c.last_used} /></td></tr>)}</tbody></table>
         ) : <Empty icon={<Server />} title="No enrolled hosts">A host shows up here after its agent's first run.</Empty>}</Loaded></Group>
       </div>
     </div>

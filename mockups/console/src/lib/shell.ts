@@ -24,7 +24,9 @@ export function libraryLine(type: string, name: string, version: string, path: s
     if (env && !/^\/usr(\/local)?$/.test(env)) return command([env, name, version], `${env}/bin/python3 -m pip install ${name}==${version}`)
   }
   if (type === "npm") {
-    const project = /^(.+)\/(?:package-lock|package)\.json$/.exec(at)?.[1]
+    const lock = /^(.+)\/package-lock\.json$/.exec(at)?.[1]
+    if (lock && !lock.includes("/node_modules")) return remark(`Update ${name} to ${version} in ${at} (or its parent dependency) and regenerate the lock file.`)
+    const project = /^(.+)\/package\.json$/.exec(at)?.[1]
     if (project && !project.includes("/node_modules")) return command([project, name, version], `(cd ${project} && npm install ${name}@${version})`)
   }
   return remark(`Update ${name} to ${version} in ${at}, through whatever installed it.`)

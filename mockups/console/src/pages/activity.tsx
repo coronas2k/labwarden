@@ -27,12 +27,15 @@ const MARKS = [24, 18, 12, 6, 0]
 async function lastDay() {
   const since = Date.now() - DAY
   const out: ScanRow[] = []
+  let capped = false
   for (let page = 1; page <= 20; page++) {
     const r = await api.get<List<ScanRow>>("/scans", { page, size: 500 })
     out.push(...r.items)
-    if (!r.items.length || Date.parse(r.items.at(-1)!.received_at) < since || out.length >= r.total) break
+    const done = !r.items.length || Date.parse(r.items.at(-1)!.received_at) < since || out.length >= r.total
+    if (done) break
+    if (page === 20) capped = true
   }
-  return out.filter((s) => Date.parse(s.received_at) >= since)
+  return { items: out.filter((s) => Date.parse(s.received_at) >= since), capped }
 }
 
 function Day() {
@@ -55,7 +58,7 @@ function Day() {
       label="Warnings and errors"
       panelClass="min-[1180px]:hidden desk:block w-[38%] 2xl:w-[38%] wall:w-[38%]"
       panel={desk ? problems : undefined}
-      head={<Head title="Activity" note={scans.data ? `${plural(scans.data.length, "scan")} in the last 24 hours.${failing.length ? ` ${failing.map((h) => h.name).join(", ")} ${failing.length === 1 ? "fails its" : "fail their"} scans.` : ""}${silent.length ? ` ${silent.length > 3 ? plural(silent.length, "host") : silent.map((h) => h.name).join(", ")} ${silent.length === 1 ? "has" : "have"} gone silent.` : ""}${!failing.length && !silent.length ? " Every host reports on time." : ""}` : "Scans in the last 24 hours"}><Tabs on="day" /></Head>}
+      head={<Head title="Activity" note={scans.data ? `${scans.data.capped ? `Latest ${num(scans.data.items.length)} scans` : plural(scans.data.items.length, "scan")} in the last 24 hours.${failing.length ? ` ${failing.map((h) => h.name).join(", ")} ${failing.length === 1 ? "fails its" : "fail their"} scans.` : ""}${silent.length ? ` ${silent.length > 3 ? plural(silent.length, "host") : silent.map((h) => h.name).join(", ")} ${silent.length === 1 ? "has" : "have"} gone silent.` : ""}${!failing.length && !silent.length ? " Every host reports on time." : ""}` : "Scans in the last 24 hours"}><Tabs on="day" /></Head>}
     >
       <section aria-label="Scans in the last 24 hours" className="px-5 pt-5">
         {scans.isPending ? <div className="space-y-2">{hosts.slice(0, 12).map((h) => <Skeleton key={h.id} className="h-6" />)}</div> : !scans.data ? <Failed what="The scans" error={scans.error!} onRetry={() => void scans.refetch()} /> : (
@@ -64,7 +67,7 @@ function Day() {
             <div className="relative">
               <div aria-hidden className="absolute inset-y-0 right-0 left-40">{MARKS.slice(1, 4).map((x) => <span key={x} className="absolute inset-y-0 w-px bg-border" style={{ left: `${99 - (x / 24) * 98}%` }} />)}</div>
               {hosts.map((h) => {
-                const mine = scans.data.filter((s) => s.host_id === h.id)
+                const mine = scans.data.items.filter((s) => s.host_id === h.id)
                 return (
                   <div key={h.id} className="relative grid grid-cols-[10rem_1fr] items-center rounded-md transition-colors hover:bg-hover">
                     <Link to={`/hosts/${h.id}?tab=scans`} className="flex items-center gap-2 rounded pr-3 pl-1 font-medium outline-none hover:underline focus-visible:ring-2 focus-visible:ring-ring/50"><KindIcon kind={h.kind} /><span className="truncate">{h.name}</span></Link>
@@ -102,7 +105,8 @@ function Trend() {
   const [i, setI] = useState<number | null>(null)
   if (q.error && !q.data) return <Failed what="The history" error={q.error} onRetry={() => void q.refetch()} />
   if (q.isPending) return <div className="px-5 pt-9 pb-8"><Skeleton className="h-4 w-72" /><Skeleton className="mt-5 h-52" /></div>
-  if (pts.length < 2) return <p className="px-5 pt-9 pb-8 text-muted-foreground">The history starts with the second day of scans.</p>
+  const period = <Segments label="Period" value={days} onChange={setDays} options={[["7", "7 days"], ["30", "30 days"], ["90", "90 days"], ["365", "1 year"]]} />
+  if (pts.length < 2) return <section className="mt-9 px-5 pb-8"><div className="flex flex-wrap items-center justify-between gap-3"><h2 className="text-base">History</h2>{period}</div><p className="mt-3 text-muted-foreground">The history starts with the second day of scans in this period.</p></section>
   const step = 10 ** Math.max(1, Math.floor(Math.log10(Math.max(...pts.map((p) => p.all), 1))))
   const top = Math.ceil(Math.max(...pts.map((p) => p.all), 1) / step) * step
   const y = (v: number) => 100 - (v / top) * 100
@@ -114,7 +118,7 @@ function Trend() {
   const d = last.all - first.all
   return (
     <section className="mt-9 px-5 pb-8">
-      <div className="flex flex-wrap items-center justify-between gap-3"><h2 className="text-base">{d === 0 ? `Open findings held at ${num(last.all)}` : `Open findings ${d > 0 ? "rose" : "fell"} from ${num(first.all)} to ${num(last.all)}`} since {date(first.ts, { day: "numeric", month: "long" })}</h2><Segments label="Period" value={days} onChange={setDays} options={[["7", "7 days"], ["30", "30 days"], ["90", "90 days"], ["365", "1 year"]]} /></div>
+      <div className="flex flex-wrap items-center justify-between gap-3"><h2 className="text-base">{d === 0 ? `Open findings held at ${num(last.all)}` : `Open findings ${d > 0 ? "rose" : "fell"} from ${num(first.all)} to ${num(last.all)}`} since {date(first.ts, { day: "numeric", month: "long" })}</h2>{period}</div>
       <div className="mt-4 grid grid-cols-[2.5rem_1fr_5.5rem]">
         <div className="relative h-52 text-xs text-muted-foreground wall:h-80">{[0, top / 2, top].map((v) => <span key={v} className="absolute -translate-y-1/2" style={{ top: `${y(v)}%` }}>{num(v)}</span>)}</div>
         <div className="relative h-52 touch-pan-y wall:h-80" onPointerMove={(e) => { const r = e.currentTarget.getBoundingClientRect(); setI(Math.max(0, Math.min(pts.length - 1, Math.round(((e.clientX - r.left) / r.width) * (pts.length - 1))))) }} onPointerLeave={() => setI(null)}>

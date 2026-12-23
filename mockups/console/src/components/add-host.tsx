@@ -16,9 +16,10 @@ import { useStore } from "@/lib/store"
 export function AddHost() {
   const open = useStore((s) => s.addHostOpen)
   const setOpen = useStore((s) => s.setAddHost)
+  const [busy, setBusy] = useState(false)
   return (
-    <Sheet open={open} onOpenChange={setOpen}>
-      <SheetContent className="gap-0 overflow-hidden data-[side=right]:w-full data-[side=right]:sm:max-w-lg">{open && <Form close={() => setOpen(false)} />}</SheetContent>
+    <Sheet open={open} onOpenChange={(o) => { if (o || !busy) setOpen(o) }}>
+      <SheetContent className="gap-0 overflow-hidden data-[side=right]:w-full data-[side=right]:sm:max-w-lg">{open && <Form close={() => setOpen(false)} onBusy={setBusy} />}</SheetContent>
     </Sheet>
   )
 }
@@ -29,7 +30,7 @@ const NOTE: Record<AgentKind, string> = {
   compose: "Save it on the Docker host, set LABWARDEN_HOST to its name and run docker compose up -d.",
 }
 
-function Form({ close }: { close: () => void }) {
+function Form({ close, onBusy }: { close: () => void; onBusy: (busy: boolean) => void }) {
   const qc = useQueryClient()
   const system = useSystem()
   const [kind, setKind] = useState<AgentKind>("vm")
@@ -38,16 +39,17 @@ function Form({ close }: { close: () => void }) {
   const [max, setMax] = useState("1")
   // The value is shown once and lives only in this component.
   const create = useMutation({ mutationFn: () => api.post<{ token: Token; value: string }>("/tokens", { name: name.trim(), ttl_hours: Number(ttl), max_uses: Number(max) || 0 }), onSuccess: () => qc.invalidateQueries({ queryKey: ["tokens"] }) })
+  useEffect(() => { onBusy(create.isPending); return () => onBusy(false) }, [create.isPending, onBusy])
   const [own, setOwn] = useState(false)
   const token = create.data?.value
   const ready = Boolean(token) || own
   const lines = agentSnippets({ sha256: system.data?.install_sha256, token })[kind].split("\n")
 
-  // Watch for a host that was not there when the command was made.
+  // Capture the current hosts as soon as the sheet opens, then poll once the command is shown.
   const known = useRef<Set<number> | null>(null)
-  const hosts = useQuery({ queryKey: ["add-host"], queryFn: () => api.get<List<HostRow>>("/hosts", { size: 500, sort: "name", order: "asc" }), refetchInterval: 5_000, enabled: ready })
+  const hosts = useQuery({ queryKey: ["add-host"], queryFn: () => api.get<List<HostRow>>("/hosts", { size: 500, sort: "name", order: "asc" }), refetchInterval: ready ? 5_000 : false })
   if (hosts.data && !known.current) known.current = new Set(hosts.data.items.map((h) => h.id))
-  const fresh = hosts.data?.items.find((h) => !known.current?.has(h.id))
+  const fresh = ready ? hosts.data?.items.find((h) => !known.current?.has(h.id)) : undefined
   useEffect(() => { if (fresh) void qc.invalidateQueries({ queryKey: ["model"] }) }, [fresh?.id])
 
   return (
@@ -95,7 +97,7 @@ function Form({ close }: { close: () => void }) {
         )}
       </div>
       <SheetFooter className="flex-row border-t px-5 py-3">
-        {ready ? <Button onClick={close}>Close</Button> : <><Button type="submit" form="add-host" disabled={create.isPending || !name.trim()}>{create.isPending ? "Creating" : "Create install command"}</Button><Button variant="outline" onClick={close}>Cancel</Button></>}
+        {ready ? <Button onClick={close}>Close</Button> : <><Button type="submit" form="add-host" disabled={create.isPending || !name.trim()}>{create.isPending ? "Creating" : "Create install command"}</Button><Button variant="outline" disabled={create.isPending} onClick={close}>Cancel</Button></>}
       </SheetFooter>
     </>
   )

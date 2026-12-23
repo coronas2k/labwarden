@@ -8,7 +8,7 @@ import { Checkbox } from "@/components/ui/checkbox"
 import { useAction, useFilters, useMedia } from "@/hooks"
 import { cn } from "@/lib/utils"
 import { api, ApiError, type ImageRow, type ImageStatus } from "@/lib/api"
-import { countSeverity, imageKey, imageNewest, useChosen, useModel, useSystem, type Finding, imageMajor, imageScanned } from "@/lib/model"
+import { imageKey, imageNewest, useChosen, useModel, useSystem, type Finding, imageMajor, imageScanned } from "@/lib/model"
 import { ago, plural } from "@/lib/format"
 import { useStore } from "@/lib/store"
 import { Capped, Empty, fixView, SideSheet } from "@/pages/patch"
@@ -51,7 +51,7 @@ export function ImagesPage() {
     (!severity || fs.some((x) => severity.split(",").includes(x.adv.severity))) && (!exploited || fs.some((x) => x.adv.kev)) && (!vulnerable || fs.length > 0))
   const compare = BY[f.get("sort")] ?? BY.score
   shown.sort((a, b) => ((f.get("order") || (f.get("sort") === "name" ? "asc" : "desc")) === "asc" ? -1 : 1) * compare(a, b) || a.i.name.localeCompare(b.i.name))
-  const sel = shown.find((x) => x.key === name) ?? shown[0]
+  const sel = shown.find((x) => x.key === (name || f.get("image"))) ?? shown[0]
   const check = useAction(() => api.post("/images/check").catch((e) => { if (e instanceof ApiError && e.status === 409) return "busy"; throw e }), (r) => (r === "busy" ? "A check is already running" : "Check started. Results come in image by image"), "The check did not start")
   const ic = system.data?.image_check
   const checking = (system.data?.queue.image_checks ?? 0) > 0
@@ -106,7 +106,7 @@ export function ImagesPage() {
                         <td className="text-muted-foreground">{i.tag || "no tag"}</td>
                         <td className={cn(imageNewest(i) && "font-medium")}>{imageNewest(i) || (i.drift ? "same tag, newer build" : "")}{imageMajor(i) && <span className="block text-xs font-normal text-muted-foreground">{imageMajor(i)} is a new major</span>}{i.check_error && <span className="block max-w-48 truncate text-xs font-normal text-critical" title={i.check_error}>{i.check_error}</span>}</td>
                         <td>{i.hosts.map((h, n) => <span key={h.id}>{n > 0 && ", "}<Link to={`/hosts/${h.id}?tab=images`} onClick={(e) => e.stopPropagation()} className="hover:underline">{h.name}</Link></span>)}</td>
-                        {imageScanned(i) ? <SevCells c={countSeverity(fs)} /> : <td colSpan={4} className="n text-muted-foreground">Not scanned yet</td>}
+                        {imageScanned(i) ? <SevCells c={{ critical: i.critical, high: i.high, medium: i.medium, low: i.low, negligible: i.negligible, unknown: i.unknown }} /> : <td colSpan={4} className="n text-muted-foreground">Not scanned yet</td>}
                         <td className="n whitespace-nowrap text-muted-foreground max-2xl:hidden">{i.image_created ? <When t={i.image_created} /> : "not known"}</td>
                         <td className="n hidden whitespace-nowrap text-muted-foreground desk:table-cell"><When t={i.first_seen} /></td>
                       </tr>

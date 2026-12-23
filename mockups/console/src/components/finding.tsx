@@ -1,4 +1,4 @@
-import { useState, type ReactNode } from "react"
+import { useId, useRef, useState, type ReactNode } from "react"
 import { Link } from "react-router"
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
 import { ArrowUpRight, Check, Plus, Trash2 } from "lucide-react"
@@ -58,7 +58,7 @@ export function FindingDetail({ vuln: v }: { vuln: Vuln }) {
         </>
       )}
     >
-      {deciding ? <Section title="Decision">{q.isPending ? <Skeleton className="h-64" /> : <DecisionForm vulns={[v]} rules={rules} onDone={() => setDeciding(false)} />}</Section> : (
+      {deciding ? <Section title="Decision">{q.isPending ? <Skeleton className="h-64" /> : q.error || !q.data ? <Failed what="The existing exceptions" error={q.error ?? new Error("Could not load")} onRetry={() => void q.refetch()} /> : <DecisionForm vulns={[v]} rules={rules} onDone={() => setDeciding(false)} />}</Section> : (
         <>
           <Facts className="mt-4" rows={[
             ["Severity", <SevTag s={a.severity} />],
@@ -148,12 +148,12 @@ export const RuleText = ({ rule: r, end }: { rule: TriageRule; end?: ReactNode }
 
 export function RemoveRule({ rule: r }: { rule: TriageRule }) {
   const qc = useQueryClient()
-  const body = { vuln_ids: [r.vuln_id], scope: r.scope, host_id: r.host_id, target_id: r.target_id, group: r.group, status: r.status, note: r.note, expires_at: r.expired ? "" : r.expires_at }
+  const body = { vuln_ids: [r.vuln_id], scope: r.scope, host_id: r.host_id, target_id: r.target_id, group: r.group, status: r.status, note: r.note, expires_at: r.expires_at }
   const undo = async () => { await api.post("/triage", body); await qc.invalidateQueries() }
   const remove = useMutation({
     mutationFn: () => api.del(`/triage/${r.id}`),
     onSuccess: async () => {
-      toast(`Exception for ${r.vuln_id} removed`, { action: { label: "Undo", onClick: () => void undo().catch((e: Error) => toast.error("Could not bring it back", { description: e.message })) } })
+      toast(`Exception for ${r.vuln_id} removed`, r.expired ? undefined : { action: { label: "Undo", onClick: () => void undo().catch((e: Error) => toast.error("Could not bring it back", { description: e.message })) } })
       await qc.invalidateQueries()
     },
     onError: (e) => toast.error("Could not remove the exception", { description: e.message }),
@@ -167,15 +167,23 @@ const keyOf = (r: TriageRule) => (r.scope === "group" ? `group:${r.group}` : r.s
 
 /** One form for one vulnerability or many. With `rules`, it starts from the
  *  decision that is already there, so saving never drops a reason unseen. */
+const BULK_LIMIT = 200
+
 export function DecisionForm({ vulns, onDone, suggest = "ignored", rules = [] }: { vulns: Vuln[]; onDone: () => void; suggest?: TriageStatus; rules?: TriageRule[] }) {
   const qc = useQueryClient()
+  const uid = useId()
+  const noteRef = useRef<HTMLTextAreaElement>(null)
+  const dayRef = useRef<HTMLInputElement>(null)
   const start = (scope: string) => {
     const r = rules.find((x) => keyOf(x) === scope)
-    if (r) return { scope, status: r.status, note: r.note, end: r.expires_at && !r.expired ? "custom" : "", day: r.expires_at && !r.expired ? r.expires_at.slice(0, 10) : "" }
-    return { scope, status: suggest, note: "", end: suggest === "acknowledged" ? "30" : "", day: "" }
+    if (r) {
+      const keep = r.expires_at && !r.expired ? r.expires_at : ""
+      return { scope, status: r.status, note: r.note, end: keep ? "custom" : "", day: keep ? keep.slice(0, 10) : "", rawExpiry: keep }
+    }
+    return { scope, status: suggest, note: "", end: suggest === "acknowledged" ? "30" : "", day: "", rawExpiry: "" }
   }
   const [form, setForm] = useState(() => start(rules.length ? keyOf(rules.find((r) => !r.expired) ?? rules[0]) : "global"))
-  const { scope, status, note, end, day } = form
+  const { scope, status, note, end, day, rawExpiry } = form
   const put = (patch: Partial<typeof form>) => setForm((f) => ({ ...f, ...patch }))
   const [error, setError] = useState(false)
   const exists = rules.find((r) => keyOf(r) === scope)
@@ -186,15 +194,31 @@ export function DecisionForm({ vulns, onDone, suggest = "ignored", rules = [] }:
   const others = rules.filter((r) => !known.has(keyOf(r)))
   const needsReason = status === "ignored" || status === "false_positive"
   const today = new Date().toISOString().slice(0, 10)
-  const expires = end === "custom" ? (day ? `${day}T23:59:59Z` : "") : end ? new Date(Date.now() + Number(end) * 86_400_000).toISOString() : ""
+  const expires = rawExpiry || (end === "custom" ? (day ? `${day}T23:59:59Z` : "") : end ? new Date(Date.now() + Number(end) * 86_400_000).toISOString() : "")
   const save = useMutation({
     mutationFn: async () => {
       const [kind, target = ""] = scope.split(/:(.*)/s)
       const body = { scope: kind, host_id: kind === "host" ? Number(target) : 0, target_id: kind === "target" ? Number(target) : 0, group: kind === "group" ? target : "", status, note: note.trim(), expires_at: expires }
-      return api.post<{ applied: number; skipped: string[] | null }>("/triage", { vuln_ids: vulns.map((v) => v.adv.id), ...body })
+      const ids = vulns.map((v) => v.adv.id)
+      let applied = 0
+      const skipped: string[] = []
+      for (let i = 0; i < ids.length; i += BULK_LIMIT) {
+        try {
+          const r = await api.post<{ applied: number; skipped: string[] | null }>("/triage", { vuln_ids: ids.slice(i, i + BULK_LIMIT), ...body })
+          applied += r.applied
+          if (r.skipped) skipped.push(...r.skipped)
+        } catch (e) {
+          if (applied > 0) {
+            await qc.invalidateQueries()
+            throw new Error(`Saved ${num(applied)} of ${num(ids.length)} before stopping: ${e instanceof Error ? e.message : String(e)}`)
+          }
+          throw e
+        }
+      }
+      return { applied, skipped }
     },
     onSuccess: async (r) => {
-      toast(`${vulns.length === 1 ? vulns[0].adv.label : plural(r.applied, "vulnerability", "vulnerabilities")}: ${TRIAGE[status].label.toLowerCase()}`, r.skipped?.length ? { description: `${num(r.skipped.length)} could not be found and were skipped.` } : undefined)
+      toast(`${vulns.length === 1 ? vulns[0].adv.label : plural(r.applied, "vulnerability", "vulnerabilities")}: ${TRIAGE[status].label.toLowerCase()}`, r.skipped.length ? { description: `${num(r.skipped.length)} could not be found and were skipped.` } : undefined)
       await qc.invalidateQueries()
       onDone()
     },
@@ -206,8 +230,8 @@ export function DecisionForm({ vulns, onDone, suggest = "ignored", rules = [] }:
       className="space-y-5"
       onSubmit={(e) => {
         e.preventDefault()
-        if (needsReason && !note.trim()) { setError(true); return document.getElementById("d-note")?.focus() }
-        if (end === "custom" && (!day || day < today)) return document.getElementById("d-day")?.focus()
+        if (needsReason && !note.trim()) { setError(true); return noteRef.current?.focus() }
+        if (end === "custom" && !rawExpiry && (!day || day < today)) return dayRef.current?.focus()
         save.mutate()
       }}
     >
@@ -219,20 +243,20 @@ export function DecisionForm({ vulns, onDone, suggest = "ignored", rules = [] }:
         ))}
       </RadioGroup>
       <div className="grid gap-1.5">
-        <Label htmlFor="d-note">Reason</Label>
-        <Textarea id="d-note" rows={3} maxLength={2000} value={note} aria-invalid={error && needsReason && !note.trim()} aria-describedby="d-note-error" onChange={(e) => { put({ note: e.target.value }); setError(false) }} />
-        <p id="d-note-error" className="text-critical empty:hidden">{error && needsReason ? "Write a reason, so others know why this is not patched." : ""}</p>
+        <Label htmlFor={`${uid}-note`}>Reason</Label>
+        <Textarea ref={noteRef} id={`${uid}-note`} rows={3} maxLength={2000} value={note} aria-invalid={error && needsReason && !note.trim()} aria-describedby={`${uid}-note-error`} onChange={(e) => { put({ note: e.target.value }); setError(false) }} />
+        <p id={`${uid}-note-error`} className="text-critical empty:hidden">{error && needsReason ? "Write a reason, so others know why this is not patched." : ""}</p>
       </div>
       <div className="grid grid-cols-2 gap-3">
-        <div className="grid gap-1.5"><Label htmlFor="d-scope">Applies to</Label>
-          <Select value={scope} onValueChange={(v) => { const seen = rules.find((r) => keyOf(r) === v); if (seen || exists) setForm(start(v)); else put({ scope: v }) }}><SelectTrigger id="d-scope" className="w-full"><SelectValue /></SelectTrigger>
+        <div className="grid gap-1.5"><Label htmlFor={`${uid}-scope`}>Applies to</Label>
+          <Select value={scope} onValueChange={(v) => { const seen = rules.find((r) => keyOf(r) === v); if (seen || exists) setForm(start(v)); else put({ scope: v }) }}><SelectTrigger id={`${uid}-scope`} className="w-full"><SelectValue /></SelectTrigger>
             <SelectContent position="popper"><SelectItem value="global">Every host</SelectItem>{groups.map((g) => <SelectItem key={g} value={`group:${g}`}>Group {g}</SelectItem>)}{hosts.map((h) => <SelectItem key={h.id} value={`host:${h.id}`}>Only {h.name}</SelectItem>)}{targets.map(([id, name]) => <SelectItem key={id} value={`target:${id}`}>Only {name}</SelectItem>)}{others.map((r) => <SelectItem key={r.id} value={keyOf(r)}>{ruleScope(r)}</SelectItem>)}</SelectContent>
           </Select>
         </div>
-        <div className="grid gap-1.5"><Label htmlFor="d-end">Ends</Label>
-          <Select value={end || "none"} onValueChange={(v) => put({ end: v === "none" ? "" : v })}><SelectTrigger id="d-end" className="w-full"><SelectValue /></SelectTrigger><SelectContent position="popper">{ENDS.map(([v, l]) => <SelectItem key={v} value={v || "none"}>{l}</SelectItem>)}</SelectContent></Select>
+        <div className="grid gap-1.5"><Label htmlFor={`${uid}-end`}>Ends</Label>
+          <Select value={end || "none"} onValueChange={(v) => put({ end: v === "none" ? "" : v, rawExpiry: "" })}><SelectTrigger id={`${uid}-end`} className="w-full"><SelectValue /></SelectTrigger><SelectContent position="popper">{ENDS.map(([v, l]) => <SelectItem key={v} value={v || "none"}>{l}</SelectItem>)}</SelectContent></Select>
         </div>
-        {end === "custom" && <div className="col-start-2 grid gap-1.5"><Label htmlFor="d-day">Last day</Label><Input id="d-day" type="date" min={today} value={day} onChange={(e) => put({ day: e.target.value })} aria-invalid={Boolean(day) && day < today} /></div>}
+        {end === "custom" && <div className="col-start-2 grid gap-1.5"><Label htmlFor={`${uid}-day`}>Last day</Label><Input ref={dayRef} id={`${uid}-day`} type="date" min={today} value={day} onChange={(e) => put({ day: e.target.value, rawExpiry: "" })} aria-invalid={Boolean(day) && day < today} /></div>}
       </div>
       <p className="text-xs text-muted-foreground">{exists ? "Saving replaces the decision that is there for this scope. " : ""}{end ? "When it ends, the findings count again." : ""}</p>
       <div className="flex gap-2"><Button type="submit" disabled={save.isPending}>{save.isPending ? "Saving" : "Save decision"}</Button><Button type="button" variant="outline" onClick={onDone}>Cancel</Button></div>

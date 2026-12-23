@@ -40,7 +40,43 @@ function part(a: string, b: string) {
   return 0
 }
 
+const SEMVER = /^v?(\d+)\.(\d+)\.(\d+)(?:-([0-9A-Za-z.-]+))?(?:\+.*)?$/
+
+function compareSemver(a: string, b: string): number | null {
+  const ma = SEMVER.exec(a.trim())
+  const mb = SEMVER.exec(b.trim())
+  if (!ma || !mb) return null
+  for (let i = 1; i <= 3; i++) {
+    const d = Number(ma[i]) - Number(mb[i])
+    if (d) return d
+  }
+  const pa = ma[4]
+  const pb = mb[4]
+  if (!pa && !pb) return 0
+  if (!pa) return 1
+  if (!pb) return -1
+  const ia = pa.split(".")
+  const ib = pb.split(".")
+  for (let i = 0; i < Math.max(ia.length, ib.length); i++) {
+    if (i >= ia.length) return -1
+    if (i >= ib.length) return 1
+    const xa = ia[i]
+    const xb = ib[i]
+    if (xa === xb) continue
+    const na = /^\d+$/.test(xa)
+    const nb = /^\d+$/.test(xb)
+    if (na && nb) return Number(xa) - Number(xb)
+    if (na !== nb) return na ? -1 : 1
+    return xa < xb ? -1 : 1
+  }
+  return 0
+}
+
 export function compareVersions(a: string, b: string, type: string): number {
+  if (type === "npm") {
+    const sv = compareSemver(a, b)
+    if (sv !== null) return sv
+  }
   const split = (v: string) => {
     const [, epoch = "0", rest] = /^(?:(\d+):)?(.*)$/s.exec(normal(v, type))!
     const cut = isOsPackage(type) ? rest.lastIndexOf("-") : -1

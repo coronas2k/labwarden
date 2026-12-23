@@ -13,7 +13,7 @@ import { RadioGroup, RadioGroupItem } from "@/components/ui/radio-group"
 import { Sheet, SheetContent, SheetDescription, SheetHeader, SheetTitle } from "@/components/ui/sheet"
 import { useFilters, useMedia } from "@/hooks"
 import { cn } from "@/lib/utils"
-import { DAY, runbook, useChosen, useModel, useSystem, type Block, type Chosen, type Finding, type Stuck } from "@/lib/model"
+import { DAY, runbook, useChosen, useModel, useSystem, type Block, type Chosen, type Finding, type Stuck, isActive } from "@/lib/model"
 import { ago, date, num, plural } from "@/lib/format"
 import { useStore } from "@/lib/store"
 
@@ -24,7 +24,7 @@ const SORTS: Record<string, [label: string, by: (a: Chosen, b: Chosen) => number
   name: ["By name", (a, b) => a.name.localeCompare(b.name)],
 }
 const kevOf = (fs: Finding[]) => new Set(fs.filter((f) => f.adv.kev).map((f) => f.adv.id)).size
-const matches = (q: string, x: { name: string; packages: string[]; hosts: { name: string }[]; findings: Finding[] }) => !q || `${x.name} ${x.packages.join(" ")} ${x.hosts.map((h) => h.name).join(" ")} ${x.findings.map((f) => `${f.adv.id} ${f.adv.label}`).join(" ")}`.toLowerCase().includes(q.toLowerCase())
+const matches = (q: string, x: { name: string; packages: string[]; hosts: { name: string }[]; findings: Finding[] }) => !q || `${x.name} ${x.packages.join(" ")} ${x.hosts.map((h) => h.name).join(" ")} ${x.findings.map((f) => `${f.adv.id} ${f.adv.label} ${f.row.target_name} ${f.image?.name ?? ""}`).join(" ")}`.toLowerCase().includes(q.toLowerCase())
 
 export function PatchPage() {
   const m = useModel()
@@ -70,7 +70,8 @@ function Fixing() {
   const cols = group ? hosts.filter((h) => h.group === group) : hosts
   const shown = fixes.filter((x) => (!only || x.kev > 0) && (!group || x.hosts.some((h) => h.group === group)) && matches(q, x)).sort((SORTS[sort] ?? SORTS.urgent)[1])
   const chosen = plan.flatMap((id) => fixes.find((x) => x.id === id) ?? [])
-  const cleared = chosen.flatMap((x) => x.clears)
+  const cleared = chosen.filter((x) => !x.unconfirmed).flatMap((x) => x.clears)
+  const maybe = chosen.filter((x) => x.unconfirmed).flatMap((x) => x.clears)
   const fix = shown.find((x) => x.id === focus) ?? shown[0]
   const left = active.length - cleared.length
   const inGroup = (x: Finding) => !group || x.host.group === group
@@ -82,14 +83,14 @@ function Fixing() {
     if (!plan.includes(id)) setSide("chosen")
     else if (plan.length === 1) setSide("fix")
   }
-  const still = vulns.filter((v) => v.adv.kev && v.open > 0 && !v.findings.every((x) => cleared.includes(x))).length
+  const still = vulns.filter((v) => v.adv.kev && v.open > 0 && !v.findings.filter((x) => isActive(x.status)).every((x) => cleared.includes(x))).length
 
   const panel = (
     <Inspector
       key={side === "chosen" && chosen.length ? "chosen" : fix?.id}
       top={chosen.length > 0 && <div className="shrink-0 border-b px-5 py-3 max-[1179px]:pr-14"><Segments label="Side pane" value={side} onChange={setSide} options={[["fix", "This fix"], ["chosen", `Selected, ${chosen.length}`]]} /></div>}
       {...(side === "chosen" && chosen.length
-        ? chosenView({ fixes: chosen, left, total: active.length, still, onClear: () => { const before = plan; setPlan([]); setSide("fix"); toast("Selection cleared", { action: { label: "Undo", onClick: () => setPlan(before) } }) } })
+        ? chosenView({ fixes: chosen, left, maybe: maybe.length, total: active.length, still, onClear: () => { const before = plan; setPlan([]); setSide("fix"); toast("Selection cleared", { action: { label: "Undo", onClick: () => setPlan(before) } }) } })
         : fix ? fixView({ fix, chosen: plan.includes(fix.id), onTick: () => tick(fix.id), onStay: (s) => setStay(fix.id, s) }) : { children: <Nothing>No fix to show.</Nothing> })}
     />
   )
@@ -211,7 +212,7 @@ export function fixView({ fix: f, chosen, onTick, onStay, more }: { fix: Chosen;
           ["Installed", f.from],
           ...(f.stay ? [] : [["Upgrade to", <span className="font-medium">{f.to}</span>] as [ReactNode, ReactNode]]),
           [f.hosts.length === 1 ? "Host" : "Hosts", <HostLinks hosts={f.hosts} />],
-          ["Clears", `${plural(f.clears.length, "finding")}: ${sevText(countOf(f.clears))}`],
+          [f.unconfirmed ? "May clear" : "Clears", <>{plural(f.clears.length, "finding")}: {sevText(countOf(f.clears))}{f.unconfirmed && <span className="block text-xs text-muted-foreground">Unconfirmed until the new image is scanned</span>}</>],
         ]} />
         {f.stay && (
           <Section title="Upgrade to">
@@ -250,7 +251,7 @@ export function Capped({ vulns, at = 12 }: { vulns: ReturnType<typeof advisories
   return <><VulnList vulns={all ? vulns : vulns.slice(0, at)} />{!all && vulns.length > at && <Button variant="outline" size="sm" className="mt-2" onClick={() => setAll(true)}>Show {vulns.length - at} more</Button>}</>
 }
 
-function chosenView({ fixes, left, total, still, onClear }: { fixes: Chosen[]; left: number; total: number; still: number; onClear: () => void }): View {
+function chosenView({ fixes, left, maybe, total, still, onClear }: { fixes: Chosen[]; left: number; maybe: number; total: number; still: number; onClear: () => void }): View {
   const book = runbook(fixes)
   const text = book.map((b) => [`# ${b.host.name}`, ...b.lines].join("\n")).join("\n\n")
   return {
@@ -258,6 +259,7 @@ function chosenView({ fixes, left, total, still, onClear }: { fixes: Chosen[]; l
       <>
         <p className="text-[1.75rem] leading-8 font-semibold tracking-[-0.03em]"><NumberFlow value={left} /> <span className="text-base font-medium tracking-normal text-muted-foreground">of {num(total)} findings left</span></p>
         <div className="mt-3 h-1.5 overflow-hidden rounded-full bg-tile" role="img" aria-label={`${total - left} of ${total} cleared`}><div className="h-full rounded-full bg-cleared transition-[width] duration-500 ease-out" style={{ width: `${((total - left) / total) * 100}%` }} /></div>
+        {maybe > 0 && <p className="mt-2 text-xs text-muted-foreground">Plus up to {plural(maybe, "finding")} in updated images, confirmed at the next scan.</p>}
         <p className="mt-3 text-muted-foreground">{still ? <span className="inline-flex items-center gap-1.5 font-medium text-foreground"><Exploited label={null} /> {plural(still, "exploited vulnerability", "exploited vulnerabilities")} still open.</span> : "No exploited vulnerability stays open."} Findings close at the next scan of each host.</p>
         <Section title={`Commands for ${plural(book.length, "host")}`}>
           <div className="gap-x-3 @2xl:columns-2">

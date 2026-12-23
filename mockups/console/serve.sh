@@ -8,7 +8,7 @@ PORT=${1:-4180}
 NAME=labwarden-console-mock
 NODE_IMAGE=node:24-alpine@sha256:116b800c3754b440ee0aa3ed2f20f5bf3d99a554bfd9adeea09ea8017f6e85f5
 
-docker inspect labwarden-mock-api >/dev/null 2>&1 || "$DIR/api.sh"
+[ "$(docker inspect -f "{{.State.Running}}" labwarden-mock-api 2>/dev/null || echo false)" = "true" ] || "$DIR/api.sh"
 docker run --rm --user "$(id -u):$(id -g)" -e HOME=/tmp -v "$DIR:/app" -w /app "$NODE_IMAGE" \
   sh -c 'npm ci --no-audit --no-fund && npm test && npm run build'
 docker rm -f "$NAME" >/dev/null 2>&1 || true

@@ -24,7 +24,7 @@ export function HostPage() {
   const { hosts, byHost, images } = useModel()
   const f = useFilters({ tab: "fixes" })
   const wide = useMedia("(min-width: 1180px)")
-  const h = hosts.find((x) => String(x.id) === id || x.name === id)
+  const h = hosts.find((x) => String(x.id) === id) ?? hosts.find((x) => x.name === id)
   if (!h) return <Workspace bodyClass="grid place-items-center"><Nothing>There is no such host. It may have been removed. <Link className="link text-foreground" to="/hosts">See all hosts</Link></Nothing></Workspace>
 
   const findings = byHost.get(h.id) ?? []
@@ -215,13 +215,13 @@ function EditForm({ host: h, onDone }: { host: HostRow; onDone: () => void }) {
 
 export function Confirm({ icon, label, title, body, run, done, danger, to, quiet }: { icon?: ReactNode; label: string; title: string; body: string; run: () => Promise<unknown>; done: string; danger?: boolean; to?: string; quiet?: boolean }) {
   const navigate = useNavigate()
-  const act = useAction(run, done, `${label} did not work`)
+  const act = useAction(run, done, `${label} did not work`, to ? () => navigate(to) : undefined)
   return (
     <AlertDialog>
       <AlertDialogTrigger asChild><Button className={quiet ? "align-middle" : undefined} variant={quiet ? "ghost" : danger ? "destructive" : "outline"} size={quiet ? "sm" : "default"} disabled={act.isPending}>{icon} {label}</Button></AlertDialogTrigger>
       <AlertDialogContent>
         <AlertDialogHeader><AlertDialogTitle>{title}</AlertDialogTitle><AlertDialogDescription>{body}</AlertDialogDescription></AlertDialogHeader>
-        <AlertDialogFooter><AlertDialogCancel>Cancel</AlertDialogCancel><AlertDialogAction variant={danger ? "destructive" : "default"} onClick={() => { act.mutate(undefined, { onSuccess: () => { if (to) navigate(to) } }) }}>{label}</AlertDialogAction></AlertDialogFooter>
+        <AlertDialogFooter><AlertDialogCancel>Cancel</AlertDialogCancel><AlertDialogAction variant={danger ? "destructive" : "default"} onClick={() => act.mutate()}>{label}</AlertDialogAction></AlertDialogFooter>
       </AlertDialogContent>
     </AlertDialog>
   )

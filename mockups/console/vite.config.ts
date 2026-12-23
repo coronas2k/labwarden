@@ -7,7 +7,7 @@ import { defineConfig } from "vite"
 const target = process.env.LABWARDEN_API ?? "http://labwarden-mock-api:8080"
 // Keep the browser's Host header. The server compares it with Origin to refuse
 // requests from other sites; Vite's string shorthand would overwrite it.
-const proxy = Object.fromEntries(["/api", "/install.sh"].map((path) => [path, { target, changeOrigin: false }]))
+const proxy = Object.fromEntries(["/api", "/install.sh", "/agent"].map((path) => [path, { target, changeOrigin: false }]))
 
 export default defineConfig({
   plugins: [react(), tailwindcss()],

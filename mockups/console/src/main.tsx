@@ -23,6 +23,7 @@ function Moved({ to }: { to: string }) {
   for (const k of ["sheet", "size", "sort", "order", "page"]) n.delete(k)
   const view = n.get("view")
   if (view !== null && view in VIEW) VIEW[view] ? n.set("view", VIEW[view]) : n.delete("view")
+  if (n.get("fix") === "all") n.delete("fix")
   if (n.has("severity")) n.set("severity", n.get("severity")!.toLowerCase())
   if (to === "/packages" && n.has("pkg_type")) { n.set("type", n.get("pkg_type")!); n.delete("pkg_type") }
   return <Navigate replace to={`${to.replace(":id", encodeURIComponent(id ?? ""))}${n.size ? `?${n}` : ""}`} />

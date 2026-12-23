@@ -51,7 +51,7 @@ function ScanDetail({ scan: s }: { scan: ScanRow }) {
       <Facts className="mt-4" rows={[["Change", <Change scan={s} />], ["Findings", `${num(s.total)}: ${counts(s)}`], ["Kind", s.target_type], ["Scanned", exact(s.scanned_at)], ["Received", exact(s.received_at)], ["Source", scanSource(s)], ["Scanner", `Grype ${s.grype_version}`], ["Database", s.db_built ? `Built ${ago(s.db_built)}` : "Not known"], ...(s.run_id ? [["Agent run", <Link className="link" to={`/activity/logs?run_id=${encodeURIComponent(s.run_id)}`}>See its log</Link>] as [string, React.ReactNode]] : [])]} />
       <Button asChild variant="outline" className="mt-4"><Link to={`/findings?target_id=${s.target_id}`}>See what is open now</Link></Button>
       {q.isPending ? <div className="mt-6 space-y-3">{["w-1/3", "w-full", "w-5/6"].map((w) => <Skeleton key={w} className={cn("h-3", w)} />)}</div> : q.error ? <Failed what="The comparison" error={q.error} onRetry={() => void q.refetch()} /> : d && !d.available ? (
-        <div className="mt-6 flex gap-3 rounded-lg p-3 shadow-pane"><GitCompareArrows className="mt-0.5 size-4 shrink-0 text-muted-foreground" /><div><p className="font-medium">The list of changes is gone</p><p className="text-muted-foreground">Only the latest two scans of each target keep every finding. The totals above stay.</p></div></div>
+        <div className="mt-6 flex gap-3 rounded-lg p-3 shadow-pane"><GitCompareArrows className="mt-0.5 size-4 shrink-0 text-muted-foreground" /><div><p className="font-medium">{d.previous_scan_id ? "The list of changes is gone" : "First scan of this target"}</p><p className="text-muted-foreground">{d.reason || "No comparison is available for this scan. The totals above stay."}</p></div></div>
       ) : d && (
         <>
           <Diff title="New" items={d.added} none="Nothing new." />
@@ -76,7 +76,7 @@ export function fold(rows: EventRow[]): (EventRow & { times: number; since: stri
   const out: (EventRow & { times: number; since: string })[] = []
   for (const e of rows) {
     const last = out.at(-1)
-    if (last && last.message === e.message && last.host === e.host && last.level === e.level) { last.times++; last.since = e.ts }
+    if (last && last.message === e.message && last.host === e.host && last.level === e.level && last.source === e.source) { last.times++; last.since = e.ts }
     else out.push({ ...e, times: 1, since: e.ts })
   }
   return out

@@ -1,6 +1,7 @@
 import { Component, lazy, Suspense, useEffect, useState, type ReactNode } from "react"
 import { Link, NavLink, Outlet, useLocation, useRouteError } from "react-router"
 import { useTheme } from "next-themes"
+import { toast } from "sonner"
 import { QueryErrorResetBoundary, useQuery, useQueryClient } from "@tanstack/react-query"
 import { CircleUser, LogOut, Menu, Moon, Plus, Search, Settings, Sun } from "lucide-react"
 import { Lockup } from "@/components/brand"
@@ -43,7 +44,12 @@ class Boundary extends Component<{ children: ReactNode; onReset: () => void }, {
 export function useSignOut() {
   const qc = useQueryClient()
   return async (everywhere = false) => {
-    await api.post(everywhere ? "/auth/logout-all" : "/auth/logout")
+    try {
+      await api.post(everywhere ? "/auth/logout-all" : "/auth/logout")
+    } catch (e) {
+      toast.error("Could not sign out", { description: e instanceof Error ? e.message : String(e) })
+      return
+    }
     useStore.setState({ plan: [], stay: [] })
     // Nothing of the last session stays in memory.
     qc.clear()
@@ -54,7 +60,7 @@ export function useSignOut() {
 export function Shell() {
   const section = useLocation().pathname.split("/")[1]
   const { commandOpen, addHostOpen, setCommand, setAddHost } = useStore()
-  const selected = useStore((s) => s.plan.length)
+  const plan = useStore((s) => s.plan)
   const { resolvedTheme, setTheme } = useTheme()
   const [menu, setMenu] = useState(false)
   const signOut = useSignOut()
@@ -78,6 +84,8 @@ export function Shell() {
   }, [setCommand])
 
   const quiet = useQuery({ ...modelQuery, select: (m) => m.hosts.filter((h) => h.status !== "ok").length }).data ?? 0
+  const fixIds = useQuery({ ...modelQuery, select: (m) => new Set(m.fixes.map((x) => x.id)) }).data
+  const selected = fixIds ? plan.filter((id) => fixIds.has(id)).length : plan.length
   const alarm = quiet > 0 && <span className="ml-1.5 rounded-[0.25rem] bg-critical-1 px-1 text-[0.6875rem] leading-4 font-semibold text-critical" title={`${quiet} not reporting as expected`}>{quiet}</span>
   const count = selected > 0 && <span className="ml-1.5 rounded-[0.25rem] bg-cleared-tile px-1 text-[0.6875rem] leading-4 font-semibold text-cleared">{selected}</span>
 

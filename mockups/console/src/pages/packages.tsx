@@ -55,13 +55,13 @@ export function PackagesPage() {
       <Paged query={q} page={f.page} size={SIZE} onPage={(p) => f.set({ page: String(p) })} empty={f.any(KEYS) ? <Nothing onReset={() => f.clear(KEYS)}>No host runs a package like that.</Nothing> : <Empty icon={<PackageSearch />} title="No package lists yet">They arrive with the first report of each host.</Empty>}>
         {(rows) => (
           <table className="tbl max-md:[&_.wide]:hidden">
-            <thead><tr><SortHead {...f.sort("name", "asc")}>Package</SortHead><SortHead {...f.sort("version")}>Version</SortHead><SortHead className="wide" {...f.sort("type", "asc")}>Type</SortHead><SortHead className="n wide" {...f.sort("hosts")}>Places</SortHead><th className="hidden desk:table-cell">On</th><SevHeads /><SortHead className="n wide" {...f.sort("vulns")}>All</SortHead></tr></thead>
+            <thead><tr><SortHead {...f.sort("name", "asc")}>Package</SortHead><SortHead {...f.sort("version")}>Version</SortHead><SortHead className="wide" {...f.sort("type", "asc")}>Type</SortHead><SortHead className="n wide" {...f.sort("hosts")}>Hosts</SortHead><th className="hidden desk:table-cell">On</th><SevHeads /><SortHead className="n wide" {...f.sort("vulns")}>All</SortHead></tr></thead>
             <tbody>{rows.map((p) => {
               const on = wide && sel && keyOf(sel) === keyOf(p)
               return (
                 <tr key={keyOf(p)} data-on={on} onClick={() => show(p)} className="cursor-default">
                   <td><button type="button" aria-current={on || undefined} onClick={(e) => { e.stopPropagation(); show(p) }} className="rounded text-left font-medium [overflow-wrap:anywhere] outline-none focus-visible:ring-2 focus-visible:ring-ring/50">{p.name}</button>{p.kev > 0 && <Exploited className="ml-1.5" />}</td>
-                  <td className="text-muted-foreground [overflow-wrap:anywhere]">{p.version}</td><td className="wide text-muted-foreground">{p.pkg_type}</td><td className="n wide">{num(p.targets.length)}</td>
+                  <td className="text-muted-foreground [overflow-wrap:anywhere]">{p.version}</td><td className="wide text-muted-foreground">{p.pkg_type}</td><td className="n wide" title={`${p.targets.length} ${p.targets.length === 1 ? "place" : "places"}`}>{num(p.hosts)}</td>
                   <td className="hidden text-muted-foreground desk:table-cell"><span className="block max-w-72 truncate">{[...new Set(p.targets.map((t) => t.host_name))].join(", ")}</span></td>
                   <SevCells c={counts(p)} /><td className="n wide">{num(p.total)}</td>
                 </tr>

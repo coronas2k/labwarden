@@ -317,11 +317,13 @@ export interface Chosen extends Fix {
   staying: boolean
   target: string
   clears: Finding[]
+  /** Replacement image has not been scanned yet, so cleared findings are unconfirmed. */
+  unconfirmed: boolean
 }
 export function useChosen(): Chosen[] {
   const { fixes } = useModel()
   const stay = useStore((s) => s.stay)
-  return useMemo(() => fixes.map((f) => { const staying = Boolean(f.stay) && stay.includes(f.id); return { ...f, staying, target: staying ? f.stay! : f.to, clears: staying ? f.stayFindings : f.findings } }), [fixes, stay])
+  return useMemo(() => fixes.map((f) => { const staying = Boolean(f.stay) && stay.includes(f.id); return { ...f, staying, target: staying ? f.stay! : f.to, clears: staying ? f.stayFindings : f.findings, unconfirmed: Boolean(f.image) } }), [fixes, stay])
 }
 
 const DISTRO: Record<string, string> = { "alpine-linux": "Alpine", debian: "Debian", ubuntu: "Ubuntu", rhel: "RHEL", "rocky-linux": "Rocky Linux", almalinux: "AlmaLinux", fedora: "Fedora", sles: "SLES", "amazon-linux": "Amazon Linux", "oracle-linux": "Oracle Linux" }

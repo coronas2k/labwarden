@@ -1,4 +1,4 @@
-import { useState, type ReactNode } from "react"
+import { useEffect, useRef, useState, type ReactNode } from "react"
 import { Link } from "react-router"
 import { AppWindow, ArrowDown, ArrowUp, Check, ChevronDown, ChevronLeft, ChevronRight, CloudCog, Container, Copy, FileCode2, Hammer, Layers, Package, RotateCw, Search as SearchIcon, Server, TriangleAlert, X } from "lucide-react"
 import { Button } from "@/components/ui/button"
@@ -6,6 +6,7 @@ import { DropdownMenu, DropdownMenuCheckboxItem, DropdownMenuContent, DropdownMe
 import { Input } from "@/components/ui/input"
 import { Skeleton } from "@/components/ui/skeleton"
 import { Select as Root, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select"
+import { toast } from "sonner"
 import { cn } from "@/lib/utils"
 import type { UseQueryResult } from "@tanstack/react-query"
 import type { HostStatus, List } from "@/lib/api"
@@ -53,7 +54,7 @@ export function Inspector({ title, note, children, actions, top }: { title?: Rea
   return (
     <div className="flex h-full min-h-0 flex-col">
       {top}
-      <div tabIndex={0} className="@container min-h-0 flex-1 overflow-y-auto px-5 pt-4 pb-6 outline-none">
+      <div tabIndex={0} className="@container min-h-0 flex-1 overflow-y-auto px-5 pt-4 pb-6 outline-none focus-visible:ring-2 focus-visible:ring-ring/50 focus-visible:ring-inset">
         <div className="animate-in duration-200 fade-in slide-in-from-bottom-1">
           {title && <h2 className="text-base leading-snug break-words max-[1179px]:pr-9">{title}</h2>}
           {note && <div className="mt-0.5 text-muted-foreground">{note}</div>}
@@ -138,7 +139,7 @@ export const FixIcon = ({ kind, className }: { kind: FixKind; className?: string
 export function CopyButton({ text, label, variant = "default", size = "default" }: { text: string; label: string; variant?: "default" | "outline"; size?: "default" | "sm" }) {
   const [done, setDone] = useState(false)
   return (
-    <Button variant={variant} size={size} onClick={async () => { await copy(text); setDone(true); setTimeout(() => setDone(false), 1800) }}>
+    <Button variant={variant} size={size} onClick={async () => { try { await copy(text); setDone(true); setTimeout(() => setDone(false), 1800) } catch { toast.error("Could not copy", { description: "Select the text and copy it manually." }) } }}>
       {done ? <Check /> : <Copy />} <span aria-live="polite">{done ? "Copied" : label}</span>
     </Button>
   )
@@ -154,7 +155,7 @@ export function Commands({ lines, title, note }: { lines: string[]; title?: Reac
         <button
           type="button"
           aria-label={`Copy commands${typeof title === "string" ? ` for ${title}` : ""}`}
-          onClick={async () => { await copy(lines.join("\n")); setDone(true); setTimeout(() => setDone(false), 1600) }}
+          onClick={async () => { try { await copy(lines.join("\n")); setDone(true); setTimeout(() => setDone(false), 1600) } catch { toast.error("Could not copy", { description: "Select the commands and copy them manually." }) } }}
           className="grid size-7 shrink-0 place-items-center rounded-md text-code-muted transition-colors outline-none hover:bg-white/10 hover:text-code-foreground focus-visible:ring-2 focus-visible:ring-white/50"
         >
           {done ? <Check className="size-3.5" /> : <Copy className="size-3.5" />}
@@ -197,12 +198,35 @@ export const Chip = ({ on, onChange, children }: { on: boolean; onChange: (on: b
 )
 
 export function Segments<T extends string>({ value, onChange, options, label }: { value: T; onChange: (v: T) => void; options: [T, ReactNode][]; label: string }) {
+  const refs = useRef<(HTMLButtonElement | null)[]>([])
   const at = Math.max(0, options.findIndex(([v]) => v === value))
+  const move = (next: number) => {
+    const idx = (next + options.length) % options.length
+    onChange(options[idx][0])
+    refs.current[idx]?.focus()
+  }
   return (
     <div role="tablist" aria-label={label} className="relative grid h-8 rounded-lg bg-tile-empty p-0.5 ring-1 ring-border ring-inset" style={{ gridTemplateColumns: `repeat(${options.length}, minmax(0, 1fr))` }}>
       <span aria-hidden className="absolute inset-y-0.5 left-0.5 rounded-[0.375rem] bg-card shadow-[0_0_0_1px_var(--border),0_1px_2px_#14171b1f] transition-transform duration-200 ease-out dark:bg-accent" style={{ width: `calc((100% - 0.25rem) / ${options.length})`, transform: `translateX(${at * 100}%)` }} />
-      {options.map(([v, l]) => (
-        <button key={v} type="button" role="tab" aria-selected={v === value} onClick={() => onChange(v)} className="relative z-10 rounded-[0.375rem] px-3 font-medium whitespace-nowrap text-muted-foreground transition-colors outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/50 aria-selected:text-foreground">{l}</button>
+      {options.map(([v, l], i) => (
+        <button
+          key={v}
+          ref={(el) => { refs.current[i] = el }}
+          type="button"
+          role="tab"
+          tabIndex={i === at ? 0 : -1}
+          aria-selected={v === value}
+          onClick={() => onChange(v)}
+          onKeyDown={(e) => {
+            if (e.key === "ArrowRight") { e.preventDefault(); move(i + 1) }
+            else if (e.key === "ArrowLeft") { e.preventDefault(); move(i - 1) }
+            else if (e.key === "Home") { e.preventDefault(); move(0) }
+            else if (e.key === "End") { e.preventDefault(); move(options.length - 1) }
+          }}
+          className="relative z-10 rounded-[0.375rem] px-3 font-medium whitespace-nowrap text-muted-foreground transition-colors outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/50 aria-selected:text-foreground"
+        >
+          {l}
+        </button>
       ))}
     </div>
   )
@@ -325,7 +349,12 @@ export const PageSkeleton = () => (
 
 /** A server-side list: loading, failed, empty, or its rows with a pager. */
 export function Paged<T>({ query: q, page, size, onPage, empty, children }: { query: UseQueryResult<List<T>>; page: number; size: number; onPage: (page: number) => void; empty: ReactNode; children: (rows: T[]) => ReactNode }) {
-  if (q.isPending) return <Rows />
+  const pastEnd = Boolean(q.data && !q.data.items.length && page > 1 && q.data.total > 0)
+  const last = q.data ? Math.max(1, Math.ceil(q.data.total / size)) : 1
+  useEffect(() => {
+    if (pastEnd) onPage(Math.min(page - 1, last))
+  }, [pastEnd, page, last, onPage])
+  if (q.isPending || pastEnd) return <Rows />
   if (!q.data) return <Failed what="This list" error={q.error!} onRetry={() => void q.refetch()} />
   if (!q.data.items.length) return empty
   return (

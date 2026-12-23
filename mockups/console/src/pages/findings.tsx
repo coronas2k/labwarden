@@ -173,7 +173,7 @@ function List() {
         <table className="tbl max-md:[&_.wide]:hidden">
           <thead>
             <tr>
-              <th className="w-12"><Checkbox aria-label="Pick this page" checked={rows.every((r) => picked.includes(r.v.adv.id)) ? true : picked.length ? "indeterminate" : false} onCheckedChange={(c) => setPicked(c === true ? [...new Set([...picked, ...rows.map((r) => r.v.adv.id)])] : [])} /></th>
+              <th className="w-12"><Checkbox aria-label="Pick this page" checked={rows.every((r) => picked.includes(r.v.adv.id)) ? true : rows.some((r) => picked.includes(r.v.adv.id)) ? "indeterminate" : false} onCheckedChange={(c) => { const pageIds = new Set(rows.map((r) => r.v.adv.id)); setPicked(c === true ? [...new Set([...picked, ...pageIds])] : picked.filter((x) => !pageIds.has(x))) }} /></th>
               <SortHead {...f.sort("id")}>Vulnerability</SortHead>
               <SortHead className="wide" {...f.sort("package", "asc")}>Package</SortHead>
               <SortHead {...f.sort("severity")}>Severity</SortHead>

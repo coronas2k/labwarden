@@ -43,7 +43,10 @@ export async function copy(text: string) {
   t.style.position = "fixed"
   t.style.opacity = "0"
   document.body.append(t)
-  t.select()
-  document.execCommand("copy")
-  t.remove()
+  try {
+    t.select()
+    if (!document.execCommand("copy")) throw new Error("Copy refused by browser")
+  } finally {
+    t.remove()
+  }
 }
