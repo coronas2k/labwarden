@@ -250,27 +250,29 @@ func TestEnvInt(t *testing.T) {
 		raw      string
 		def      int
 		minVal   int
+		maxVal   int
 		want     int
 		wantWarn bool
 	}{
-		{"LABWARDEN_QUEUE_MAX", "", 1000, 1, 1000, false},
-		{"LABWARDEN_QUEUE_MAX", "1k", 1000, 1, 1000, true},
-		{"LABWARDEN_QUEUE_MAX", "1,000", 1000, 1, 1000, true},
-		{"LABWARDEN_QUEUE_MAX", "1000 ", 1000, 1, 1000, true},
-		{"LABWARDEN_QUEUE_MAX", "0", 1000, 1, 1000, true},
-		{"LABWARDEN_QUEUE_MAX", "-5", 1000, 1, 1000, true},
-		{"LABWARDEN_QUEUE_MAX", "250", 1000, 1, 250, false},
-		{"LABWARDEN_SCAN_WORKERS", "bad", 2, 1, 2, true},
-		{"LABWARDEN_SCAN_WORKERS", "0", 2, 1, 2, true},
-		{"LABWARDEN_SCAN_WORKERS", "4", 2, 1, 4, false},
-		{"LABWARDEN_MAX_REPORT_MB", "256mb", 256, 1, 256, true},
-		{"LABWARDEN_MAX_REPORT_MB", "0", 256, 1, 256, true},
-		{"LABWARDEN_MAX_REPORT_MB", "512", 256, 1, 512, false},
+		{"LABWARDEN_QUEUE_MAX", "", 1000, 1, 0, 1000, false},
+		{"LABWARDEN_QUEUE_MAX", "1k", 1000, 1, 0, 1000, true},
+		{"LABWARDEN_QUEUE_MAX", "1,000", 1000, 1, 0, 1000, true},
+		{"LABWARDEN_QUEUE_MAX", "1000 ", 1000, 1, 0, 1000, true},
+		{"LABWARDEN_QUEUE_MAX", "0", 1000, 1, 0, 1000, true},
+		{"LABWARDEN_QUEUE_MAX", "-5", 1000, 1, 0, 1000, true},
+		{"LABWARDEN_QUEUE_MAX", "250", 1000, 1, 0, 250, false},
+		{"LABWARDEN_SCAN_WORKERS", "bad", 2, 1, 0, 2, true},
+		{"LABWARDEN_SCAN_WORKERS", "0", 2, 1, 0, 2, true},
+		{"LABWARDEN_SCAN_WORKERS", "4", 2, 1, 0, 4, false},
+		{"LABWARDEN_MAX_REPORT_MB", "256mb", 256, 1, 1 << 20, 256, true},
+		{"LABWARDEN_MAX_REPORT_MB", "0", 256, 1, 1 << 20, 256, true},
+		{"LABWARDEN_MAX_REPORT_MB", "3000000000000", 256, 1, 1 << 20, 256, true},
+		{"LABWARDEN_MAX_REPORT_MB", "512", 256, 1, 1 << 20, 512, false},
 	} {
 		t.Run(tc.key+"="+tc.raw, func(t *testing.T) {
 			t.Setenv(tc.key, tc.raw)
 			logs := &lockedBuf{}
-			got := envInt(tc.key, tc.def, tc.minVal, slog.New(slog.NewTextHandler(logs, nil)))
+			got := envInt(tc.key, tc.def, tc.minVal, tc.maxVal, slog.New(slog.NewTextHandler(logs, nil)))
 			if got != tc.want {
 				t.Fatalf("envInt(%s=%q) = %d, want %d", tc.key, tc.raw, got, tc.want)
 			}
