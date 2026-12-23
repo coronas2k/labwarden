@@ -39,8 +39,15 @@ func env(key, def string) string {
 }
 
 func main() {
-	if len(os.Args) > 1 && os.Args[1] == "healthcheck" {
-		os.Exit(healthcheck())
+	if len(os.Args) > 1 {
+		switch os.Args[1] {
+		case "healthcheck":
+			os.Exit(healthcheck())
+		case "backup":
+			os.Exit(runBackup(env("LABWARDEN_DATA", "./data"), os.Args[2:], os.Stdout, os.Stderr))
+		case "db-check":
+			os.Exit(runDBCheck(env("LABWARDEN_DATA", "./data"), os.Args[2:], os.Stdout, os.Stderr))
+		}
 	}
 	log := slog.New(slog.NewJSONHandler(os.Stdout, nil))
 	if err := run(log); err != nil {
@@ -320,11 +327,29 @@ func startHousekeeping(ctx context.Context, st *store.Store, log *slog.Logger, a
 	}
 }
 
+// eventRetention returns how many log events to keep. 0 keeps none; a bad
+// value must not be read as 0, because that would delete the whole log.
+func eventRetention(log *slog.Logger) int {
+	raw := env("LABWARDEN_EVENT_RETENTION", "50000")
+	keep, err := strconv.Atoi(raw)
+	if err != nil || keep < 0 {
+		log.Warn("invalid LABWARDEN_EVENT_RETENTION, using default 50000", "value", raw)
+		return 50000
+	}
+	return keep
+}
+
 // housekeeping keeps one trend point per day, bounds the event log and drops
 // ended sessions. With authentication off it says so every hour, so it is
 // not forgotten.
 func housekeeping(ctx context.Context, st *store.Store, log *slog.Logger, authOff bool) {
-	keep, _ := strconv.Atoi(env("LABWARDEN_EVENT_RETENTION", "50000"))
+	keep := eventRetention(log)
+	rawScanKeep := env("LABWARDEN_SCAN_RETENTION_DAYS", "90")
+	scanKeepDays, err := strconv.Atoi(rawScanKeep)
+	if err != nil || scanKeepDays < 0 {
+		log.Warn("invalid LABWARDEN_SCAN_RETENTION_DAYS, using default 90", "value", rawScanKeep)
+		scanKeepDays = 90
+	}
 	t := time.NewTicker(time.Hour)
 	defer t.Stop()
 	dirty := time.NewTicker(30 * time.Second)
@@ -338,6 +363,16 @@ func housekeeping(ctx context.Context, st *store.Store, log *slog.Logger, authOf
 		}
 		if err := st.PruneEvents(ctx, keep); err != nil && ctx.Err() == nil {
 			log.Error("prune events", "err", err)
+		}
+		if n, err := st.PruneScans(ctx, scanKeepDays); err != nil && ctx.Err() == nil {
+			log.Error("prune scans", "err", err)
+		} else if n > 0 {
+			log.Info("pruned old scans", "count", n, "keep_days", scanKeepDays)
+		}
+		if n, err := st.PruneOrphanSBOMPackages(ctx); err != nil && ctx.Err() == nil {
+			log.Error("prune orphan sbom packages", "err", err)
+		} else if n > 0 {
+			log.Info("pruned orphan sbom package sets", "count", n)
 		}
 		if err := st.PruneSessions(ctx, api.SessionIdleTimeout); err != nil && ctx.Err() == nil {
 			log.Error("prune sessions", "err", err)

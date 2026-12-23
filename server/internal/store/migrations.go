@@ -429,4 +429,47 @@ DROP INDEX IF EXISTS notify_pending_created;
 DROP INDEX IF EXISTS findings_scan;
 ANALYZE;
 `,
+	// 15: content-addressed sbom_packages deduplicated by SBOM SHA-256 so
+	// identical images across hosts share one package set instead of copying
+	// every package row per target.
+	`
+CREATE TABLE sbom_package_sets (
+  sha256 TEXT PRIMARY KEY
+) WITHOUT ROWID;
+
+CREATE TABLE sbom_packages (
+  sha256   TEXT NOT NULL REFERENCES sbom_package_sets(sha256) ON DELETE CASCADE,
+  seq      INTEGER NOT NULL,
+  name     TEXT NOT NULL,
+  version  TEXT NOT NULL DEFAULT '',
+  type     TEXT NOT NULL DEFAULT '',
+  purl     TEXT NOT NULL DEFAULT '',
+  location TEXT NOT NULL DEFAULT '',
+  PRIMARY KEY (sha256, seq)
+) WITHOUT ROWID;
+
+CREATE INDEX sbom_packages_name ON sbom_packages(name, version, type, sha256);
+CREATE INDEX sbom_packages_type ON sbom_packages(type);
+CREATE INDEX target_sboms_pkgs_sha ON target_sboms(pkgs_sha, target_id) WHERE pkgs_status = 'indexed';
+
+INSERT OR IGNORE INTO sbom_package_sets(sha256)
+SELECT DISTINCT ts.pkgs_sha
+FROM target_sboms ts
+JOIN targets t ON t.id = ts.target_id
+WHERE t.retired_at IS NULL AND ts.pkgs_status = 'indexed' AND ts.pkgs_sha <> '';
+
+INSERT OR IGNORE INTO sbom_packages(sha256, seq, name, version, type, purl, location)
+SELECT ts.pkgs_sha, tp.seq, tp.name, tp.version, tp.type, tp.purl, tp.location
+FROM target_packages tp
+JOIN target_sboms ts ON ts.target_id = tp.target_id
+JOIN targets t ON t.id = ts.target_id
+WHERE t.retired_at IS NULL AND ts.pkgs_status = 'indexed' AND ts.pkgs_sha <> '';
+
+UPDATE target_sboms
+SET pkgs_sha = '', pkgs_status = 'pending', pkgs_error = ''
+WHERE target_id IN (SELECT id FROM targets WHERE retired_at IS NOT NULL);
+
+DROP TABLE target_packages;
+ANALYZE;
+`,
 }

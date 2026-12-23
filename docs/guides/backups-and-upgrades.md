@@ -4,6 +4,39 @@ All persistent LabWarden state lives in a single Docker volume (`labwarden_labwa
 
 ## Backing up the dashboard
 
+There are two kinds of backup:
+
+| Backup | Contains | Downtime |
+|---|---|---|
+| Database only | Hosts, scans, findings, triage, tokens and settings (`labwarden.db`) | None |
+| Full volume | Everything above, plus stored SBOMs, the job queue and the session key | A short stop |
+
+Take a full volume backup before an upgrade, and use it to move to a new server.
+
+### Database only, while running
+
+`labwarden backup` writes a consistent copy of the database and checks it before it reports success. It never overwrites an existing file.
+
+```bash
+mkdir -p backups && chmod 700 backups
+name="labwarden-$(date +%F).db"
+docker compose exec labwarden labwarden backup "/data/tmp/$name"
+docker compose cp "labwarden:/data/tmp/$name" ./backups/
+docker compose exec labwarden rm -f "/data/tmp/$name"
+```
+
+Copy the file out straight away: `/data/tmp` is emptied each time the server starts. The copy needs free space of up to the size of the database.
+
+To check the live databases for corruption at any time, run:
+
+```bash
+docker compose exec labwarden labwarden db-check
+```
+
+It prints a report for `labwarden.db` and `queue.db`, and exits with an error if it finds a problem.
+
+### Full volume
+
 Stop the dashboard so the databases are consistent, archive the volume, then start it again. The command leaves out the vulnerability database and temporary files, which are downloaded or created again, and the generated admin password, so the archive holds no plain-text password.
 
 ```bash
@@ -26,12 +59,30 @@ Never run `docker compose down -v`. The `-v` option permanently deletes the data
 
 ## Restoring from a backup
 
+### Full volume
+
 1. Stop LabWarden (`docker compose stop labwarden`).
 2. Extract the archive into the `labwarden_labwarden-data` volume.
 3. Start LabWarden (`docker compose start labwarden`).
 4. On start, the server re-downloads the Grype DB automatically.
 5. If `LABWARDEN_ADMIN_PASSWORD` is unset, LabWarden generates a new admin password (ending existing sessions); inspect it with `docker compose exec labwarden cat /data/admin-password`.
 6. Review **Settings → Read-only API tokens** — any `vxr_` token that was active when the backup was taken will still be valid until it expires or is revoked.
+
+### Database only
+
+This replaces the current database in an existing volume. Use the same LabWarden version as the backup, or a newer one. Replace the date with your backup's:
+
+```bash
+docker compose stop labwarden
+docker run --rm \
+  -v labwarden_labwarden-data:/data \
+  -v "$PWD/backups:/backup:ro" \
+  alpine:3.25@sha256:69447917796609cfd4bc55d0e4989e311549510ca3c5ee4eb768e25dce5f78bc \
+  sh -c 'rm -f /data/labwarden.db-wal /data/labwarden.db-shm && cat /backup/labwarden-2026-01-31.db > /data/labwarden.db'
+docker compose start labwarden
+```
+
+The two removed files belong to the old database and must not be combined with the restored one.
 
 ## Upgrading LabWarden
 

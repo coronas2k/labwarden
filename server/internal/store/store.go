@@ -18,8 +18,9 @@ var initSQLiteOnce sync.Once
 
 // Store wraps a single-writer SQLite database plus a reader pool.
 type Store struct {
-	w *sql.DB // single connection: all writes serialize here
-	r *sql.DB // read pool (WAL lets readers run during writes)
+	path string
+	w    *sql.DB // single connection: all writes serialize here
+	r    *sql.DB // read pool (WAL lets readers run during writes)
 
 	dailyDirty    atomic.Bool
 	dailyMu       sync.Mutex
@@ -91,7 +92,11 @@ func Open(path string) (*Store, error) {
 		_, _ = sqlite.Fdatasync(true)
 	})
 
-	wDSN, err := sqliteDSN(path, false)
+	absPath, err := filepath.Abs(path)
+	if err != nil {
+		return nil, err
+	}
+	wDSN, err := sqliteDSN(absPath, false)
 	if err != nil {
 		return nil, err
 	}
@@ -106,7 +111,7 @@ func Open(path string) (*Store, error) {
 		return nil, fmt.Errorf("migrate: %w", err)
 	}
 	_, _ = w.Exec(`PRAGMA optimize`)
-	rDSN, err := sqliteDSN(path, true)
+	rDSN, err := sqliteDSN(absPath, true)
 	if err != nil {
 		w.Close()
 		return nil, err
@@ -123,7 +128,7 @@ func Open(path string) (*Store, error) {
 		w.Close()
 		return nil, err
 	}
-	st := &Store{w: w, r: r}
+	st := &Store{path: absPath, w: w, r: r}
 	st.notifyEnabled.Store(true)
 	return st, nil
 }

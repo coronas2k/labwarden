@@ -157,3 +157,89 @@ func TestStartHousekeepingStopsBeforeStoreClose(t *testing.T) {
 		t.Errorf("housekeeping raced st.Close: %s", logs.b.String())
 	}
 }
+
+func TestBackupAndDBCheckCommands(t *testing.T) {
+	dataDir := t.TempDir()
+	dbPath := filepath.Join(dataDir, "labwarden.db")
+	st, err := store.Open(dbPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+
+	var out, errBuf bytes.Buffer
+	if code := runBackup(dataDir, nil, &out, &errBuf); code != 1 {
+		t.Fatalf("runBackup(no args) = %d, want 1", code)
+	}
+	if code := runBackup(dataDir, []string{"--help"}, &out, &errBuf); code != 1 {
+		t.Fatalf("runBackup(--help) = %d, want 1", code)
+	}
+	out.Reset()
+	errBuf.Reset()
+	bakPath := filepath.Join(t.TempDir(), "snap.db")
+	if code := runBackup(dataDir, []string{bakPath}, &out, &errBuf); code != 0 {
+		t.Fatalf("runBackup = %d (stderr=%s), want 0", code, errBuf.String())
+	}
+	if !strings.Contains(out.String(), `"ok":true`) {
+		t.Fatalf("runBackup stdout = %q", out.String())
+	}
+	if code := runBackup(dataDir, []string{bakPath}, &out, &errBuf); code != 1 {
+		t.Fatalf("runBackup(existing) = %d, want 1", code)
+	}
+
+	out.Reset()
+	errBuf.Reset()
+	if code := runDBCheck(dataDir, []string{"extra"}, &out, &errBuf); code != 1 {
+		t.Fatalf("runDBCheck(extra) = %d, want 1", code)
+	}
+	out.Reset()
+	errBuf.Reset()
+	if code := runDBCheck(dataDir, nil, &out, &errBuf); code != 0 {
+		t.Fatalf("runDBCheck = %d (stderr=%s), want 0", code, errBuf.String())
+	}
+	if !strings.Contains(out.String(), `"ok": true`) {
+		t.Fatalf("runDBCheck stdout = %q", out.String())
+	}
+	if code := runDBCheck(t.TempDir(), nil, &out, &errBuf); code != 1 {
+		t.Fatalf("runDBCheck(missing) = %d, want 1", code)
+	}
+}
+
+func TestHousekeepingEventRetentionValues(t *testing.T) {
+	for _, tc := range []struct {
+		raw      string
+		want     int
+		wantWarn bool
+	}{
+		{"50k", 5, true},
+		{"-1", 5, true},
+		{"0", 0, false},
+		{"2", 2, false},
+	} {
+		t.Run(tc.raw, func(t *testing.T) {
+			st, err := store.Open(filepath.Join(t.TempDir(), "labwarden.db"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { st.Close() })
+			for i := range 5 {
+				if err := st.AddEvent(t.Context(), store.Event{Level: "info", Source: "system", Message: fmt.Sprintf("e-%d", i)}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			t.Setenv("LABWARDEN_EVENT_RETENTION", tc.raw)
+			logs := &lockedBuf{}
+			keep := eventRetention(slog.New(slog.NewTextHandler(logs, nil)))
+			if err := st.PruneEvents(t.Context(), keep); err != nil {
+				t.Fatal(err)
+			}
+			evs, err := st.ListEvents(t.Context(), store.EventFilter{}, store.Page{Size: 10})
+			if err != nil || evs.Total != tc.want {
+				t.Fatalf("events left = %+v (err %v), want %d", evs, err, tc.want)
+			}
+			if warned := logs.count("invalid LABWARDEN_EVENT_RETENTION") > 0; warned != tc.wantWarn {
+				t.Errorf("warned = %v, want %v", warned, tc.wantWarn)
+			}
+		})
+	}
+}

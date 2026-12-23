@@ -13,7 +13,9 @@ import (
 type PackageEntry = packages.Package
 
 // ReplaceTargetPackages checks the pointer in the same write transaction as
-// the replacement. A slow job can never overwrite a newer SBOM's inventory.
+// the replacement. A slow job can never overwrite a newer SBOM's inventory,
+// and an SBOM SHA already stored in sbom_package_sets is reused without
+// duplicating rows.
 func (s *Store) ReplaceTargetPackages(ctx context.Context, targetID int64, expectedSHA string, pkgs []PackageEntry) (bool, error) {
 	tx, err := s.w.BeginTx(ctx, nil)
 	if err != nil {
@@ -21,38 +23,107 @@ func (s *Store) ReplaceTargetPackages(ctx context.Context, targetID int64, expec
 	}
 	defer tx.Rollback()
 	var current, alreadyIndexed bool
+	var oldSHA string
 	err = tx.QueryRowContext(ctx, `SELECT t.retired_at IS NULL AND ts.sha256=?,
-		  ts.pkgs_status='indexed' AND ts.pkgs_sha=?
+		  ts.pkgs_status='indexed' AND ts.pkgs_sha=?, ts.pkgs_sha
 		FROM targets t JOIN target_sboms ts ON ts.target_id=t.id WHERE t.id=?`,
-		expectedSHA, expectedSHA, targetID).Scan(&current, &alreadyIndexed)
+		expectedSHA, expectedSHA, targetID).Scan(&current, &alreadyIndexed, &oldSHA)
 	if errors.Is(err, sql.ErrNoRows) || (err == nil && (!current || alreadyIndexed)) {
 		return false, nil
 	}
 	if err != nil {
 		return false, err
 	}
-	if _, err := tx.ExecContext(ctx, `DELETE FROM target_packages WHERE target_id=?`, targetID); err != nil {
+	var cached bool
+	if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM sbom_package_sets WHERE sha256=?)`, expectedSHA).Scan(&cached); err != nil {
 		return false, err
 	}
-	stmt, err := tx.PrepareContext(ctx, `INSERT INTO target_packages(target_id,seq,name,version,type,purl,location)
-		VALUES(?,?,?,?,?,?,?)`)
-	if err != nil {
-		return false, err
-	}
-	defer stmt.Close()
-	for i, p := range pkgs {
-		if _, err := stmt.ExecContext(ctx, targetID, i+1, p.Name, p.Version, p.Type, p.PURL, p.Location); err != nil {
+	if !cached {
+		if _, err := tx.ExecContext(ctx, `INSERT INTO sbom_package_sets(sha256) VALUES(?)`, expectedSHA); err != nil {
 			return false, err
+		}
+		stmt, err := tx.PrepareContext(ctx, `INSERT INTO sbom_packages(sha256,seq,name,version,type,purl,location)
+			VALUES(?,?,?,?,?,?,?)`)
+		if err != nil {
+			return false, err
+		}
+		defer stmt.Close()
+		for i, p := range pkgs {
+			if _, err := stmt.ExecContext(ctx, expectedSHA, i+1, p.Name, p.Version, p.Type, p.PURL, p.Location); err != nil {
+				return false, err
+			}
 		}
 	}
 	if _, err := tx.ExecContext(ctx, `UPDATE target_sboms SET pkgs_sha=?, pkgs_status='indexed', pkgs_error=''
-		WHERE target_id=?`, expectedSHA, targetID); err != nil {
+		WHERE sha256=? AND target_id IN (SELECT id FROM targets WHERE retired_at IS NULL)`,
+		expectedSHA, expectedSHA); err != nil {
 		return false, err
+	}
+	if oldSHA != "" && oldSHA != expectedSHA {
+		if _, err := tx.ExecContext(ctx, `DELETE FROM sbom_package_sets
+			WHERE sha256=? AND NOT EXISTS (
+				SELECT 1 FROM target_sboms ts JOIN targets t ON t.id=ts.target_id
+				WHERE t.retired_at IS NULL AND ts.pkgs_status='indexed' AND ts.pkgs_sha=?
+			)`, oldSHA, oldSHA); err != nil {
+			return false, err
+		}
 	}
 	if err := tx.Commit(); err != nil {
 		return false, err
 	}
 	return true, nil
+}
+
+// MarkTargetPackagesIndexedIfCached marks targetID indexed without parsing the
+// SBOM when expectedSHA is already present in sbom_package_sets.
+func (s *Store) MarkTargetPackagesIndexedIfCached(ctx context.Context, targetID int64, expectedSHA string) (bool, error) {
+	tx, err := s.w.BeginTx(ctx, nil)
+	if err != nil {
+		return false, err
+	}
+	defer tx.Rollback()
+	var cached bool
+	if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM sbom_package_sets WHERE sha256=?)`, expectedSHA).Scan(&cached); err != nil {
+		return false, err
+	}
+	if !cached {
+		return false, nil
+	}
+	if _, err := tx.ExecContext(ctx, `UPDATE target_sboms SET pkgs_sha=?, pkgs_status='indexed', pkgs_error=''
+		WHERE target_id=? AND sha256=? AND target_id IN (SELECT id FROM targets WHERE retired_at IS NULL)`,
+		expectedSHA, targetID, expectedSHA); err != nil {
+		return false, err
+	}
+	return true, tx.Commit()
+}
+
+// PruneOrphanSBOMPackages removes cached SBOM package sets no longer referenced
+// by any live indexed target.
+func (s *Store) PruneOrphanSBOMPackages(ctx context.Context) (int64, error) {
+	tx, err := s.w.BeginTx(ctx, nil)
+	if err != nil {
+		return 0, err
+	}
+	defer tx.Rollback()
+	n, err := pruneOrphanSBOMPackagesTx(ctx, tx)
+	if err != nil {
+		return 0, err
+	}
+	return n, tx.Commit()
+}
+
+func pruneOrphanSBOMPackagesTx(ctx context.Context, tx *sql.Tx) (int64, error) {
+	res, err := tx.ExecContext(ctx, `DELETE FROM sbom_package_sets
+		WHERE sha256 NOT IN (
+			SELECT ts.pkgs_sha FROM target_sboms ts
+			JOIN targets t ON t.id = ts.target_id
+			WHERE t.retired_at IS NULL AND ts.pkgs_status = 'indexed' AND ts.pkgs_sha <> ''
+		)`)
+	if err != nil {
+		return 0, err
+	}
+	n, _ := res.RowsAffected()
+	return n, nil
 }
 
 func (s *Store) MarkTargetPackagesFailed(ctx context.Context, targetID int64, expectedSHA, errMsg string) error {
@@ -143,34 +214,34 @@ type PackageList struct {
 func (f PackageFilter) inventorySQL() (string, []any) {
 	var w where
 	if f.Name != "" {
-		w.add("tp.name=?", f.Name)
+		w.add("sp.name=?", f.Name)
 	}
 	if f.Version != "" {
-		w.add("tp.version=?", f.Version)
+		w.add("sp.version=?", f.Version)
 	}
 	if f.PkgType != "" {
-		w.add("tp.type=?", f.PkgType)
+		w.add("sp.type=?", f.PkgType)
 	}
 	if f.HostID > 0 {
 		w.add("t.host_id=?", f.HostID)
 	}
 	if f.TargetID > 0 {
-		w.add("tp.target_id=?", f.TargetID)
+		w.add("ts.target_id=?", f.TargetID)
 	}
 	if f.Group != "" {
 		w.add("h.grp=?", f.Group)
 	}
 	if f.Q != "" {
 		q := like(f.Q)
-		w.add(`(tp.name LIKE ? ESCAPE '\' OR tp.version LIKE ? ESCAPE '\' OR tp.purl LIKE ? ESCAPE '\'
+		w.add(`(sp.name LIKE ? ESCAPE '\' OR sp.version LIKE ? ESCAPE '\' OR sp.purl LIKE ? ESCAPE '\'
 			OR h.name LIKE ? ESCAPE '\' OR t.name LIKE ? ESCAPE '\')`, q, q, q, q, q)
 	}
 	return `WITH inventory AS NOT MATERIALIZED (
-		SELECT tp.name, tp.version, tp.type, tp.purl, tp.target_id, tp.location,
+		SELECT sp.name, sp.version, sp.type, sp.purl, ts.target_id, sp.location,
 		       t.name target_name, h.id host_id, h.name host_name, h.grp
-		FROM target_packages tp
-		JOIN targets t ON t.id=tp.target_id AND t.retired_at IS NULL
-		JOIN target_sboms ts ON ts.target_id=tp.target_id AND ts.pkgs_status='indexed' AND ts.pkgs_sha=ts.sha256
+		FROM sbom_packages sp
+		JOIN target_sboms ts ON ts.pkgs_sha=sp.sha256 AND ts.pkgs_status='indexed' AND ts.pkgs_sha=ts.sha256
+		JOIN targets t ON t.id=ts.target_id AND t.retired_at IS NULL
 		JOIN hosts h ON h.id=t.host_id` + w.sql() + `)`, w.args
 }
 
@@ -300,8 +371,11 @@ func (s *Store) ListPackages(ctx context.Context, f PackageFilter, p Page) (*Pac
 }
 
 func (s *Store) PackageEcosystems(ctx context.Context) ([]string, error) {
-	return s.strings(ctx, `SELECT DISTINCT tp.type FROM target_packages tp
-		JOIN targets t ON t.id=tp.target_id AND t.retired_at IS NULL
-		JOIN target_sboms ts ON ts.target_id=tp.target_id AND ts.pkgs_status='indexed' AND ts.pkgs_sha=ts.sha256
-		WHERE tp.type<>'' ORDER BY tp.type`)
+	return s.strings(ctx, `SELECT DISTINCT sp.type FROM sbom_packages sp
+		WHERE sp.type<>'' AND sp.sha256 IN (
+			SELECT ts.pkgs_sha FROM target_sboms ts
+			JOIN targets t ON t.id=ts.target_id AND t.retired_at IS NULL
+			WHERE ts.pkgs_status='indexed' AND ts.pkgs_sha=ts.sha256 AND ts.pkgs_sha<>''
+		)
+		ORDER BY sp.type`)
 }

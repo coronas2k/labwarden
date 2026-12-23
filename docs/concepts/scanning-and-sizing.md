@@ -17,11 +17,20 @@ This page explains when scans run and what hardware they need. Agents list packa
 
 Measured on a 6-CPU, 8 GB RAM host:
 
-- **Job queue:** a queued job starts within ~100 ms (p99) and the queue handles ~300 jobs/s, so Grype is the limit.
+- **Job queue:** workers check for new jobs every 500 ms, so a queued job usually starts within about half a second when a worker is free. Grype is the limit, not the queue.
 - **Per-match time:** 1–2.5 s per SBOM once the Grype DB is warm in page cache, using ~115 MB of RAM per concurrent Grype worker (`LABWARDEN_SCAN_WORKERS`, default `2`).
 - **Cold-cache matches:** The first matches after a server restart or fresh DB download take longer (up to ~25 s for a full VM SBOM) while the DB warms into OS page cache.
 - **Fleet re-match:** With `LABWARDEN_SCAN_WORKERS=2`, re-matching 500 targets after a nightly DB update completes in ~10 minutes.
 - **Recommended minimum:** 2 GB RAM and 10 GB free disk (the server refuses new SBOM uploads with `503` if free disk drops below 1 GB).
+
+### Storage limits
+
+LabWarden keeps its data in SQLite files on the server and is built to run as a single instance:
+
+- **Use a local disk.** Keep the data volume on local storage, preferably an SSD. Network file systems such as NFS and SMB can corrupt the database.
+- **Run one server per data volume.** Two servers must never share it.
+- **History is limited.** The server keeps the newest `LABWARDEN_EVENT_RETENTION` log events and `LABWARDEN_SCAN_RETENTION_DAYS` days of scan history. Package lists of identical SBOMs are stored once.
+- **Not supported:** several active servers for high availability. That would need a different database, such as PostgreSQL.
 
 ## Agent resource cost
 

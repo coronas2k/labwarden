@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"strconv"
 	"strings"
+	"time"
 )
 
 func itoa(i int) string { return strconv.Itoa(i) }
@@ -83,6 +84,40 @@ func (s *Store) ListEvents(ctx context.Context, f EventFilter, p Page) (*List[Ev
 func (s *Store) PruneEvents(ctx context.Context, keep int) error {
 	_, err := s.w.ExecContext(ctx, `DELETE FROM events WHERE id <= (SELECT id FROM events ORDER BY id DESC LIMIT 1 OFFSET ?)`, keep)
 	return err
+}
+
+// PruneScans deletes scan history rows older than keepDays while always
+// keeping at least the latest 2 scans per target (preserving latest_scan_id
+// and ScanDiff even for stale targets). keepDays <= 0 disables pruning.
+func (s *Store) PruneScans(ctx context.Context, keepDays int) (int64, error) {
+	if keepDays <= 0 {
+		return 0, nil
+	}
+	const batch = 5000
+	cutoff := time.Now().UTC().AddDate(0, 0, -keepDays).Format(time.RFC3339)
+	var total int64
+	for {
+		if err := ctx.Err(); err != nil {
+			return total, err
+		}
+		res, err := s.w.ExecContext(ctx, `DELETE FROM scans WHERE id IN (
+			SELECT s.id FROM scans s
+			WHERE s.received_at < ?
+			  AND s.id NOT IN (
+			    SELECT s2.id FROM scans s2 WHERE s2.target_id = s.target_id ORDER BY s2.id DESC LIMIT 2
+			  )
+			  AND s.id <> COALESCE((SELECT t.latest_scan_id FROM targets t WHERE t.id = s.target_id), 0)
+			LIMIT ?
+		)`, cutoff, batch)
+		if err != nil {
+			return total, err
+		}
+		n, _ := res.RowsAffected()
+		total += n
+		if n < batch {
+			return total, nil
+		}
+	}
 }
 
 // ---- central scan targets ----
