@@ -55,7 +55,7 @@ docker compose --profile testbed up -d --build
 |---|---|
 | `server/cmd/labwarden` | Go server entrypoint, password generation, TLS reload |
 | `server/internal/*` | `api`, `eol`, `grype`, `jobs`, `metrics`, `notify`, `packages`, `registry`, `sboms`, `scanner`, `store` |
-| `web/` | React 19 + Vite + Chakra UI v3 frontend (embedded into the Go binary) |
+| `web/` | React 19 + Vite + Tailwind CSS v4 + shadcn/ui frontend (embedded into the Go binary) |
 | `agent/` | POSIX `sh` agent, `install.sh`, and Docker agent image |
 | `docs/` | VitePress documentation site, brand masters (`docs/brand/`), screenshots (`docs/images/`) |
 | `testbed/` | Proving ground containers for end-to-end tests |
@@ -64,6 +64,6 @@ docker compose --profile testbed up -d --build
 
 Read [`docs/brand/GUIDELINES.md`](https://github.com/coronas2k/labwarden/blob/main/docs/brand/GUIDELINES.md) before modifying the UI or documentation theme:
 
-- Use the semantic theme tokens (`canvas`, `surface`, `brand`, `fg.muted`) rather than raw hex values.
+- Use the semantic CSS tokens in `web/src/index.css` (`background`, `card`, `muted-foreground`, `critical`, `signal`) rather than raw hex values.
 - Keep Signal orange (`#FF5A1F`) exclusively for the logo diamond and CISA KEV markers.
-- Never retype the **LabWarden** wordmark in a font — always use the SVG lockups or `Brand.tsx` components.
+- Never retype the **LabWarden** wordmark in a font — always use the SVG lockups or `brand.tsx` components.

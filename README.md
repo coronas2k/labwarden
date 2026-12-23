@@ -7,21 +7,21 @@
 
 LabWarden is a self-hosted vulnerability dashboard for your homelab. Agents on your Linux machines and Docker hosts list the installed packages with [Syft](https://github.com/anchore/syft) and send the lists (SBOMs) to one central server. The server matches them against the [Grype](https://github.com/anchore/grype) vulnerability database, tracks which findings are new or fixed, and shows the results in a web UI. When a new database arrives, the server matches every stored SBOM again, so new CVEs appear without rescanning your hosts.
 
-<!-- The top 1600 × 1000 px of screenshots/<name>/overview-{light,dark}-1600.png (scripts/screenshots.sh), testbed data. -->
+<!-- The top 1600 × 1000 px of screenshots/<name>/patch-{light,dark}-1600.png (scripts/screenshots.sh), testbed data. -->
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/overview-dark.png">
-  <img src="docs/images/overview-light.png" alt="The LabWarden Overview page: a status line, four cards with counts, the findings trend and the riskiest hosts" width="100%">
+  <img src="docs/images/overview-light.png" alt="The LabWarden Patch workspace: grouped package and image upgrades across hosts, critical severity heat cells, KEV markers, and copyable upgrade commands" width="100%">
 </picture>
 
 ## Features
 
-- **Overview:** critical and high counts, known exploited vulnerabilities (CISA KEV), fix availability, end-of-life OS warnings, a 7, 30 or 90-day trend, the riskiest hosts and the top vulnerabilities.
-- **Vulnerabilities:** view findings by vulnerability (CVE/GHSA), package and fixed version, package instance, host or location. Search, sort and filter by severity, KEV, fix state, triage status, group, ecosystem and package version. Triage in bulk and export to CSV.
+- **Patch:** groups open fixable findings into concrete package and image upgrades across your hosts with copyable upgrade commands, separates unfixable findings by cause (end-of-life OS, waiting on upstream, won't-fix), and surfaces known exploited (CISA KEV) counts and end-of-life warnings.
+- **Findings:** view findings by vulnerability (CVE/GHSA), every place (package instance), host, file location, or triage exceptions. Search, sort and filter by severity, KEV, fix state, triage status, age, group, host, ecosystem and package version. Triage in bulk and export to CSV.
 - **Vulnerability details:** description, references, CVSS, EPSS, risk, CWEs and affected packages. Acknowledge, ignore or mark as a false positive, globally or for one group, host or target, with an optional expiry.
-- **Inventory:** search installed packages across all live hosts, including packages with no findings. See the hosts, targets, installation paths and vulnerability counts for each package version.
-- **Hosts:** health (healthy, stale, failing), end-of-life badges, findings, targets, scan history and logs, grouped by group or kind. Admins can download the SBOM of a target as Syft JSON.
+- **Packages:** search installed packages across all live hosts, including packages with no findings. See the hosts, targets, installation paths and vulnerability counts for each package version.
+- **Hosts:** health (healthy, stale, failing), end-of-life badges, findings, containers, scan history and logs, grouped by group or kind. Admins can download the SBOM of a target as Syft JSON.
 - **Images:** the images of running containers, grouped by repository, tag and digest, with build date, vulnerability counts and the containers that use them. LabWarden checks each registry for a newer build or version and shows how long an update has been waiting.
-- **Scans and Logs:** every report with its new and fixed findings, and every agent run, warning and error, with a live log view.
+- **Activity:** 24-hour scan timeline, 7/30/90/365-day vulnerability trends, full scan history with per-scan diffs, and every agent run, warning and error in a live log view.
 - **Alerts:** webhook alerts for new findings (Slack, Discord, Mattermost, Gotify, ntfy or any endpoint that accepts JSON), optional operational alerts, and daily or weekly digests.
 
 ## Requirements

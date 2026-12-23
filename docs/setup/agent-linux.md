@@ -100,7 +100,7 @@ sudo LABWARDEN_URL=https://labwarden.example.lan LABWARDEN_TOKEN=<token> \
 
 ## Checking that it works
 
-- **In the dashboard:** the host appears under **Hosts**, and each run is listed under **Scans**. Errors and warnings from the agent appear under **Logs**.
+- **In the dashboard:** the host appears under **Hosts**, and each run is listed under **Activity → All scans**. Errors and warnings from the agent appear under **Activity → Log**.
 - **On a systemd machine:**
 
   ```bash

@@ -3,7 +3,7 @@
 # at three widths, written to screenshots/<name>/ (gitignored).
 # Usage: scripts/screenshots.sh [name] [routes]
 #   name    folder under screenshots/ (default: current), e.g. before, after
-#   routes  comma-separated subset, e.g. overview,hosts (default: all)
+#   routes  comma-separated subset, e.g. patch,hosts (default: all)
 # LABWARDEN_SHOTS_WIDTHS (default 1600,1024,390) and LABWARDEN_SHOTS_SCHEMES
 # (default light,dark) narrow a run further.
 #
@@ -39,9 +39,13 @@ cleanup
 docker volume create "$DATA" >/dev/null
 if docker volume inspect "$SRC" >/dev/null 2>&1; then
   echo "== copy findings from $SRC"
-  docker run --rm -v "$SRC:/src:ro" -v "$DATA:/dst" alpine:3.24 sh -c '
-    for f in /src/labwarden.db*; do [ -e "$f" ] && cp -a "$f" /dst/; done
+  docker run --rm --user 0:0 --entrypoint sh --network none -e LABWARDEN_DATA=/src -v "$SRC:/src:ro" -v "$DATA:/dst" labwarden:shots -c '
+    set -eu
+    if [ -f /src/labwarden.db ]; then
+      labwarden backup /dst/labwarden.db >/dev/null
+    fi
     [ -d /src/sboms ] && cp -a /src/sboms /dst/
+    [ -d /src/grype-db ] && cp -a /src/grype-db /dst/
     chown -R 10001:10001 /dst'
 else
   echo "== no volume $SRC: empty dashboard"

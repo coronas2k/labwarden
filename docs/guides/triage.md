@@ -28,11 +28,11 @@ When you create a rule, you can set it to expire after a number of days or on a 
 
 - The rule stops suppressing the finding automatically.
 - The finding returns to active status; expired rules remain visible in the audit trail for 30 days before being pruned automatically.
-- The **Exceptions** view on the **Vulnerabilities** page filters rules that are expired or expire within 7 days (`GET /api/v1/triage?expired=true` or `?expired=soon`).
+- The **Exceptions** view on the **Findings** page filters rules that are expired or expire within 7 days (`GET /api/v1/triage?expired=true` or `?expired=soon`).
 
 ## Working through findings efficiently
 
-1. **Start with CISA KEV and Critical/High fixable findings.** On **Overview** or **Vulnerabilities**, filter by `KEV` and `Fix available` first. The orange diamond marks known-exploited vulnerabilities.
-2. **Use the By-Package view for remediation.** Switch **Vulnerabilities** to **By package** to group findings by package name and fixed version so one upgrade resolves multiple CVEs at once.
-3. **Bulk triage related CVEs.** Select multiple rows in **Vulnerabilities** to apply one status, scope, note, and expiry date in a single action.
-4. **Review scan diffs.** Open **Scans** and inspect per-scan diffs to verify that newly patched packages actually cleared the expected findings.
+1. **Start with Patch for fixable CISA KEV and Critical/High issues.** On **Patch**, select upgrades to see how many findings each one clears and copy the exact commands per host. The orange diamond marks known-exploited vulnerabilities.
+2. **Inspect unfixable items by cause.** Switch **Patch** to **No fix to install** to separate end-of-life systems, upstream-unfixed packages, and won't-fix advisories so you can triage them deliberately.
+3. **Bulk triage related CVEs.** Select multiple rows in **Findings** to apply one status, scope, note, and expiry date in a single action.
+4. **Review scan diffs.** Open **Activity → All scans** and inspect per-scan diffs to verify that newly patched packages actually cleared the expected findings.

@@ -1,6 +1,6 @@
 # CLAUDE.md
 
-LabWarden: a homelab vulnerability aggregation dashboard. Agents on VMs and Docker hosts run Syft and push SBOMs to a central Go server, which matches them with Grype on a job queue, stores the results in SQLite and serves a React (Chakra UI v3) dashboard. The Grype DB lives on the server only; a new one each night re-matches every stored SBOM. The server can also scan images centrally.
+LabWarden: a homelab vulnerability aggregation dashboard. Agents on VMs and Docker hosts run Syft and push SBOMs to a central Go server, which matches them with Grype on a job queue, stores the results in SQLite and serves a React (Tailwind CSS v4 + shadcn/ui) dashboard. The Grype DB lives on the server only; a new one each night re-matches every stored SBOM. The server can also scan images centrally.
 
 Generic rules live in `~/.claude/CLAUDE.md`. This file adds the project rules.
 `AGENTS.md` holds the same project rules for other coding agents. Change both files together.
@@ -20,8 +20,8 @@ Generic rules live in `~/.claude/CLAUDE.md`. This file adds the project rules.
    - `feat!` / `fix!`, or a `BREAKING CHANGE:` footer: they must act when they upgrade (agent API change, Compose change, re-enrollment, a manual migration).
    - `refactor`, `test`, `docs`, `ci`, `chore`: nothing changes for them. No release.
    - When unsure between `feat` and `fix`, use `fix`. A wrong version on an open release PR is corrected with a commit whose message has a `Release-As: X.Y.Z` line.
-7. Library APIs (Chakra v3, Recharts, chi, modernc sqlite, River, go-containerregistry) change often: check current docs with ctx7 before writing against them.
-8. Brand: the logo and palette live in `docs/brand/` (read `GUIDELINES.md` first; its section 8 holds the product UI rules). Use the `brand` and `canvas`/`surface` theme tokens, keep Signal orange for the logo light and the KEV marker only, and never retype the wordmark in a font: use the `Brand.tsx` components. A task with a form opens in a side sheet (`Sheet.tsx`, state in `?sheet=`); destructive confirms stay alert dialogs. Shadows only on things that float. Check a UI change in light and dark with `scripts/screenshots.sh`.
+7. Library APIs (Tailwind CSS v4, Radix UI, TanStack Query, chi, modernc sqlite, River, go-containerregistry) change often: check current docs with ctx7 before writing against them.
+8. Brand: the logo and palette live in `docs/brand/` (read `GUIDELINES.md` first; its section 8 holds the product UI rules). Use the semantic tokens in `web/src/index.css` (`background`, `card`, `muted`, `critical`, `signal`), keep Signal orange for the logo light and the KEV marker only, and never retype the wordmark in a font: use the `brand.tsx` components. URL-backed sheets use `useSheet.ts` (`?sheet=`); destructive confirms stay alert dialogs. Workspace panes use the subtle `shadow-pane` edge and floating surfaces use `shadow-float`. Check a UI change in light and dark with `scripts/screenshots.sh`.
 
 ## Layout
 
@@ -39,7 +39,7 @@ Generic rules live in `~/.claude/CLAUDE.md`. This file adds the project rules.
 | Prometheus text exposition (0.0.4) renderer for `/metrics` | `server/internal/metrics` |
 | OS and distro EOL normalization, embedded `endoflife.date` snapshot (`data/endoflife.json`), weekly fetcher (`scripts/gen-eol.sh` refreshes the snapshot) | `server/internal/eol` |
 | Coalesced finding alerts, operational alerts and daily/weekly digests | `server/internal/notify` |
-| React UI (Vite, Chakra UI v3, TanStack Query), embedded into the binary | `web/` |
+| React UI (Vite, Tailwind CSS v4, shadcn/ui, TanStack Query), embedded into the binary | `web/` |
 | Agent script, installer, Docker agent image | `agent/` |
 | Proving ground (vulnerable "VM" + docker agent) | `testbed/` |
 | End-user Compose file: published dashboard image, hardening | `docker-compose.yml` |

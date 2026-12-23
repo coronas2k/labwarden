@@ -1,6 +1,6 @@
 # OS End-of-Life Tracking
 
-LabWarden flags VMs and scan targets whose operating system or container base image has reached end of life (`eol`) or will reach it within **90 days** (`approaching`). Warnings appear on **Overview**, **Hosts**, in daily/weekly alert digests (whenever expired counts are nonzero), and via `GET /api/v1/eol`.
+LabWarden flags VMs and scan targets whose operating system or container base image has reached end of life (`eol`) or will reach it within **90 days** (`approaching`). Warnings appear on **Patch**, **Hosts**, in daily/weekly alert digests (whenever expired counts are nonzero), and via `GET /api/v1/eol`.
 
 ## How host vs target EOL works
 
