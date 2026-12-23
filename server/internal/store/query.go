@@ -119,8 +119,8 @@ type FindingFilter struct {
 
 func (f FindingFilter) apply(w *where) {
 	if f.Q != "" {
-		w.add(`(cf.vuln_id LIKE ? ESCAPE '\' OR cf.pkg_name LIKE ? ESCAPE '\' OR v.aliases LIKE ? ESCAPE '\' OR v.description LIKE ? ESCAPE '\')`,
-			like(f.Q), like(f.Q), like(f.Q), like(f.Q))
+		w.add(`(cf.vuln_id LIKE ? ESCAPE '\' OR cf.pkg_name LIKE ? ESCAPE '\' OR cf.host_name LIKE ? ESCAPE '\' OR cf.target_name LIKE ? ESCAPE '\' OR v.aliases LIKE ? ESCAPE '\' OR v.description LIKE ? ESCAPE '\')`,
+			like(f.Q), like(f.Q), like(f.Q), like(f.Q), like(f.Q), like(f.Q))
 	}
 	w.in("cf.severity", f.Severity)
 	if f.Fix != "" {

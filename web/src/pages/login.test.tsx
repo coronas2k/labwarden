@@ -13,7 +13,10 @@ describe("LoginPage", () => {
   })
 
   it("keeps Sign in disabled while password is empty and resets queries on login", async () => {
-    const fetchMock = vi.fn().mockResolvedValue(new Response(JSON.stringify({ ok: true }), { status: 200 }))
+    const fetchMock = vi.fn().mockImplementation(async (url: string) => {
+      if (url === "/api/v1/auth/me") return new Response(JSON.stringify({ authenticated: true, auth_enabled: true }), { status: 200 })
+      return new Response(JSON.stringify({ ok: true }), { status: 200 })
+    })
     vi.stubGlobal("fetch", fetchMock)
     const qc = createTestQueryClient()
     const resetSpy = vi.spyOn(qc, "resetQueries")
@@ -32,6 +35,25 @@ describe("LoginPage", () => {
       "/api/v1/auth/login",
       expect.objectContaining({ method: "POST", body: JSON.stringify({ password: "secret-pass" }) }),
     )
+    expect(fetchMock).toHaveBeenCalledWith("/api/v1/auth/me", expect.any(Object))
+  })
+
+  it("explains when the browser drops the session cookie after login", async () => {
+    const fetchMock = vi.fn().mockImplementation(async (url: string) => {
+      if (url === "/api/v1/auth/me") return new Response(JSON.stringify({ authenticated: false, auth_enabled: true }), { status: 200 })
+      return new Response(JSON.stringify({ ok: true }), { status: 200 })
+    })
+    vi.stubGlobal("fetch", fetchMock)
+    const qc = createTestQueryClient()
+    const resetSpy = vi.spyOn(qc, "resetQueries")
+    const user = userEvent.setup()
+
+    renderWithProviders(<LoginPage />, { queryClient: qc })
+    await user.type(screen.getByLabelText("Password"), "secret-pass")
+    await user.click(screen.getByRole("button", { name: "Sign in" }))
+
+    expect(await screen.findByRole("alert")).toHaveTextContent(/did not save the session cookie/i)
+    expect(resetSpy).not.toHaveBeenCalled()
   })
 
   it("displays an error alert when the server rejects credentials", async () => {

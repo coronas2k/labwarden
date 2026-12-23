@@ -2,7 +2,7 @@ import { useEffect, useMemo, useRef, useState } from "react"
 import { Link, useNavigate, useParams, useSearchParams } from "react-router"
 import { keepPreviousData, useQuery } from "@tanstack/react-query"
 import { ShieldCheck, X } from "lucide-react"
-import { DecisionForm, FindingDetail, FIX_STATE, RemoveRule, ruleScope } from "@/components/finding"
+import { ClosedFindingDetail, DecisionForm, FindingDetail, FIX_STATE, RemoveRule, ruleScope } from "@/components/finding"
 import { Chip, Empty, Exploited, GroupPick, Head, Inspector, Narrowed, Nothing, Notice, Paged, Pager, Pick, PickSeverity, Search, SevCells, SevHeads, SevTag, SideSheet, SortHead, Views, When, Workspace } from "@/components/parts"
 import { Button } from "@/components/ui/button"
 import { Checkbox } from "@/components/ui/checkbox"
@@ -166,7 +166,7 @@ function List() {
   return (
     <Workspace
       label="Details"
-      panel={bulk && pickedVulns.length ? bulkForm : selected ? <FindingDetail key={selected.adv.id} vuln={selected} /> : <Nothing>{id ? `${id} is not on any host.` : "Pick a vulnerability to see its details."}</Nothing>}
+      panel={bulk && pickedVulns.length ? bulkForm : selected ? <FindingDetail key={selected.adv.id} vuln={selected} /> : id ? <ClosedFindingDetail key={id} id={id} /> : <Nothing>Pick a vulnerability to see its details.</Nothing>}
       head={<Top f={f} on="" rows={found} note={`${plural(items.length, "vulnerability", "vulnerabilities")} in ${plural(found.length, "place")}`} />}
     >
       {!vulns.length ? <Empty icon={<ShieldCheck />} title="No findings">The last scan of every host came back clean.</Empty> : rows.length ? (
@@ -216,7 +216,7 @@ function List() {
         </div>
       )}
       <Pager total={items.length} page={page} size={SIZE} onPage={(p) => f.set({ page: String(p) })} />
-      <SideSheet open={!wide && Boolean(id && selected)} onOpenChange={(o) => !o && open()} title={selected?.adv.label ?? "Details"}>{selected && <FindingDetail key={selected.adv.id} vuln={selected} />}</SideSheet>
+      <SideSheet open={!wide && Boolean(id)} onOpenChange={(o) => !o && open()} title={selected?.adv.label ?? id ?? "Details"}>{selected ? <FindingDetail key={selected.adv.id} vuln={selected} /> : id ? <ClosedFindingDetail key={id} id={id} /> : null}</SideSheet>
       <SideSheet open={!wide && bulk && pickedVulns.length > 0} onOpenChange={setBulk} title="Decide on several">{bulkForm}</SideSheet>
     </Workspace>
   )

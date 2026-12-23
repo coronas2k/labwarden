@@ -37,6 +37,14 @@ describe("upgrade resolution", () => {
     })
   })
 
+  it("never recommends downgrading to an older release branch", () => {
+    expect(resolveUpgrade("4.2.1", ["2.2.28, 3.2.25, 4.2.11"], "python")).toEqual({ full: "4.2.11" })
+    expect(resolveUpgrade("3.2.10", ["2.2.28, 3.2.25, 4.2.11", "4.2.17, 5.1.5"], "python")).toEqual({
+      full: "4.2.17",
+      stay: "3.2.25",
+    })
+  })
+
   it("identifies OS package types", () => {
     expect(isOsPackage("deb")).toBe(true)
     expect(isOsPackage("apk")).toBe(true)

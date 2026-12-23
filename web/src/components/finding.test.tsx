@@ -1,9 +1,9 @@
 import { afterEach, describe, expect, it, vi } from "vitest"
 import { screen, waitFor } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
-import { DecisionForm, RemoveRule } from "@/components/finding"
-import type { Vuln } from "@/lib/model"
-import { renderWithProviders } from "@/test/render"
+import { ClosedFindingDetail, DecisionForm, RemoveRule } from "@/components/finding"
+import { build, type Vuln } from "@/lib/model"
+import { createTestQueryClient, renderWithProviders } from "@/test/render"
 
 function makeVuln(id: string): Vuln {
   return {
@@ -97,7 +97,7 @@ describe("DecisionForm and RemoveRule", () => {
     expect(second.vuln_ids).toHaveLength(50)
   })
 
-  it("deletes a triage rule cleanly when already expired", async () => {
+  it("requires confirmation in an AlertDialog before deleting a triage rule", async () => {
     const fetchMock = vi.fn().mockResolvedValue(new Response(JSON.stringify({ ok: true }), { status: 200 }))
     vi.stubGlobal("fetch", fetchMock)
     const user = userEvent.setup()
@@ -125,6 +125,62 @@ describe("DecisionForm and RemoveRule", () => {
     )
 
     await user.click(screen.getByRole("button", { name: "Remove exception for CVE-2026-0001" }))
+    expect(fetchMock).not.toHaveBeenCalled()
+    expect(await screen.findByRole("alertdialog")).toHaveTextContent("Remove exception for CVE-2026-0001?")
+
+    await user.click(screen.getByRole("button", { name: "Remove exception" }))
     await waitFor(() => expect(fetchMock).toHaveBeenCalledWith("/api/v1/triage/9", expect.objectContaining({ method: "DELETE" })))
+  })
+
+  it("loads and renders closed advisories via GET /vulnerabilities/:id", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn().mockImplementation(async (url: string) => {
+        if (url === "/api/v1/vulnerabilities/CVE-2025-9999") {
+          return new Response(
+            JSON.stringify({
+              vulnerability: {
+                id: "CVE-2025-9999",
+                severity: "Critical",
+                description: "Closed remote code execution flaw.",
+                data_source: "https://nvd.nist.gov/vuln/detail/CVE-2025-9999",
+                namespace: "nvd:cpe",
+                urls: "https://nvd.nist.gov/vuln/detail/CVE-2025-9999",
+                cvss: 9.8,
+                cvss_vector: "",
+                epss: 0.42,
+                epss_pct: 0.9,
+                kev: true,
+                cwes: "",
+                aliases: "",
+                risk: 88,
+                first_seen: "2025-05-01T00:00:00Z",
+                updated_at: "2025-06-01T00:00:00Z",
+                status: "open",
+                note: "",
+                expires_at: "",
+              },
+              triage_rules: [],
+            }),
+            { status: 200 },
+          )
+        }
+        if (url === "/api/v1/eol") return new Response(JSON.stringify({ targets: [] }), { status: 200 })
+        return new Response(JSON.stringify({ items: [], total: 0, page: 1, size: 500 }), { status: 200 })
+      }),
+    )
+    const qc = createTestQueryClient()
+    qc.setQueryData(["model"], build([], [], [], [], new Map()))
+
+    renderWithProviders(<ClosedFindingDetail id="CVE-2025-9999" />, { queryClient: qc })
+    expect(await screen.findByText("Closed remote code execution flaw")).toBeInTheDocument()
+    expect(screen.getByText("Not currently found on any host.")).toBeInTheDocument()
+  })
+
+  it("shows not-on-any-host fallback when a vulnerability ID returns 404", async () => {
+    vi.stubGlobal("fetch", vi.fn().mockResolvedValue(new Response(JSON.stringify({ error: "not found" }), { status: 404 })))
+
+    renderWithProviders(<ClosedFindingDetail id="CVE-1999-0000" />)
+    expect(await screen.findByText("CVE-1999-0000 is not on any host.")).toBeInTheDocument()
   })
 })

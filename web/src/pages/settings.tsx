@@ -1,5 +1,5 @@
 import { useState, type ReactNode } from "react"
-import { Link, useParams } from "react-router"
+import { Link, Navigate, useParams, useSearchParams } from "react-router"
 import { useMutation, useQuery, useQueryClient, type UseQueryResult } from "@tanstack/react-query"
 import { Bell, CloudCog, KeyRound, LogOut, Play, Plus, RefreshCw, Server } from "lucide-react"
 import { toast } from "sonner"
@@ -31,15 +31,20 @@ const SECTIONS: { id: string; label: string; note: string; wide?: boolean; body:
 ]
 
 export function SettingsPage() {
-  const { section = "enrollment" } = useParams()
-  const s = SECTIONS.find((x) => x.id === section)
+  const { section } = useParams()
+  const [sp] = useSearchParams()
+  if (!section && sp.get("sheet") === "add-image") {
+    return <Navigate to={`/settings/registry?${sp.toString()}`} replace />
+  }
+  const active = section ?? "enrollment"
+  const s = SECTIONS.find((x) => x.id === active)
   return (
     <Workspace bodyClass="md:grid md:grid-cols-[12.5rem_minmax(0,1fr)]">
       <nav aria-label="Settings" className="flex gap-4 px-6 py-4 max-md:overflow-x-auto max-md:border-b md:flex-col md:gap-2 md:pt-6">
         <h1 className="sr-only">Settings</h1>
-        {SECTIONS.map((x) => <Link key={x.id} to={`/settings/${x.id}`} replace aria-current={x.id === section ? "page" : undefined} className="shrink-0 rounded py-0.5 whitespace-nowrap text-muted-foreground transition-colors outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/50 aria-[current=page]:font-semibold aria-[current=page]:text-foreground">{x.label}</Link>)}
+        {SECTIONS.map((x) => <Link key={x.id} to={`/settings/${x.id}`} replace aria-current={x.id === active ? "page" : undefined} className="shrink-0 rounded py-0.5 whitespace-nowrap text-muted-foreground transition-colors outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/50 aria-[current=page]:font-semibold aria-[current=page]:text-foreground">{x.label}</Link>)}
       </nav>
-      <div key={section} className="min-w-0 p-6 pb-12 md:pt-6 lg:overflow-y-auto">
+      <div key={active} className="min-w-0 p-6 pb-12 md:pt-6 lg:overflow-y-auto">
         {insecure && <div className="mb-6 max-w-[44rem]"><Notice title="This page is not encrypted">Your password and new tokens cross the network readable by others on it. Set LABWARDEN_TLS_CERT and LABWARDEN_TLS_KEY, or put an HTTPS proxy in front.</Notice></div>}
         {s ? <div className={s.wide ? "max-w-[44rem] xl:max-w-[92rem]" : "max-w-[44rem]"}><h2 className="text-lg">{s.label}</h2><p className="mt-0.5 mb-5 text-muted-foreground">{s.note}</p>{s.body()}</div> : <Nothing>There is no such setting.</Nothing>}
       </div>

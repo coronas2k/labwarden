@@ -34,7 +34,7 @@ export function PatchPage() {
 }
 
 function PatchHead({ children, view }: { children?: ReactNode; view: "fix" | "wait" }) {
-  const { active, vulns, hosts, fixes, blocks, partial } = useModel()
+  const { active, vulns, hosts, blocks, partial } = useModel()
   const system = useSystem()
   const kev = vulns.filter((v) => v.adv.kev && v.open > 0).length
   const quiet = hosts.filter((h) => h.status !== "ok").length
@@ -49,7 +49,7 @@ function PatchHead({ children, view }: { children?: ReactNode; view: "fix" | "wa
       {children}
       {partial && <div className="w-full"><Notice title="Showing the first 20,000 findings">Totals on Patch are partial for this fleet size. Filter or export CSV for complete counts.</Notice></div>}
       <Views label="Patch views" items={[
-        { to: "/", label: "Can be fixed now", count: fixes.reduce((n, f) => n + f.findings.length, 0), on: view === "fix" },
+        { to: "/", label: "Can be fixed now", count: active.filter((f) => f.fixId).length, on: view === "fix" },
         { to: "/?view=wait", label: "No fix to install", count: blocks.reduce((n, b) => n + b.findings.length, 0), on: view === "wait" },
       ]} />
     </Head>

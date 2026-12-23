@@ -13,6 +13,7 @@ import { ImagesPage } from "@/pages/images"
 import { NotFoundPage } from "@/pages/not-found"
 import { PackagesPage } from "@/pages/packages"
 import { PatchPage } from "@/pages/patch"
+import { SettingsPage } from "@/pages/settings"
 import { createTestQueryClient, renderWithProviders } from "@/test/render"
 
 const HOST: HostRow = {
@@ -201,6 +202,7 @@ function stubApi() {
       if (url.startsWith("/api/v1/triage")) return new Response(JSON.stringify({ items: [], total: 0, page: 1, size: 50 }), { status: 200 })
       if (url.startsWith("/api/v1/scans")) return new Response(JSON.stringify({ items: [], total: 0, page: 1, size: 50 }), { status: 200 })
       if (url.startsWith("/api/v1/events")) return new Response(JSON.stringify({ items: [], total: 0, page: 1, size: 50 }), { status: 200 })
+      if (url.startsWith("/api/v1/targets")) return new Response(JSON.stringify({ items: [], total: 0, page: 1, size: 50 }), { status: 200 })
       return new Response(JSON.stringify(SYSTEM), { status: 200 })
     }),
   )
@@ -265,6 +267,19 @@ describe("Main console pages and Shell", () => {
 
     renderWithProviders(<NotFoundPage />, { queryClient: seededClient(), initialEntries: ["/missing"] })
     expect(screen.getByRole("heading", { name: "There is no page here" })).toBeInTheDocument()
+  })
+
+  it("redirects legacy /settings?sheet=add-image to /settings/registry and opens the sheet", async () => {
+    stubApi()
+    renderWithProviders(
+      <Routes>
+        <Route path="/settings/:section?" element={<SettingsPage />} />
+      </Routes>,
+      { queryClient: seededClient(), initialEntries: ["/settings?sheet=add-image"] },
+    )
+
+    expect(await screen.findByRole("dialog")).toHaveTextContent("Add a registry image")
+    expect(screen.getByRole("heading", { name: "Registry scans", hidden: true })).toBeInTheDocument()
   })
 
   it("summarizes scanner status across ready, scanning, updating, and error states", () => {

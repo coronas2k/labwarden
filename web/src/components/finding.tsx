@@ -3,7 +3,8 @@ import { Link } from "react-router"
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
 import { ArrowUpRight, Trash2 } from "lucide-react"
 import { toast } from "sonner"
-import { Exploited, Facts, Failed, Inspector, Section, SevTag, When } from "@/components/parts"
+import { Exploited, Facts, Failed, Inspector, Nothing, Section, SevTag, When } from "@/components/parts"
+import { AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle, AlertDialogTrigger } from "@/components/ui/alert-dialog"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
 import { Label } from "@/components/ui/label"
@@ -12,9 +13,9 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@
 import { Skeleton } from "@/components/ui/skeleton"
 import { Textarea } from "@/components/ui/textarea"
 import { cn } from "@/lib/utils"
-import { api, type TriageRule, type TriageStatus, type VulnDetail } from "@/lib/api"
+import { api, ApiError, type TriageRule, type TriageStatus, type VulnDetail } from "@/lib/api"
 import { absolute } from "@/lib/shell"
-import { splitList, useChosen, type Vuln } from "@/lib/model"
+import { splitList, titleOf, useChosen, type Severity, type Vuln } from "@/lib/model"
 import { date, epss, num, plural } from "@/lib/format"
 import { TRIAGE, useStore } from "@/lib/store"
 
@@ -22,6 +23,49 @@ const web = (u: string) => /^https?:\/\//i.test(u)
 const Out = ({ href, children }: { href: string; children: ReactNode }) => <a className="link [overflow-wrap:anywhere]" href={href} target="_blank" rel="noopener noreferrer">{children}<ArrowUpRight className="ml-0.5 inline size-3" /></a>
 
 export const FIX_STATE: Record<string, string> = { fixed: "Fix released", "not-fixed": "No fix released yet", "wont-fix": "Will not be fixed", unknown: "No fix information" }
+
+export function ClosedFindingDetail({ id }: { id: string }) {
+  const q = useQuery({
+    queryKey: ["vuln", id],
+    queryFn: () => api.get<{ vulnerability: VulnDetail; triage_rules: TriageRule[] | null }>(`/vulnerabilities/${encodeURIComponent(id)}`),
+    retry: (n, err) => !(err instanceof ApiError && err.status === 404) && n < 2,
+  })
+  if (q.isPending) {
+    return (
+      <Inspector title={id}>
+        <div className="mt-4 space-y-2">{["w-2/3", "w-full", "w-5/6", "w-3/4"].map((w) => <Skeleton key={w} className={`h-3.5 ${w}`} />)}</div>
+      </Inspector>
+    )
+  }
+  if (q.error) {
+    if (q.error instanceof ApiError && q.error.status === 404) return <Nothing>{id} is not on any host.</Nothing>
+    return <Failed what={`Details for ${id}`} error={q.error} onRetry={() => void q.refetch()} />
+  }
+  const d = q.data.vulnerability
+  const cve = /CVE-\d{4}-\d+/.exec(d.aliases)?.[0]
+  const vuln: Vuln = {
+    adv: {
+      id: d.id,
+      label: d.id.startsWith("CVE-") ? d.id : (cve ?? d.id),
+      title: titleOf(d.description, d.id),
+      severity: d.severity.toLowerCase() as Severity,
+      cvss: d.cvss,
+      epss: d.epss,
+      epssPct: d.epss_pct,
+      risk: d.risk,
+      kev: d.kev,
+      aliases: splitList(d.aliases).filter((x) => x !== d.id),
+    },
+    findings: [],
+    hosts: [],
+    packages: [],
+    fixable: false,
+    firstSeen: d.first_seen ? Date.parse(d.first_seen) : 0,
+    status: d.status,
+    open: 0,
+  }
+  return <FindingDetail key={vuln.adv.id} vuln={vuln} />
+}
 
 export function FindingDetail({ vuln: v }: { vuln: Vuln }) {
   const fixes = useChosen()
@@ -42,7 +86,7 @@ export function FindingDetail({ vuln: v }: { vuln: Vuln }) {
     <Inspector
       key={`${a.id}${deciding}`}
       title={<span className="[overflow-wrap:anywhere]">{a.title}</span>}
-      note={<>{source ? <Out href={source}>{a.label}</Out> : a.label}, first seen <When t={v.firstSeen} /></>}
+      note={<>{source ? <Out href={source}>{a.label}</Out> : a.label}{v.firstSeen > 0 ? <>, first seen <When t={v.firstSeen} /></> : " · Not on any host"}</>}
     >
       {deciding ? <Section title="Decision">{q.isPending ? <Skeleton className="h-64" /> : q.error || !q.data ? <Failed what="The existing exceptions" error={q.error ?? new Error("Could not load")} onRetry={() => void q.refetch()} /> : <DecisionForm vulns={[v]} rules={rules} onDone={() => setDeciding(false)} />}</Section> : (
         <>
@@ -74,22 +118,28 @@ export function FindingDetail({ vuln: v }: { vuln: Vuln }) {
           )}
           {stuck.length > 0 && v.open > 0 && <p className={cn("text-muted-foreground", mine.length ? "mt-2" : "mt-6")}>{mine.length ? `${plural(stuck.length, "finding")} in ${[...new Set(stuck.map((f) => f.row.pkg_name))].slice(0, 3).join(", ")} ${stuck.length === 1 ? "has" : "have"} no fix to install.` : "There is no fix to install yet."} <Link className="link text-foreground" to={`/?view=wait&q=${encodeURIComponent(a.label)}`}>See why</Link></p>}
 
-          <Section title={`Found on ${plural(v.hosts.length, "host")}`}>
-            <ul className="-mx-2">
-              {(allHosts ? v.findings : v.findings.slice(0, 8)).map((f) => (
-                <li key={f.id}>
-                  <Link to={`/hosts/${f.host.id}`} className="grid grid-cols-[6rem_minmax(0,1fr)] gap-x-3 rounded px-2 py-1.5 transition-colors outline-none hover:bg-hover focus-visible:ring-2 focus-visible:ring-ring/50">
-                    <span className="truncate font-medium" title={f.host.name}>{f.host.name}</span>
-                    <span className="min-w-0">
-                      <span className="block [overflow-wrap:anywhere]">{f.row.location ? absolute(f.row.location) : `${f.row.pkg_name} ${f.row.pkg_version}`}</span>
-                      <span className="block text-xs text-muted-foreground [overflow-wrap:anywhere]">{f.row.pkg_name} {f.row.pkg_version}{f.image || f.row.target_name !== "/" ? ` in ${f.row.target_name}` : ""}{f.status !== "open" && `, ${TRIAGE[f.status].label.toLowerCase()}`}</span>
-                    </span>
-                  </Link>
-                </li>
-              ))}
-            </ul>
-            {!allHosts && v.findings.length > 8 && <Button variant="outline" size="sm" className="mt-2" onClick={() => setAllHosts(true)}>Show {v.findings.length - 8} more</Button>}
-          </Section>
+          {v.findings.length > 0 ? (
+            <Section title={`Found on ${plural(v.hosts.length, "host")}`}>
+              <ul className="-mx-2">
+                {(allHosts ? v.findings : v.findings.slice(0, 8)).map((f) => (
+                  <li key={f.id}>
+                    <Link to={`/hosts/${f.host.id}`} className="grid grid-cols-[6rem_minmax(0,1fr)] gap-x-3 rounded px-2 py-1.5 transition-colors outline-none hover:bg-hover focus-visible:ring-2 focus-visible:ring-ring/50">
+                      <span className="truncate font-medium" title={f.host.name}>{f.host.name}</span>
+                      <span className="min-w-0">
+                        <span className="block [overflow-wrap:anywhere]">{f.row.location ? absolute(f.row.location) : `${f.row.pkg_name} ${f.row.pkg_version}`}</span>
+                        <span className="block text-xs text-muted-foreground [overflow-wrap:anywhere]">{f.row.pkg_name} {f.row.pkg_version}{f.image || f.row.target_name !== "/" ? ` in ${f.row.target_name}` : ""}{f.status !== "open" && `, ${TRIAGE[f.status].label.toLowerCase()}`}</span>
+                      </span>
+                    </Link>
+                  </li>
+                ))}
+              </ul>
+              {!allHosts && v.findings.length > 8 && <Button variant="outline" size="sm" className="mt-2" onClick={() => setAllHosts(true)}>Show {v.findings.length - 8} more</Button>}
+            </Section>
+          ) : (
+            <Section title="Hosts">
+              <p className="text-muted-foreground">Not currently found on any host.</p>
+            </Section>
+          )}
 
           <Section title="Decision">
             {rules.length > 0 ? (
@@ -154,7 +204,23 @@ export function RemoveRule({ rule: r }: { rule: TriageRule }) {
     },
     onError: (e) => toast.error("Could not remove the exception", { description: e.message }),
   })
-  return <Button size="icon-sm" variant="ghost" className="text-muted-foreground" aria-label={`Remove exception for ${r.vuln_id}`} disabled={remove.isPending} onClick={() => remove.mutate()}><Trash2 /></Button>
+  return (
+    <AlertDialog>
+      <AlertDialogTrigger asChild>
+        <Button size="icon-sm" variant="ghost" className="text-muted-foreground" aria-label={`Remove exception for ${r.vuln_id}`} disabled={remove.isPending}><Trash2 /></Button>
+      </AlertDialogTrigger>
+      <AlertDialogContent>
+        <AlertDialogHeader>
+          <AlertDialogTitle>Remove exception for {r.vuln_id}?</AlertDialogTitle>
+          <AlertDialogDescription>{r.expired ? "This expired exception will be removed from the list." : `Findings matching ${ruleScope(r).replace(/^Every/, "every")} will return to open status.`}</AlertDialogDescription>
+        </AlertDialogHeader>
+        <AlertDialogFooter>
+          <AlertDialogCancel>Cancel</AlertDialogCancel>
+          <AlertDialogAction variant="destructive" onClick={() => remove.mutate()}>Remove exception</AlertDialogAction>
+        </AlertDialogFooter>
+      </AlertDialogContent>
+    </AlertDialog>
+  )
 }
 
 const ENDS: [string, string][] = [["", "No end date"], ["7", "In 7 days"], ["30", "In 30 days"], ["90", "In 90 days"], ["custom", "On a date"]]

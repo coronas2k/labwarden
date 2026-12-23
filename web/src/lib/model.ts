@@ -184,7 +184,14 @@ export const imageScanned = (i: ImageRow) => i.total > 0 || i.hosts.some((h) => 
 
 export function build(hosts: HostRow[], images: ImageRow[], rows: FindingRow[], vulnRows: VulnRow[], ended: Map<number, EOLInfo>, partial = false): Model {
   const hostById = new Map(hosts.map((h) => [h.id, h]))
-  const imageByTarget = new Map(images.flatMap((i) => i.hosts.flatMap((h) => (h.target_id ? [[h.target_id, i] as const] : []))))
+  const imagesByTarget = new Map<number, ImageRow[]>()
+  for (const i of images)
+    for (const h of i.hosts)
+      if (h.target_id) {
+        const list = imagesByTarget.get(h.target_id) ?? []
+        if (!list.includes(i)) list.push(i)
+        imagesByTarget.set(h.target_id, list)
+      }
   const advById = new Map(
     vulnRows.map((v): [string, Advisory] => {
       const cve = /CVE-\d{4}-\d+/.exec(v.aliases)?.[0]
@@ -195,13 +202,15 @@ export function build(hosts: HostRow[], images: ImageRow[], rows: FindingRow[], 
     const host = hostById.get(row.host_id)
     if (!host) return []
     const adv = advById.get(row.vuln_id) ?? { id: row.vuln_id, label: row.vuln_id, title: row.vuln_id, severity: row.severity.toLowerCase() as Severity, cvss: row.cvss, epss: row.epss, epssPct: 0, risk: row.risk, kev: row.kev, aliases: [] }
-    const image = imageByTarget.get(row.target_id)
+    const linked = imagesByTarget.get(row.target_id) ?? []
+    const actionable = linked.filter((i) => i.status === "outdated" || i.status === "local")
+    const image = actionable[0] ?? linked[0]
     const fixed = row.fix_state === "fixed" && row.fix_versions !== ""
     let fixId: string | null = null
     let stuck: Stuck | null = null
-    if (fixed && (image || host.kind === "central")) {
+    if (fixed && (linked.length > 0 || host.kind === "central")) {
       // Packages inside an image change only with the image.
-      if (image?.status === "outdated" || image?.status === "local") fixId = `image:${imageKey(image)}`
+      if (actionable.length > 0) fixId = `image:${imageKey(actionable[0])}`
       else stuck = "image"
     } else if (fixed) {
       if (isOsPackage(row.pkg_type)) fixId = `os:${row.pkg_type}:${sourceName(row)}`
@@ -229,7 +238,24 @@ export function build(hosts: HostRow[], images: ImageRow[], rows: FindingRow[], 
     })
     .sort((a, b) => Number(b.adv.kev) - Number(a.adv.kev) || sevRank(b.adv.severity) - sevRank(a.adv.severity) || b.adv.epss - a.adv.epss)
 
-  const fixes = [...Map.groupBy(active.filter((f) => f.fixId), (f) => f.fixId!)].map(([id, fs]) => toFix(id, fs))
+  const fixGroups = new Map<string, { fs: Finding[]; image?: ImageRow }>()
+  for (const f of active) {
+    if (!f.fixId) continue
+    const linked = (imagesByTarget.get(f.row.target_id) ?? []).filter((i) => i.status === "outdated" || i.status === "local")
+    if (linked.length > 0) {
+      for (const img of linked) {
+        const id = `image:${imageKey(img)}`
+        const g = fixGroups.get(id) ?? { fs: [], image: img }
+        g.fs.push(f)
+        fixGroups.set(id, g)
+      }
+    } else {
+      const g = fixGroups.get(f.fixId) ?? { fs: [] }
+      g.fs.push(f)
+      fixGroups.set(f.fixId, g)
+    }
+  }
+  const fixes = [...fixGroups].map(([id, { fs, image }]) => toFix(id, fs, image))
   fixes.sort((a, b) => b.kev - a.kev || b.counts.critical - a.counts.critical || b.findings.length - a.findings.length || a.name.localeCompare(b.name))
 
   const blocks = [...Map.groupBy(active.filter((f) => f.stuck), (f) => (f.stuck === "eol" ? `eol:${f.row.target_id}` : f.stuck === "image" ? `image:${f.row.target_id}` : `${f.stuck}:${sourceName(f.row)}`))].map(([id, fs]): Block => {
@@ -269,8 +295,9 @@ export function build(hosts: HostRow[], images: ImageRow[], rows: FindingRow[], 
   }
 }
 
-function toFix(id: string, fs: Finding[]): Fix {
-  const { row, image } = fs[0]
+function toFix(id: string, fs: Finding[], explicitImage?: ImageRow): Fix {
+  const { row } = fs[0]
+  const image = explicitImage ?? fs[0].image
   const kind: FixKind = image ? (image.status === "local" ? "rebuild" : "image") : id.startsWith("os:") ? "os" : id.startsWith("binary:") ? "binary" : "app"
   const items = [...Map.groupBy(fs, (f) => f.row.target_id).values()].map((of): Item => ({
     key: `${of[0].row.target_id}`,
@@ -354,7 +381,7 @@ export function linesFor(fix: Chosen, item: Item): string[] {
   const version = (p: Piece) => (fix.staying && p.stay ? p.stay : p.to)
   if (fix.image) {
     const i = fix.image
-    const containers = i.hosts.find((h) => h.id === item.host.id)?.containers.join(", ")
+    const containers = uniq(i.hosts.filter((h) => h.id === item.host.id).flatMap((h) => h.containers)).join(", ")
     const ref = imageNewest(i) ? `${i.name}:${imageNewest(i)}` : ""
     if (fix.kind === "rebuild") return [remark(`Rebuild ${i.name}:${i.tag} on a current base image, then recreate its containers.`)]
     return [ref ? remark(`In the Compose file set image: ${ref}`) : remark(`${i.name}:${i.tag} has a newer build under the same tag.`), remark(`Then, in the Compose folder of ${containers || i.name}:`), "docker compose pull", "docker compose up -d"]

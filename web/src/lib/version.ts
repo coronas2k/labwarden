@@ -112,7 +112,9 @@ export interface Upgrade {
 }
 
 export function resolveUpgrade(installed: string, fixes: string[], type: string): Upgrade | null {
-  const candidates = [...new Set(fixes.flatMap(alternatives))].sort((a, b) => compareVersions(a, b, type))
+  const candidates = [...new Set(fixes.flatMap(alternatives))]
+    .filter((c) => !installed || compareVersions(c, installed, type) > 0)
+    .sort((a, b) => compareVersions(a, b, type))
   const best = (from: string[]) => {
     let top: { v: string; n: number } | undefined
     for (const v of from) {
@@ -124,6 +126,6 @@ export function resolveUpgrade(installed: string, fixes: string[], type: string)
   const full = best(candidates)
   if (!full) return null
   if (isOsPackage(type) || major(full.v, type) === major(installed, type)) return { full: full.v }
-  const stay = best(candidates.filter((c) => major(c, type) === major(installed, type) && compareVersions(c, installed, type) > 0))
+  const stay = best(candidates.filter((c) => major(c, type) === major(installed, type)))
   return { full: full.v, stay: stay?.v }
 }

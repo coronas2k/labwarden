@@ -1402,6 +1402,48 @@ func TestFindingFilterNewDaysAndPkgName(t *testing.T) {
 	}
 }
 
+func TestFindingFilterQueryMatchesHostAndTarget(t *testing.T) {
+	ctx := context.Background()
+	s := openTest(t)
+	if _, err := s.IngestReport(ctx, IngestMeta{Host: "alpha-edge", Kind: "vm", Target: "/srv/api"}, fixture(t, "app-dir.json")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.IngestReport(ctx, IngestMeta{Host: "beta-db", Kind: "vm", Target: "/var/data"}, fixture(t, "app-dir.json")); err != nil {
+		t.Fatal(err)
+	}
+
+	byHost, err := s.ListFindings(ctx, FindingFilter{Q: "alpha-edge"}, Page{Size: 500})
+	if err != nil || byHost.Total == 0 {
+		t.Fatalf("Q=alpha-edge: total=%d err=%v", byHost.Total, err)
+	}
+	for _, r := range byHost.Items {
+		if r.HostName != "alpha-edge" {
+			t.Fatalf("Q=alpha-edge returned host %q", r.HostName)
+		}
+	}
+
+	byTarget, err := s.ListFindings(ctx, FindingFilter{Q: "/var/data"}, Page{Size: 500})
+	if err != nil || byTarget.Total == 0 {
+		t.Fatalf("Q=/var/data: total=%d err=%v", byTarget.Total, err)
+	}
+	for _, r := range byTarget.Items {
+		if r.TargetName != "/var/data" {
+			t.Fatalf("Q=/var/data returned target %q", r.TargetName)
+		}
+	}
+
+	var streamed int
+	if err := s.StreamFindings(ctx, FindingFilter{Q: "alpha-edge"}, Page{}, func(r FindingRow) error {
+		if r.HostName != "alpha-edge" {
+			t.Fatalf("StreamFindings Q=alpha-edge returned host %q", r.HostName)
+		}
+		streamed++
+		return nil
+	}); err != nil || streamed != byHost.Total {
+		t.Fatalf("StreamFindings Q=alpha-edge: count=%d want=%d err=%v", streamed, byHost.Total, err)
+	}
+}
+
 func TestListVulnPackages(t *testing.T) {
 	ctx := context.Background()
 	s := openTest(t)

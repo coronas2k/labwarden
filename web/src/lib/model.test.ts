@@ -201,6 +201,23 @@ describe("model helpers and build", () => {
     expect(runbook([chosenOs])[0].lines).toEqual(["sudo apt-get update", "sudo apt-get install --only-upgrade libssl3"])
   })
 
+  it("keeps separate image patch tasks when two tags share one scanned target", () => {
+    const imageB: ImageRow = {
+      ...IMAGE,
+      tag: "latest",
+      ref: "nginx:latest",
+      hosts: [{ id: 1, name: "web-01", target_id: 20, containers: ["edge-proxy"] }],
+    }
+    const m = build([HOST], [IMAGE, imageB], FINDINGS, VULNS, new Map())
+    const imgFixes = m.fixes.filter((f) => f.kind === "image")
+    expect(imgFixes).toHaveLength(2)
+    expect(imgFixes.map((f) => f.from).sort()).toEqual(["1.25", "latest"])
+
+    const latestFix = imgFixes.find((f) => f.from === "latest")!
+    const chosenLatest: Chosen = { ...latestFix, staying: false, target: latestFix.to, clears: latestFix.findings, unconfirmed: true }
+    expect(linesFor(chosenLatest, latestFix.items[0]).join("\n")).toContain("edge-proxy")
+  })
+
   it("caps fetchAll at MAX_PAGES and sets truncated when total exceeds limit", async () => {
     const fetchMock = vi.fn().mockImplementation(async (url: string) => {
       const page = Number(new URL(url, "http://localhost").searchParams.get("page") ?? "1")
