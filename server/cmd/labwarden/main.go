@@ -38,6 +38,19 @@ func env(key, def string) string {
 	return def
 }
 
+func envInt(key string, def, minVal, maxVal int, log *slog.Logger) int {
+	raw := os.Getenv(key)
+	if raw == "" {
+		return def
+	}
+	v, err := strconv.Atoi(raw)
+	if err != nil || v < minVal || (maxVal > 0 && v > maxVal) {
+		log.Warn("invalid "+key+", using default "+strconv.Itoa(def), "value", raw)
+		return def
+	}
+	return v
+}
+
 func main() {
 	if len(os.Args) > 1 {
 		switch os.Args[1] {
@@ -155,7 +168,7 @@ func run(log *slog.Logger) error {
 	if err != nil {
 		return err
 	}
-	maxMB, _ := strconv.ParseInt(env("LABWARDEN_MAX_REPORT_MB", "256"), 10, 64)
+	maxMB := int64(envInt("LABWARDEN_MAX_REPORT_MB", 256, 1, 1<<20, log))
 
 	metricsMode := env("LABWARDEN_METRICS", "off")
 	if metricsMode != "off" && metricsMode != "bearer" {
@@ -205,8 +218,8 @@ func run(log *slog.Logger) error {
 	}
 	sc := scanner.New(env("LABWARDEN_GRYPE_BIN", "grype"), env("LABWARDEN_SYFT_BIN", "syft"), sb, st, log)
 	sc.Init(ctx)
-	workers, _ := strconv.Atoi(env("LABWARDEN_SCAN_WORKERS", "2"))
-	maxQueued, _ := strconv.Atoi(env("LABWARDEN_QUEUE_MAX", "1000"))
+	workers := envInt("LABWARDEN_SCAN_WORKERS", 2, 1, 0, log)
+	maxQueued := envInt("LABWARDEN_QUEUE_MAX", 1000, 1, 0, log)
 	checker, checkEvery, err := imageChecks(log)
 	if err != nil {
 		return err
@@ -330,13 +343,7 @@ func startHousekeeping(ctx context.Context, st *store.Store, log *slog.Logger, a
 // eventRetention returns how many log events to keep. 0 keeps none; a bad
 // value must not be read as 0, because that would delete the whole log.
 func eventRetention(log *slog.Logger) int {
-	raw := env("LABWARDEN_EVENT_RETENTION", "50000")
-	keep, err := strconv.Atoi(raw)
-	if err != nil || keep < 0 {
-		log.Warn("invalid LABWARDEN_EVENT_RETENTION, using default 50000", "value", raw)
-		return 50000
-	}
-	return keep
+	return envInt("LABWARDEN_EVENT_RETENTION", 50000, 0, 0, log)
 }
 
 // housekeeping keeps one trend point per day, bounds the event log and drops
@@ -344,12 +351,7 @@ func eventRetention(log *slog.Logger) int {
 // not forgotten.
 func housekeeping(ctx context.Context, st *store.Store, log *slog.Logger, authOff bool) {
 	keep := eventRetention(log)
-	rawScanKeep := env("LABWARDEN_SCAN_RETENTION_DAYS", "90")
-	scanKeepDays, err := strconv.Atoi(rawScanKeep)
-	if err != nil || scanKeepDays < 0 {
-		log.Warn("invalid LABWARDEN_SCAN_RETENTION_DAYS, using default 90", "value", rawScanKeep)
-		scanKeepDays = 90
-	}
+	scanKeepDays := envInt("LABWARDEN_SCAN_RETENTION_DAYS", 90, 0, 0, log)
 	t := time.NewTicker(time.Hour)
 	defer t.Stop()
 	dirty := time.NewTicker(30 * time.Second)

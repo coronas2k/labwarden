@@ -28,11 +28,11 @@ All server settings are optional environment variables. Put them in a private `.
 | `LABWARDEN_DATA` | `./data` (`/data` in Docker) | Directory for SQLite databases (`labwarden.db`, `queue.db`), stored SBOMs, session key, generated admin password, and Grype DB. |
 | `LABWARDEN_GRYPE_BIN` | `grype` | Path or binary name for the Grype executable used for vulnerability matching. |
 | `LABWARDEN_SYFT_BIN` | `syft` | Path or binary name for the Syft executable used for central registry scans. |
-| `LABWARDEN_MAX_REPORT_MB` | `256` | Maximum SBOM upload size in MiB; gzipped uploads may decompress to at most 4× this limit. |
-| `LABWARDEN_SCAN_WORKERS` | `2` | Concurrent Grype matching workers (~115 MB RAM each). |
-| `LABWARDEN_QUEUE_MAX` | `1000` | Maximum queued scan jobs before new SBOM uploads receive `503` (inventory and maintenance jobs do not count). |
+| `LABWARDEN_MAX_REPORT_MB` | `256` | Maximum SBOM upload size in MiB (up to `1048576`); gzipped uploads may decompress to at most 4× this limit. An invalid or out-of-range value logs a warning and uses the default. |
+| `LABWARDEN_SCAN_WORKERS` | `2` | Concurrent Grype matching workers (~115 MB RAM each). An invalid or non-positive value logs a warning and uses the default. |
+| `LABWARDEN_QUEUE_MAX` | `1000` | Maximum queued scan jobs before new SBOM uploads receive `503` (inventory and maintenance jobs do not count). An invalid or non-positive value logs a warning and uses the default. |
 | `LABWARDEN_EVENT_RETENTION` | `50000` | Maximum number of log events retained in SQLite (`0` keeps none). An invalid or negative value logs a warning and uses the default. |
-| `LABWARDEN_SCAN_RETENTION_DAYS` | `90` | Days of scan history retained in SQLite (`0` disables pruning). Always keeps at least the latest 2 scans per target so scan diffs and stale hosts stay intact. |
+| `LABWARDEN_SCAN_RETENTION_DAYS` | `90` | Days of scan history retained in SQLite (`0` disables pruning). Always keeps at least the latest 2 scans per target so scan diffs and stale hosts stay intact. An invalid or negative value logs a warning and uses the default. |
 | `LABWARDEN_SCHEDULER` | `true` | Enables scheduled central registry scans configured in **Settings**. |
 | `LABWARDEN_DB_UPDATE_AT` | `03:00` | Daily time (`HH:MM`, in `TZ`) to check for a new Grype DB and re-match all stored SBOMs. On startup, only checked if missing or older than 36 hours. |
 | `TZ` | `UTC` | Time zone for `LABWARDEN_DB_UPDATE_AT`, `LABWARDEN_NOTIFY_DIGEST_AT`, and the weekly OS EOL refresh (e.g. `Europe/Amsterdam`). |
