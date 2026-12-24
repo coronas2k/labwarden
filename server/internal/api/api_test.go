@@ -1644,3 +1644,107 @@ func TestRepeatedGroupFilterPreservesCommas(t *testing.T) {
 		t.Fatalf("export.csv did not match repeated comma+lab groups: %s", csvText)
 	}
 }
+
+func TestDataVersionETagGzipAndCanceledStoreErr(t *testing.T) {
+	ts, st := newTestServer(t)
+	c := login(t, ts, testPassword)
+
+	// /system exposes data_version and advances after mutations.
+	var sys1 struct {
+		DataVersion uint64 `json:"data_version"`
+	}
+	if code := getJSON(t, c, ts.URL+"/api/v1/system", &sys1); code != http.StatusOK || sys1.DataVersion == 0 {
+		t.Fatalf("system data_version: status=%d version=%d", code, sys1.DataVersion)
+	}
+
+	// /summary emits ETag and returns 304 on matching If-None-Match.
+	resp, err := c.Get(ts.URL + "/api/v1/summary")
+	if err != nil {
+		t.Fatal(err)
+	}
+	etag1 := resp.Header.Get("ETag")
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusOK || etag1 == "" {
+		t.Fatalf("summary: status=%d etag=%q", resp.StatusCode, etag1)
+	}
+
+	req304, _ := http.NewRequest(http.MethodGet, ts.URL+"/api/v1/summary", nil)
+	req304.Header.Set("If-None-Match", etag1)
+	resp304, err := c.Do(req304)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp304.Body.Close()
+	if resp304.StatusCode != http.StatusNotModified {
+		t.Fatalf("If-None-Match status = %d, want 304", resp304.StatusCode)
+	}
+
+	// Ingest advances data_version and invalidates the previous ETag.
+	rep, err := grype.Parse(bytes.NewReader(fixture(t)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.IngestReport(context.Background(), store.IngestMeta{
+		Host: "etag-host", Kind: "vm", Group: "prod", Target: "/", RunID: "r1", Source: "agent",
+	}, rep); err != nil {
+		t.Fatal(err)
+	}
+	var sys2 struct {
+		DataVersion uint64 `json:"data_version"`
+	}
+	if code := getJSON(t, c, ts.URL+"/api/v1/system", &sys2); code != http.StatusOK || sys2.DataVersion <= sys1.DataVersion {
+		t.Fatalf("system data_version after ingest: status=%d v1=%d v2=%d", code, sys1.DataVersion, sys2.DataVersion)
+	}
+	req200, _ := http.NewRequest(http.MethodGet, ts.URL+"/api/v1/summary", nil)
+	req200.Header.Set("If-None-Match", etag1)
+	resp200, err := c.Do(req200)
+	if err != nil {
+		t.Fatal(err)
+	}
+	etag2 := resp200.Header.Get("ETag")
+	resp200.Body.Close()
+	if resp200.StatusCode != http.StatusOK || etag2 == etag1 {
+		t.Fatalf("summary after mutation: status=%d etag1=%q etag2=%q", resp200.StatusCode, etag1, etag2)
+	}
+
+	// JSON responses compress when Accept-Encoding: gzip is requested.
+	tr := &http.Transport{DisableCompression: true}
+	defer tr.CloseIdleConnections()
+	rawClient := &http.Client{Transport: tr, Jar: c.Jar}
+	gzReq, _ := http.NewRequest(http.MethodGet, ts.URL+"/api/v1/findings", nil)
+	gzReq.Header.Set("Accept-Encoding", "gzip")
+	gzResp, err := rawClient.Do(gzReq)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer gzResp.Body.Close()
+	if got := gzResp.Header.Get("Content-Encoding"); got != "gzip" {
+		t.Fatalf("Content-Encoding = %q, want gzip", got)
+	}
+	gr, err := gzip.NewReader(gzResp.Body)
+	if err != nil {
+		t.Fatalf("gzip reader: %v", err)
+	}
+	defer gr.Close()
+	var findings struct {
+		Total int `json:"total"`
+	}
+	if err := json.NewDecoder(gr).Decode(&findings); err != nil || findings.Total == 0 {
+		t.Fatalf("decode gzipped findings: total=%d err=%v", findings.Total, err)
+	}
+
+	// storeErr treats context.Canceled silently (499, no error log).
+	var logBuf bytes.Buffer
+	srv := &Server{log: slog.New(slog.NewTextHandler(&logBuf, nil))}
+	rec := httptest.NewRecorder()
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	r := httptest.NewRequest(http.MethodGet, "/api/v1/findings", nil).WithContext(ctx)
+	srv.storeErr(rec, r, context.Canceled)
+	if rec.Code != 499 {
+		t.Fatalf("storeErr(context.Canceled) status = %d, want 499", rec.Code)
+	}
+	if logBuf.Len() != 0 {
+		t.Fatalf("storeErr(context.Canceled) logged unexpected output: %s", logBuf.String())
+	}
+}

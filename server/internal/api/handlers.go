@@ -40,6 +40,9 @@ func findingFilter(r *http.Request) store.FindingFilter {
 }
 
 func (s *Server) summary(w http.ResponseWriter, r *http.Request) {
+	if notModified(w, r, s.dataVersionETag()) {
+		return
+	}
 	out, err := s.st.Summary(r.Context())
 	if err != nil {
 		s.storeErr(w, r, err)
@@ -554,6 +557,7 @@ func (s *Server) system(w http.ResponseWriter, r *http.Request) {
 		"notify":         s.notify.Status(),
 		"install_sha256": s.agents.installSum,
 		"agent_version":  s.agents.version,
+		"data_version":   s.st.DataVersion(),
 	})
 }
 

@@ -57,7 +57,7 @@ Accessible with either an **admin session** or a **read-only API token (`Authori
 
 | Method | Path | Query parameters | Description |
 |---|---|---|---|
-| `GET` | `/api/v1/summary` | — | Fleet-wide severity counts, KEV count, fixable count, host/target totals, and EOL summary |
+| `GET` | `/api/v1/summary` | — | Fleet-wide severity counts, KEV count, fixable count, host/target totals, and EOL summary (supports `ETag` / `If-None-Match` → `304`) |
 | `GET` | `/api/v1/trends` | `days` (default `30`) | Daily historical exposure trend |
 | `GET` | `/api/v1/eol` | — | VMs and live scan targets at `eol` or `approaching` (within 90 days), plus dataset `fetched_at`, `refresh_enabled`, and `cycles` |
 | `GET` | `/api/v1/groups` | — | Distinct host groups with summary counts |
@@ -86,7 +86,7 @@ Accessible with either an **admin session** or a **read-only API token (`Authori
 
 | Method | Path | Query parameters | Description |
 |---|---|---|---|
-| `GET` | `/api/v1/hosts` | `q`, `group` (repeated for multiple), `kind`, `status`, `eol` (`eol`\|`approaching`\|`any`) + pagination | Enrolled hosts and health status (`400` on invalid `eol`) |
+| `GET` | `/api/v1/hosts` | `q`, `group` (repeated for multiple), `kind`, `status`, `eol` (`eol`\|`approaching`\|`any`) + pagination | Enrolled hosts, health status, severity/fixable/KEV counts (`400` on invalid `eol`) |
 | `GET` | `/api/v1/hosts/{id}` | — | Host details and its targets |
 | `GET` | `/api/v1/images` | `q`, `host` (host ID), `registry`, `status` (`local`\|`pinned`\|`unchecked`\|`current`\|`outdated`\|`not_found`\|`error`), `vulnerable` (`true`), `kev` (`true`), `severity` + pagination | Running container images across hosts with upstream update status |
 | `GET` | `/api/v1/images/registries` | — | Registries observed across running images |
@@ -121,4 +121,6 @@ All mutating operations and sensitive reads require an admin session cookie. Req
 - **Hosts & SBOMs:** `PATCH /api/v1/hosts/{id}`, `DELETE /api/v1/hosts/{id}`, `DELETE /api/v1/hosts/{id}/credential`, `GET /api/v1/targets/{id}/sbom`
 - **Tokens & credentials:** `GET|POST /api/v1/tokens`, `DELETE /api/v1/tokens/{id}`, `GET /api/v1/agent-credentials`, `GET|POST /api/v1/api-tokens`, `DELETE /api/v1/api-tokens/{id}`
 - **Central scans:** `GET|POST /api/v1/central-targets`, `PATCH|DELETE /api/v1/central-targets/{id}`, `POST /api/v1/central-targets/{id}/scan`
-- **Operations & logs:** `GET /api/v1/events`, `GET /api/v1/system`, `POST /api/v1/images/check`, `POST /api/v1/db/update`, `POST /api/v1/rematch`, `POST /api/v1/notify/test`
+- **Operations & logs:** `GET /api/v1/events`, `GET /api/v1/system` (includes monotonic `data_version`), `POST /api/v1/images/check`, `POST /api/v1/db/update`, `POST /api/v1/rematch`, `POST /api/v1/notify/test`
+
+JSON and CSV responses under `/api/v1` support `Accept-Encoding: gzip` compression.

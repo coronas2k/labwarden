@@ -3,10 +3,12 @@ package api
 
 import (
 	"bytes"
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io/fs"
 	"log/slog"
 	"net/http"
@@ -107,6 +109,7 @@ func (s *Server) Handler() http.Handler {
 	r.Get("/agent/labwarden-agent.sh", s.agentFile("labwarden-agent.sh"))
 
 	r.Route("/api/v1", func(r chi.Router) {
+		r.Use(middleware.Compress(5, "application/json", "text/csv"))
 		r.Post("/auth/login", s.login)
 		r.Post("/auth/logout", s.logout)
 		r.Get("/auth/me", s.me)
@@ -305,6 +308,10 @@ func writeErr(w http.ResponseWriter, code int, msg string) {
 
 // storeErr maps store errors onto HTTP responses without leaking internals.
 func (s *Server) storeErr(w http.ResponseWriter, r *http.Request, err error) {
+	if errors.Is(err, context.Canceled) || r.Context().Err() != nil {
+		w.WriteHeader(499)
+		return
+	}
 	switch {
 	case errors.Is(err, store.ErrNotFound):
 		writeErr(w, http.StatusNotFound, "not found")
@@ -316,6 +323,27 @@ func (s *Server) storeErr(w http.ResponseWriter, r *http.Request, err error) {
 		s.log.Error("request failed", "path", r.URL.Path, "err", err)
 		writeErr(w, http.StatusInternalServerError, "internal error")
 	}
+}
+
+func (s *Server) dataVersionETag() string {
+	return fmt.Sprintf(`W/"v%d"`, s.st.DataVersion())
+}
+
+func notModified(w http.ResponseWriter, r *http.Request, etag string) bool {
+	w.Header().Set("ETag", etag)
+	inm := strings.TrimSpace(r.Header.Get("If-None-Match"))
+	if inm == "" {
+		return false
+	}
+	want := strings.TrimPrefix(etag, "W/")
+	for _, cand := range strings.Split(inm, ",") {
+		cand = strings.TrimSpace(cand)
+		if cand == "*" || strings.TrimPrefix(cand, "W/") == want {
+			w.WriteHeader(http.StatusNotModified)
+			return true
+		}
+	}
+	return false
 }
 
 func decodeJSON(r *http.Request, v any) error {
