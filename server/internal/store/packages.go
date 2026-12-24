@@ -178,7 +178,9 @@ func (s *Store) PackageIndexStatus(ctx context.Context) (PackageIndexStats, erro
 
 type PackageFilter struct {
 	Q, Name, Version, PkgType, Group string
+	Groups                           []string
 	HostID, TargetID                 int64
+	HostIDs                          []int64
 	Vulnerable                       bool
 }
 
@@ -220,16 +222,32 @@ func (f PackageFilter) inventorySQL() (string, []any) {
 		w.add("sp.version=?", f.Version)
 	}
 	if f.PkgType != "" {
-		w.add("sp.type=?", f.PkgType)
+		w.in("sp.type", splitCSV(f.PkgType))
 	}
+	var hostIDs []int64
 	if f.HostID > 0 {
-		w.add("t.host_id=?", f.HostID)
+		hostIDs = append(hostIDs, f.HostID)
+	}
+	for _, id := range f.HostIDs {
+		if id > 0 {
+			hostIDs = append(hostIDs, id)
+		}
+	}
+	if len(hostIDs) > 0 {
+		ph := strings.Repeat("?,", len(hostIDs))
+		args := make([]any, len(hostIDs))
+		for i, id := range hostIDs {
+			args[i] = id
+		}
+		w.add("t.host_id IN ("+ph[:len(ph)-1]+")", args...)
 	}
 	if f.TargetID > 0 {
 		w.add("ts.target_id=?", f.TargetID)
 	}
-	if f.Group != "" {
-		w.add("h.grp=?", f.Group)
+	if len(f.Groups) > 0 {
+		w.in("h.grp", f.Groups)
+	} else if f.Group != "" {
+		w.add("h.grp = ?", f.Group)
 	}
 	if f.Q != "" {
 		q := like(f.Q)

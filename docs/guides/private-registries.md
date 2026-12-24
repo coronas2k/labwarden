@@ -3,7 +3,7 @@
 LabWarden contacts container registries for two features:
 
 - **Image update checks** (the **Images** page compares running container digests and tags against upstream registries)
-- **Central registry scans** (**Settings → Central registry scans**, run by the server without an agent)
+- **Central registry scans** (**Settings → Registry scans**, run by the server without an agent)
 
 To authenticate against private registries, supply read-only pull credentials through either a mounted Docker `config.json` (recommended for multiple registries) or `SYFT_REGISTRY_AUTH_*` environment variables (for a single registry).
 
@@ -80,4 +80,4 @@ Image names are reported by agents, so LabWarden only contacts allowed registrie
 
 ## Verify
 
-Open **Settings → System → Image updates**. Under **With credentials**, LabWarden lists the registry host names it loaded. Credential values are never stored in the database, shown in the UI or written to logs. Keep `registry-auth/` out of git and out of backups that others can read.
+Open **Settings → Scanner and system**. Under **Image checks**, LabWarden lists the registry host names it loaded (`Signed in to …`). Credential values are never stored in the database, shown in the UI or written to logs. Keep `registry-auth/` out of git and out of backups that others can read.

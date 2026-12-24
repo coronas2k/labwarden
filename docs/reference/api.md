@@ -11,7 +11,7 @@ LabWarden exposes a JSON REST API under `/api/v1` plus `/healthz` and `/metrics`
 | **Enrollment token (`vxe_…`)** | `Authorization: Bearer vxe_…` | `POST /api/v1/ingest/enroll` only |
 | **Host credential (`vxa_…`)** | `Authorization: Bearer vxa_…` | `/api/v1/ingest/{run,sbom,event}` for its own bound host only (`403` for any other host) |
 
-Create and revoke `vxr_` tokens in **Settings → Read-only API tokens**. Tokens are stored as SHA-256 hashes and shown once at creation.
+Create and revoke `vxr_` tokens in **Settings → API tokens**. Tokens are stored as SHA-256 hashes and shown once at creation.
 
 ### Rate limiting & errors
 
@@ -37,7 +37,7 @@ List endpoints accept:
 
 The vulnerability, finding, and CSV export endpoints accept these query parameters:
 
-`q`, `severity` (comma-separated or repeated), `fix`, `host_id`, `target_id`, `vuln_id`, `location`, `group`, `pkg_type`, `pkg_name`, `pkg_version`, `new_days` (`0`–`365`), `kev` (`true`), `status`.
+`q`, `severity` (comma-separated or repeated), `fix` (comma-separated), `host_id`, `target_id`, `vuln_id`, `location`, `group` (repeated for multiple), `pkg_type` (comma-separated), `pkg_name`, `pkg_version`, `new_days` (`0`–`365`), `kev` (`true`), `status`.
 
 ---
 
@@ -79,19 +79,19 @@ Accessible with either an **admin session** or a **read-only API token (`Authori
 
 | Method | Path | Query parameters | Description |
 |---|---|---|---|
-| `GET` | `/api/v1/packages` | `q`, `name`, `version`, `pkg_type`, `group`, `host_id`, `target_id`, `vulnerable` (`true`) + pagination | Installed packages across live hosts (including zero-CVE packages) plus `index_status` |
+| `GET` | `/api/v1/packages` | `q`, `name`, `version`, `pkg_type` (comma-separated), `group` (repeated for multiple), `host_id` (comma-separated or repeated), `target_id`, `vulnerable` (`true`) + pagination | Installed packages across live hosts (including zero-CVE packages) plus `index_status` |
 | `GET` | `/api/v1/packages/ecosystems` | — | Available `pkg_type` values in the inventory |
 
 ### Hosts, images & scans
 
 | Method | Path | Query parameters | Description |
 |---|---|---|---|
-| `GET` | `/api/v1/hosts` | `q`, `group`, `kind`, `status`, `eol` (`eol`\|`approaching`\|`any`) + pagination | Enrolled hosts and health status (`400` on invalid `eol`) |
+| `GET` | `/api/v1/hosts` | `q`, `group` (repeated for multiple), `kind`, `status`, `eol` (`eol`\|`approaching`\|`any`) + pagination | Enrolled hosts and health status (`400` on invalid `eol`) |
 | `GET` | `/api/v1/hosts/{id}` | — | Host details and its targets |
 | `GET` | `/api/v1/images` | `q`, `host` (host ID), `registry`, `status` (`local`\|`pinned`\|`unchecked`\|`current`\|`outdated`\|`not_found`\|`error`), `vulnerable` (`true`), `kev` (`true`), `severity` + pagination | Running container images across hosts with upstream update status |
 | `GET` | `/api/v1/images/registries` | — | Registries observed across running images |
 | `GET` | `/api/v1/images/hosts` | — | Hosts reporting running container images |
-| `GET` | `/api/v1/scans` | `host_id`, `target_id`, `q`, `source` + pagination | Received scan history |
+| `GET` | `/api/v1/scans` | `host_id`, `target_id`, `q`, `source` (comma-separated) + pagination | Received scan history |
 | `GET` | `/api/v1/scans/{id}/diff` | — | New and fixed findings introduced by a specific scan |
 
 ### Example: query critical KEV findings with a read-only token

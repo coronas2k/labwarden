@@ -8,10 +8,10 @@ This page explains when scans run and what hardware they need. Agents list packa
 |---|---|
 | **Linux VMs** | `install.sh` sets up a **systemd timer** (`OnCalendar` every 6 hours, `RandomizedDelaySec=15m`, `Persistent=true` so missed runs catch up after reboot). Without systemd (Alpine, containers), it writes `/etc/cron.d/labwarden-agent` at a random minute. A lock in `/var/lib/labwarden` prevents overlapping runs. |
 | **Docker hosts** | The `labwarden-agent` container runs a scan, sleeps `LABWARDEN_INTERVAL` seconds (default `21600`), and repeats. It lists running containers through the Docker socket (mounted read-only) or a socket proxy and catalogs each distinct image. If a tag moved due to a rebuild, it scans the exact image ID currently running; if that image was already deleted, it falls back to the container filesystem. `LABWARDEN_DOCKER_LABEL` restricts scanning to labeled containers. |
-| **Central registry scans** | Added under **Settings → Central registry scans**. Every configured interval, the server catalogs `registry:<ref>` with Syft, stores the SBOM, and queues Grype matching — no agent needed. |
+| **Central registry scans** | Added under **Settings → Registry scans**. Every configured interval, the server catalogs `registry:<ref>` with Syft, stores the SBOM, and queues Grype matching — no agent needed. |
 | **Nightly Grype DB update** | At `LABWARDEN_DB_UPDATE_AT` (default `03:00` in `TZ`), the server checks for a new Grype DB (~3.4 GB), downloads it beside the live copy, and swaps it in atomically so scans never wait. A new DB queues a re-match of every stored SBOM. On startup, the DB is only checked if missing or older than 36 hours. |
 
-**Settings → System** shows the database build date, the next update and the last re-match, and has **Update DB now** and **Re-match all now** buttons. Agents need no vulnerability database.
+**Settings → Scanner and system** shows the database build date, the next update and the last re-match, and has **Update database** and **Match again** buttons. Agents need no vulnerability database.
 
 ## Server sizing
 

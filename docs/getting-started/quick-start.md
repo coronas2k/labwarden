@@ -38,7 +38,7 @@ ssh -L 8080:localhost:8080 <user>@<server-host>
 
 Don't sign in over plain HTTP from another machine: the admin password would cross your network unencrypted.
 
-On first start the server also downloads the Grype vulnerability database (about 3.4 GB). **Settings → System** shows the progress.
+On first start the server also downloads the Grype vulnerability database (about 3.4 GB). **Settings → Scanner and system** shows the progress.
 
 ## Step 3: Set up HTTPS
 
@@ -46,9 +46,9 @@ Serve the dashboard over HTTPS before you sign in from other machines or connect
 
 ## Step 4: Enroll your first host
 
-1. Open the dashboard at its HTTPS address, not `localhost`: the commands use the address in your browser. Then click **Add host** in the left sidebar.
+1. Open the dashboard at its HTTPS address, not `localhost`: the commands use the address in your browser. Then click **Add host** in the top bar.
 2. Choose the kind of host:
-   - **Linux VM or server:** scans the machine's packages and, if Docker is present, its running containers.
+   - **Linux machine:** scans the machine's packages and, if Docker is present, its running containers.
    - **Docker host:** scans running container images through the Docker socket.
    - **Docker Compose:** the same, through a read-only socket proxy. This is the recommended choice for Docker hosts.
 3. Create the enrollment token. LabWarden fills in the commands with your dashboard URL, the token and, for Linux, the installer checksum.
@@ -60,9 +60,9 @@ The panel confirms when the host has enrolled.
 
 Findings appear a few minutes after the first scan finishes:
 
-- **Overview** shows critical and high counts, known exploited vulnerabilities (CISA KEV), fix availability, end-of-life OS warnings, and your riskiest hosts.
-- **Vulnerabilities** lets you switch between per-CVE, per-remediation-package, per-host, and per-location views.
-- **Inventory** searches every installed package across live hosts, even packages with zero findings.
+- **Patch** groups fixable findings into concrete upgrades with copyable commands, separates unfixable findings by cause, and surfaces CISA KEV and end-of-life OS warnings.
+- **Findings** lets you switch between per-CVE, every place, per-host, per-file, and triage decision views.
+- **Packages** searches every installed package across live hosts, even packages with zero findings.
 - **Images** lists running container images and checks their upstream registries for newer builds or tags.
 
 ## Next steps

@@ -15,7 +15,7 @@ If Docker is installed on the machine, the same agent also scans the images of i
 
 ## 1. Create an enrollment token
 
-In the dashboard, open **Settings → Enrollment tokens** and create a token. Give it:
+In the dashboard, open **Settings → Enrollment** (or click **Add host** in the top bar) and create a token. Give it:
 
 - a **short expiry**, such as 1 hour or 24 hours, and
 - a **host limit** equal to the number of machines you are about to install.
@@ -24,16 +24,16 @@ The agent uses the token only once, to enroll. In return, the dashboard gives it
 
 ## 2. Download, check, run
 
-Copy the commands from **Settings → Connect a host → Linux VM**. The page fills in your dashboard address and the installer's checksum. They look like this:
+Copy the commands from **Add host → Linux machine**. The sheet fills in your dashboard address and the installer's checksum. They look like this:
 
 ```bash
 curl -fsSL -o lw-install.sh https://labwarden.example.lan/install.sh
-echo "<sha256 from Settings>  lw-install.sh" | sha256sum -c
+echo "<sha256 from Add host>  lw-install.sh" | sha256sum -c
 sudo LABWARDEN_URL=https://labwarden.example.lan LABWARDEN_TOKEN=<token> LABWARDEN_GROUP=homelab sh lw-install.sh
 ```
 
 1. The first line downloads the installer to a file. It does not run it.
-2. The second line checks the file against the checksum from Settings. If it prints anything other than `lw-install.sh: OK`, **stop**: the download is broken or was tampered with.
+2. The second line checks the file against the checksum from the dashboard. If it prints anything other than `lw-install.sh: OK`, **stop**: the download is broken or was tampered with.
 3. The third line runs the installer as root.
 
 The installer then:
@@ -52,7 +52,7 @@ If your dashboard's certificate comes from your own CA, or from Caddy's `tls int
 
 ```bash
 curl -fsSL --cacert ca.pem -o lw-install.sh https://labwarden.example.lan/install.sh
-echo "<sha256 from Settings>  lw-install.sh" | sha256sum -c
+echo "<sha256 from Add host>  lw-install.sh" | sha256sum -c
 sudo LABWARDEN_URL=https://labwarden.example.lan LABWARDEN_TOKEN=<token> \
   LABWARDEN_CA_FILE=./ca.pem sh lw-install.sh
 ```
@@ -100,7 +100,7 @@ sudo LABWARDEN_URL=https://labwarden.example.lan LABWARDEN_TOKEN=<token> \
 
 ## Checking that it works
 
-- **In the dashboard:** the host appears under **Hosts**, and each run is listed under **Scans**. Errors and warnings from the agent appear under **Logs**.
+- **In the dashboard:** the host appears under **Hosts**, and each run is listed under **Activity → All scans**. Errors and warnings from the agent appear under **Activity → Log**.
 - **On a systemd machine:**
 
   ```bash
@@ -115,7 +115,7 @@ A scan of a whole machine usually takes one to a few minutes.
 
 ## Changing settings or updating
 
-Copy the commands from **Settings → Connect a host → Linux VM → Update an installed Linux agent**. They look like this:
+Copy the update commands from **Settings → Enrollment**. They look like this:
 
 ```bash
 curl -fsSL -o lw-install.sh https://labwarden.example.lan/install.sh

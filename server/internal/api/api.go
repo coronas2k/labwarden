@@ -342,6 +342,16 @@ func qInt64(r *http.Request, key string) int64 {
 	return v
 }
 
+func qInt64List(r *http.Request, key string) []int64 {
+	var out []int64
+	for _, s := range qList(r, key) {
+		if v, err := strconv.ParseInt(s, 10, 64); err == nil && v > 0 {
+			out = append(out, v)
+		}
+	}
+	return out
+}
+
 func qList(r *http.Request, key string) []string {
 	var out []string
 	for _, v := range r.URL.Query()[key] {
@@ -349,6 +359,16 @@ func qList(r *http.Request, key string) []string {
 			if p = strings.TrimSpace(p); p != "" {
 				out = append(out, p)
 			}
+		}
+	}
+	return out
+}
+
+func qExactList(r *http.Request, key string) []string {
+	var out []string
+	for _, v := range r.URL.Query()[key] {
+		if v = strings.TrimSpace(v); v != "" {
+			out = append(out, v)
 		}
 	}
 	return out

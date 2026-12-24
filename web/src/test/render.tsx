@@ -1,9 +1,9 @@
 import type { ReactElement, ReactNode } from "react"
 import { MemoryRouter } from "react-router"
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query"
-import { ChakraProvider } from "@chakra-ui/react"
+import { ThemeProvider } from "next-themes"
 import { render, type RenderOptions } from "@testing-library/react"
-import { system } from "@/theme"
+import { TooltipProvider } from "@/components/ui/tooltip"
 
 export function createTestQueryClient() {
   return new QueryClient({
@@ -24,11 +24,13 @@ export function renderWithProviders(ui: ReactElement, options: RenderWithProvide
 
   function Wrapper({ children }: { children: ReactNode }) {
     return (
-      <ChakraProvider value={system}>
-        <QueryClientProvider client={queryClient}>
-          <MemoryRouter initialEntries={initialEntries}>{children}</MemoryRouter>
-        </QueryClientProvider>
-      </ChakraProvider>
+      <QueryClientProvider client={queryClient}>
+        <ThemeProvider attribute="class" defaultTheme="light" enableSystem={false}>
+          <TooltipProvider>
+            <MemoryRouter initialEntries={initialEntries}>{children}</MemoryRouter>
+          </TooltipProvider>
+        </ThemeProvider>
+      </QueryClientProvider>
     )
   }
 

@@ -1582,3 +1582,65 @@ func TestExportSBOMAbortsOnCorruptGzipMidStream(t *testing.T) {
 		t.Fatal("expected aborted HTTP transfer on corrupt gzip stream, got clean EOF")
 	}
 }
+
+func TestRepeatedGroupFilterPreservesCommas(t *testing.T) {
+	ts, st := newTestServer(t)
+	rep, err := grype.Parse(bytes.NewReader(fixture(t)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, h := range []struct{ name, grp string }{
+		{"comma-host", "prod,east"},
+		{"lab-host", "lab"},
+		{"other-host", "staging"},
+	} {
+		if _, err := st.IngestReport(context.Background(), store.IngestMeta{
+			Host: h.name, Kind: "vm", Group: h.grp, Target: "/", RunID: "r-" + h.name, Source: "agent",
+		}, rep); err != nil {
+			t.Fatal(err)
+		}
+	}
+	c := login(t, ts, testPassword)
+
+	// Single group containing a comma matches literally without splitting.
+	var findings struct {
+		Total int `json:"total"`
+		Items []struct {
+			Group string `json:"group"`
+		} `json:"items"`
+	}
+	if code := getJSON(t, c, ts.URL+"/api/v1/findings?group="+url.QueryEscape("prod,east"), &findings); code != http.StatusOK || findings.Total == 0 {
+		t.Fatalf("findings comma group: status=%d total=%d", code, findings.Total)
+	}
+	for _, it := range findings.Items {
+		if it.Group != "prod,east" {
+			t.Fatalf("unexpected group %q", it.Group)
+		}
+	}
+
+	// Repeated group params select multiple groups including one with a comma.
+	q := url.Values{"group": {"prod,east", "lab"}}.Encode()
+	var hosts struct {
+		Total int `json:"total"`
+		Items []struct {
+			Group string `json:"group"`
+		} `json:"items"`
+	}
+	if code := getJSON(t, c, ts.URL+"/api/v1/hosts?"+q, &hosts); code != http.StatusOK || hosts.Total != 2 {
+		t.Fatalf("hosts repeated group: status=%d total=%d, want 2", code, hosts.Total)
+	}
+
+	resp, err := c.Get(ts.URL + "/api/v1/vulnerabilities/export.csv?" + q)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	body, err := io.ReadAll(resp.Body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	csvText := string(body)
+	if !strings.Contains(csvText, `"prod,east"`) || !strings.Contains(csvText, ",lab,") || strings.Contains(csvText, ",staging,") {
+		t.Fatalf("export.csv did not match repeated comma+lab groups: %s", csvText)
+	}
+}

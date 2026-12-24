@@ -109,6 +109,7 @@ type FindingFilter struct {
 	VulnID   string
 	Location string // exact package path; "" = any
 	Group    string
+	Groups   []string
 	PkgType    string
 	PkgName    string
 	PkgVersion string
@@ -117,14 +118,24 @@ type FindingFilter struct {
 	Status   string
 }
 
+func splitCSV(s string) []string {
+	var out []string
+	for _, p := range strings.Split(s, ",") {
+		if p = strings.TrimSpace(p); p != "" {
+			out = append(out, p)
+		}
+	}
+	return out
+}
+
 func (f FindingFilter) apply(w *where) {
 	if f.Q != "" {
-		w.add(`(cf.vuln_id LIKE ? ESCAPE '\' OR cf.pkg_name LIKE ? ESCAPE '\' OR v.aliases LIKE ? ESCAPE '\' OR v.description LIKE ? ESCAPE '\')`,
-			like(f.Q), like(f.Q), like(f.Q), like(f.Q))
+		w.add(`(cf.vuln_id LIKE ? ESCAPE '\' OR cf.pkg_name LIKE ? ESCAPE '\' OR cf.host_name LIKE ? ESCAPE '\' OR cf.target_name LIKE ? ESCAPE '\' OR v.aliases LIKE ? ESCAPE '\' OR v.description LIKE ? ESCAPE '\')`,
+			like(f.Q), like(f.Q), like(f.Q), like(f.Q), like(f.Q), like(f.Q))
 	}
 	w.in("cf.severity", f.Severity)
 	if f.Fix != "" {
-		w.add("cf.fix_state = ?", f.Fix)
+		w.in("cf.fix_state", splitCSV(f.Fix))
 	}
 	if f.HostID > 0 {
 		w.add("cf.host_id = ?", f.HostID)
@@ -138,11 +149,13 @@ func (f FindingFilter) apply(w *where) {
 	if f.Location != "" {
 		w.add("cf.location = ?", f.Location)
 	}
-	if f.Group != "" {
+	if len(f.Groups) > 0 {
+		w.in("cf.grp", f.Groups)
+	} else if f.Group != "" {
 		w.add("cf.grp = ?", f.Group)
 	}
 	if f.PkgType != "" {
-		w.add("cf.pkg_type = ?", f.PkgType)
+		w.in("cf.pkg_type", splitCSV(f.PkgType))
 	}
 	if f.PkgName != "" {
 		w.add("cf.pkg_name = ?", f.PkgName)

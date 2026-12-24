@@ -1,4 +1,4 @@
-/* LabWarden documentation theme tokens (docs/brand/GUIDELINES.md & web/src/theme.ts).
+/* LabWarden documentation theme tokens (docs/brand/GUIDELINES.md & web/src/index.css).
  * Signal (#FF5A1F) is reserved strictly for the logo diamond and KEV markers;
  * never use it for accents, buttons, callouts, or hyperlinks.
  */
@@ -23,22 +23,22 @@
   --vp-c-divider: #e8e5df;
   --vp-c-gutter: #e8e5df;
 
-  /* Links stay blue so they read as links; inline code stays ink */
-  --vp-c-brand-1: #2a78d6;
-  --vp-c-brand-2: #1f64b8;
-  --vp-c-brand-3: #1b569e;
-  --vp-c-brand-soft: rgba(42, 120, 214, 0.12);
+  /* Global Teal accent (matches web/src/index.css --primary / --chosen); inline code stays ink */
+  --vp-c-brand-1: #0f766e;
+  --vp-c-brand-2: #0d625b;
+  --vp-c-brand-3: #0a4f4a;
+  --vp-c-brand-soft: #e2f1ef;
   --vp-code-color: #111418;
 
   --vp-button-brand-border: transparent;
   --vp-button-brand-text: #ffffff;
-  --vp-button-brand-bg: #111418;
+  --vp-button-brand-bg: #0f766e;
   --vp-button-brand-hover-border: transparent;
   --vp-button-brand-hover-text: #ffffff;
-  --vp-button-brand-hover-bg: #272d36;
+  --vp-button-brand-hover-bg: #0d625b;
   --vp-button-brand-active-border: transparent;
   --vp-button-brand-active-text: #ffffff;
-  --vp-button-brand-active-bg: #111418;
+  --vp-button-brand-active-bg: #0a4f4a;
 
   --vp-button-alt-border: #d5d1c9;
   --vp-button-alt-text: #111418;
@@ -70,21 +70,21 @@
   --vp-c-divider: #222730;
   --vp-c-gutter: #1f242c;
 
-  --vp-c-brand-1: #5ca2f5;
-  --vp-c-brand-2: #7ab5f8;
-  --vp-c-brand-3: #3987e5;
-  --vp-c-brand-soft: rgba(92, 162, 245, 0.14);
+  --vp-c-brand-1: #4fd1c5;
+  --vp-c-brand-2: #6ce0d5;
+  --vp-c-brand-3: #34b8ac;
+  --vp-c-brand-soft: #173032;
   --vp-code-color: #f4f5f7;
 
   --vp-button-brand-border: transparent;
-  --vp-button-brand-text: #111418;
-  --vp-button-brand-bg: #ffffff;
+  --vp-button-brand-text: #0d1619;
+  --vp-button-brand-bg: #4fd1c5;
   --vp-button-brand-hover-border: transparent;
-  --vp-button-brand-hover-text: #111418;
-  --vp-button-brand-hover-bg: #e5e7eb;
+  --vp-button-brand-hover-text: #0d1619;
+  --vp-button-brand-hover-bg: #6ce0d5;
   --vp-button-brand-active-border: transparent;
-  --vp-button-brand-active-text: #111418;
-  --vp-button-brand-active-bg: #ffffff;
+  --vp-button-brand-active-text: #0d1619;
+  --vp-button-brand-active-bg: #34b8ac;
 
   --vp-button-alt-border: #2e3540;
   --vp-button-alt-text: #f4f5f7;
@@ -113,15 +113,15 @@
   }
 }
 
-/* Flat cards with hairline borders and 12 px radius (GUIDELINES.md section 8) */
+/* Flat cards with hairline borders and 4 px radius (GUIDELINES.md section 8) */
 .VPFeature {
-  border-radius: 12px;
+  border-radius: 4px;
   border: 1px solid var(--vp-c-border);
   box-shadow: none;
 }
 
 .VPButton {
-  border-radius: 8px;
+  border-radius: 4px;
 }
 
 /* Overview screenshot frame on the landing page */

@@ -4,7 +4,7 @@ LabWarden keeps the latest Syft JSON SBOM of every active target. You can search
 
 ## Fleet-wide package inventory
 
-The **Inventory** page (and `GET /api/v1/packages`) answers questions like *"Where is OpenSSL 3.0.x installed across all VMs and containers?"* or *"Which hosts run a specific npm or Python package?"*
+The **Packages** page (and `GET /api/v1/packages`) answers questions like *"Where is OpenSSL 3.0.x installed across all VMs and containers?"* or *"Which hosts run a specific npm or Python package?"*
 
 Each row aggregates by **package name, version, and ecosystem (`pkg_type`)**, showing:
 

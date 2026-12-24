@@ -15,19 +15,21 @@ describe("qs", () => {
     ).toBe("")
   })
 
-  it("serializes strings, numbers including zero, true, and non-empty arrays", () => {
+  it("serializes strings, numbers including zero, true, and repeated array parameters", () => {
     const out = qs({
       q: "openssl",
       page: 0,
       kev: true,
       severity: ["Critical", "High"],
+      group: ["prod,east", "lab"],
     })
     const params = new URLSearchParams(out.slice(1))
     expect(out.startsWith("?")).toBe(true)
     expect(params.get("q")).toBe("openssl")
     expect(params.get("page")).toBe("0")
     expect(params.get("kev")).toBe("true")
-    expect(params.get("severity")).toBe("Critical,High")
+    expect(params.getAll("severity")).toEqual(["Critical", "High"])
+    expect(params.getAll("group")).toEqual(["prod,east", "lab"])
   })
 })
 

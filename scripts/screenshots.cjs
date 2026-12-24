@@ -34,50 +34,62 @@ async function main() {
   const scan = (await json("/api/v1/scans?size=1")).items?.[0]
 
   let routes = [
-    ["overview", "/"],
-    ["vulnerabilities", "/vulnerabilities"],
-    ["findings", "/vulnerabilities?view=findings"],
-    ["packages", "/vulnerabilities?view=packages"],
-    ["exceptions", "/vulnerabilities?view=triaged"],
+    ["patch", "/"],
+    ["patch-wait", "/?view=wait"],
+    ["findings", "/findings"],
+    ["findings-places", "/findings?view=places"],
+    ["findings-hosts", "/findings?view=hosts"],
+    ["findings-locations", "/findings?view=locations"],
+    ["exceptions", "/findings?view=exceptions"],
     ["hosts", "/hosts"],
     ["images", "/images"],
-    ["inventory", "/inventory"],
-    ["scans", "/scans"],
-    ["logs", "/logs"],
+    ["packages", "/packages"],
+    ["activity", "/activity"],
+    ["scans", "/activity/scans"],
+    ["logs", "/activity/logs"],
     ["settings", "/settings"],
     ["add-host", "/hosts?sheet=add-host"],
-    ["add-image", "/settings?sheet=add-image"],
+    ["add-image", "/settings/registry?sheet=add-image"],
   ]
-  if (host) routes.push(["host", `/hosts/${host.id}`], ["host-targets", `/hosts/${host.id}?tab=targets`], ["host-edit", `/hosts/${host.id}?sheet=edit`])
+  if (host) routes.push(["host", `/hosts/${host.id}`], ["host-scans", `/hosts/${host.id}?tab=scans`])
   if (dockerHost) routes.push(["host-images", `/hosts/${dockerHost.id}?tab=images`])
-  if (vuln) routes.push(["vulnerability", `/vulnerabilities/${encodeURIComponent(vuln.id)}`], ["triage", `/vulnerabilities/${encodeURIComponent(vuln.id)}?sheet=triage`])
-  if (scan) routes.push(["scan-diff", `/scans?sheet=diff&scan=${scan.id}`])
+  if (vuln) routes.push(["finding", `/findings/${encodeURIComponent(vuln.id)}`])
+  if (scan) routes.push(["scan-diff", `/activity/scans?sheet=diff&scan=${scan.id}`])
   const only = (process.env.ROUTES || "").split(",").filter(Boolean)
   if (only.length) routes = routes.filter(([name]) => only.includes(name))
 
+  const errors = []
   const browser = await chromium.launch()
   for (const scheme of SCHEMES) {
     for (const width of WIDTHS) {
       const ctx = await browser.newContext({ viewport: { width, height: HEIGHT }, colorScheme: scheme })
       const page = await ctx.newPage()
-      page.on("pageerror", (e) => console.error(`page error: ${e.message}`))
+      await page.addInitScript((s) => localStorage.setItem("theme", s), scheme)
+      page.on("pageerror", (e) => {
+        console.error(`page error (${scheme} ${width}px): ${e.message}`)
+        errors.push(`pageerror: ${e.message}`)
+      })
+      page.on("console", (msg) => {
+        if (msg.type() === "error" && /Content Security Policy|CSP/i.test(msg.text())) {
+          console.error(`CSP error (${scheme} ${width}px): ${msg.text()}`)
+          errors.push(`csp: ${msg.text()}`)
+        }
+      })
       for (const [name, path] of routes) {
         await page.goto(BASE + path, { waitUntil: "networkidle" })
-        // Data has arrived once no skeleton or spinner is left; then let the
-        // chart and overlay animations finish.
+        // Data has arrived once no skeleton is left; then let animations settle.
         await page
-          .waitForFunction(() => !document.querySelector(".chakra-skeleton, .chakra-spinner"), null, { timeout: 15000 })
+          .waitForFunction(() => !document.querySelector('[data-slot="skeleton"]'), null, { timeout: 15000 })
           .catch(() => console.error(`${name}: still loading after 15 s`))
-        await page.waitForTimeout(900)
-        // The content sheet (<main>) is the scroll container: grow the window
-        // until the whole page is in view.
+        await page.waitForTimeout(700)
+        // Grow the viewport if the main scroll container overflows vertically.
         const hidden = await page.evaluate(() => {
           const m = document.querySelector("main")
           return m ? m.scrollHeight - m.clientHeight : 0
         })
         if (hidden > 0) {
           await page.setViewportSize({ width, height: HEIGHT + hidden })
-          await page.waitForTimeout(300)
+          await page.waitForTimeout(250)
         }
         await page.screenshot({ path: `/out/${name}-${scheme}-${width}.png`, fullPage: true })
         if (hidden > 0) await page.setViewportSize({ width, height: HEIGHT })
@@ -87,6 +99,10 @@ async function main() {
     }
   }
   await browser.close()
+  if (errors.length) {
+    console.error(`Failed with ${errors.length} runtime/CSP error(s)`)
+    process.exit(1)
+  }
 }
 
 main().catch((e) => {

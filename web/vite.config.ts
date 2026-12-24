@@ -1,12 +1,17 @@
+import tailwindcss from '@tailwindcss/vite'
 import react from '@vitejs/plugin-react'
 import { defineConfig } from 'vite'
 
 export default defineConfig({
-  plugins: [react()],
+  plugins: [react(), tailwindcss()],
   resolve: { tsconfigPaths: true },
   server: {
     host: true,
-    proxy: { '/api': process.env.LABWARDEN_API ?? 'http://localhost:8080' },
+    proxy: {
+      '/api': process.env.LABWARDEN_API ?? 'http://localhost:8080',
+      '/install.sh': process.env.LABWARDEN_API ?? 'http://localhost:8080',
+      '/agent': process.env.LABWARDEN_API ?? 'http://localhost:8080',
+    },
   },
   build: {
     chunkSizeWarningLimit: 600,

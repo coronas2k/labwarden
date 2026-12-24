@@ -31,14 +31,14 @@ There are four kinds of secret, each with a narrow job:
 
 **A password is required.** The admin password must have at least 12 characters, and the placeholder `change-me` is rejected. If you don't set `LABWARDEN_ADMIN_PASSWORD`, the server generates a random one on first start. It stores it in the data volume as `admin-password`, readable only by the server (mode 0600), and never writes it to the log. Unlike a password in `.env`, it does not appear in `docker inspect`. Show it with `docker compose exec labwarden cat /data/admin-password`. If you set your own password, the server deletes the generated file. If you really want an open dashboard on a network you fully trust, you have to say so with `LABWARDEN_AUTH_DISABLED=true`, and the server repeats a warning about it every hour.
 
-**Guessing is slowed down.** After 5 wrong passwords from one address, that address is locked out, and the lockout grows by 30 seconds with each further failure. The server also counts failures across *all* addresses. If more than 30 fail within 10 minutes, addresses that have already failed are paused, and the event appears under **Logs**. You can still sign in from an address that hasn't failed. This stops an attacker from spreading guesses over many addresses.
+**Guessing is slowed down.** After 5 wrong passwords from one address, that address is locked out, and the lockout grows by 30 seconds with each further failure. The server also counts failures across *all* addresses. If more than 30 fail within 10 minutes, addresses that have already failed are paused, and the event appears under **Activity → Log**. You can still sign in from an address that hasn't failed. This stops an attacker from spreading guesses over many addresses.
 
 **Your real address is used, not one a client claims.** Requests can carry an `X-Forwarded-For` header that names an address, and anyone can forge it. LabWarden ignores it unless the request comes from a reverse proxy you listed in `LABWARDEN_TRUSTED_PROXIES`, so the lockout can't be dodged by inventing addresses. If a listed proxy sends an entry that is not an IP address, LabWarden uses the proxy's own address and logs a warning naming the proxy, at most once an hour per proxy.
 
 **Sessions live on the server and can be ended.** Signing in creates a session that the server tracks. It ends:
 - when you sign out
 - after 24 hours without use, and after 7 days in any case
-- for every session at once when you click **Settings → Sign out all sessions**, or change the admin password
+- for every session at once when you click **Sign out everywhere** under **Settings → Scanner and system**, or change the admin password
 
 **The session cookie is locked down.**
 - Page scripts cannot read it.
@@ -80,7 +80,7 @@ With `LABWARDEN_METRICS=bearer` the dashboard exposes a Prometheus text expositi
 
 ### Enrollment: one token to join, one credential per host
 
-1. In **Settings → Enrollment tokens** you create a token. It expires after 1 hour, 24 hours (the default), 7 days, or never, and can be limited to a number of hosts.
+1. In **Settings → Enrollment** you create a token. It expires after 1 hour, 24 hours (the default), 7 days, or never, and can be limited to a number of hosts.
 2. The installer gives the token to the agent, and the agent uses it once to *enroll*. The dashboard answers with a new **host credential** bound to that host's name.
 3. From then on the agent uses only its credential. The token isn't needed any more, and revoking it doesn't affect hosts that already enrolled.
 
@@ -102,7 +102,7 @@ A Docker agent also lists its running containers for the Images page: each conta
 ### The dashboard asks registries about running images
 
 To tell you when a running image is out of date, the dashboard asks container registries about each image: one list of the tags and one short `HEAD` request per running tag, once a day by default. Image names come from agents, so a compromised host could report a made-up image on an internal address and try to make the dashboard call it. To prevent that:
-- **Only allowed registries are asked.** The allowlist holds the well-known public registries (Docker Hub, GitHub, Quay, LinuxServer, Google, Kubernetes, Microsoft, Amazon ECR Public), any you add with `LABWARDEN_IMAGE_REGISTRIES`, and those you gave credentials for. Other images stay *Not checked* and cause no request at all.
+- **Only allowed registries are asked.** The allowlist holds the well-known public registries (Docker Hub, GitHub, Quay, LinuxServer, Google, Kubernetes, Microsoft, Amazon ECR Public), any you add with `LABWARDEN_IMAGE_REGISTRIES`, and those you gave credentials for. Other images stay *Not compared yet* and cause no request at all.
 - **Every request is checked, not just the first.** A redirect to a host that is not allowed is refused, and a registry's token server is allowed only because an allowed registry named it.
 - **Credentials go only to their own registry.** They come from a read-only Docker `config.json` you mount, or from `SYFT_REGISTRY_AUTH_*` settings. They are never stored in the database, shown in the UI or logged; Settings shows only which registries have them.
 - **It backs off.** One request runs at a time, each with a 20-second limit. A rate limit stops the check of that repository until the next round instead of retrying.
@@ -111,7 +111,7 @@ To tell you when a running image is out of date, the dashboard asks container re
 
 ### OS support dates are matched locally
 
-By default the server downloads support dates weekly from `https://endoflife.date/api/v1/products/`. It requests a fixed list of products, regardless of what you run. No agent data, host names or credentials go into those requests. The server refuses redirects and limits each response to 16 MiB and each request to 20 seconds. If a refresh fails, you get a warning in Logs and keep the last good dates.
+By default the server downloads support dates weekly from `https://endoflife.date/api/v1/products/`. It requests a fixed list of products, regardless of what you run. No agent data, host names or credentials go into those requests. The server refuses redirects and limits each response to 16 MiB and each request to 20 seconds. If a refresh fails, you get a warning under **Activity → Log** and keep the last good dates.
 
 For an air-gapped install, set `LABWARDEN_EOL_CHECK=false`. This stops all connections to endoflife.date, including work queued before a restart. The server uses its embedded snapshot unless a newer date is cached for that release. You can check dataset freshness at `GET /api/v1/eol` with a session or read-only token.
 
@@ -125,13 +125,13 @@ Vulnerability data includes reference links. LabWarden keeps only `http` and `ht
 
 The installer runs as root, so it checks everything it downloads:
 
-1. **Check the installer before running it.** The commands in Settings download `install.sh` to a file, check it against the SHA-256 shown on that page, and only then run it. Don't pipe `curl` into `sudo sh`.
+1. **Check the installer before running it.** The commands in **Add host** (and **Settings → Enrollment** for updates) download `install.sh` to a file, check it against the SHA-256 shown there, and only then run it. Don't pipe `curl` into `sudo sh`.
 2. **Syft is verified.** The installer downloads the exact Syft release LabWarden is pinned to and checks it against SHA-256 checksums built into the installer, for both amd64 and arm64. It runs no remote install script.
 3. **The agent script is verified.** The dashboard writes the agent script's checksum into the installer it serves, and the installer refuses a download that doesn't match.
 4. **Your settings are validated.** Before writing any configuration, the installer rejects odd values: a URL that isn't http(s), a token with unexpected characters, or a schedule containing extra lines. Values such as a group name with a quote in it are safely quoted.
 5. **Unexpected answers stop the download.** If the dashboard answers with a redirect or an error, the installer stops with a clear message instead of saving whatever came back.
 
-> **Note:** over plain http, the checksum in Settings comes from the same server as the installer. It catches a broken download, but not an attacker on your network who can change both. Use HTTPS (below) for that protection.
+> **Note:** over plain http, the checksum shown in the dashboard comes from the same server as the installer. It catches a broken download, but not an attacker on your network who can change both. Use HTTPS (below) for that protection.
 
 ## What the agent does on your host
 
@@ -162,11 +162,11 @@ You have two options:
 
 ## Docker access
 
-Access to the Docker socket is effectively root on that host, even when it is mounted read-only. To limit this, a Docker agent can read Docker through a **socket proxy** instead of the socket itself. The Compose snippet in Settings sets this up with `tecnativa/docker-socket-proxy`, allowing only reading containers and images (`CONTAINERS=1 IMAGES=1 POST=0`). Point the agent at it with `LABWARDEN_DOCKER_URL`.
+Access to the Docker socket is effectively root on that host, even when it is mounted read-only. To limit this, a Docker agent can read Docker through a **socket proxy** instead of the socket itself. The Compose snippet in **Add host → Docker Compose** sets this up with `tecnativa/docker-socket-proxy`, allowing only reading containers and images (`CONTAINERS=1 IMAGES=1 POST=0`). Point the agent at it with `LABWARDEN_DOCKER_URL`.
 
 ## The containers themselves
 
-The shipped `docker-compose.yml` runs the dashboard this way. The Docker agent in the Compose snippet from Settings runs the same way:
+The shipped `docker-compose.yml` runs the dashboard this way. The Docker agent in the Compose snippet from **Add host → Docker Compose** runs the same way:
 - with a **read-only root filesystem** (only the data volume and a small `/tmp` are writable)
 - with **no Linux capabilities**. The agent keeps one, `DAC_OVERRIDE`, so it can unpack container filesystems.
 - with **no-new-privileges**, so nothing inside can gain privileges
@@ -190,7 +190,7 @@ The dashboard runs as an unprivileged user (uid 10001).
 6. Use the socket proxy for Docker agents.
 7. Give registry credentials read access only.
 8. If a host is compromised or retired, delete it or click **Reset credential**, and revoke the token that enrolled it.
-9. Look at **Logs** now and then for refused logins and rejected agent requests.
+9. Look at **Activity → Log** now and then for refused logins and rejected agent requests.
 
 ## Known limitations
 

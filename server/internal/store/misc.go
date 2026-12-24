@@ -48,12 +48,8 @@ func (s *Store) ListEvents(ctx context.Context, f EventFilter, p Page) (*List[Ev
 	p.norm()
 	var w where
 	w.in("level", f.Level)
-	if f.Source != "" {
-		w.add("source = ?", f.Source)
-	}
-	if f.Host != "" {
-		w.add("host = ?", f.Host)
-	}
+	w.in("source", splitCSV(f.Source))
+	w.in("host", splitCSV(f.Host))
 	if f.RunID != "" {
 		w.add("run_id = ?", f.RunID)
 	}

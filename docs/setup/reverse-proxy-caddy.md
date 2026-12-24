@@ -133,7 +133,7 @@ The CA certificate is valid for 10 years. The certificates Caddy issues from it 
 
 1. Open `https://labwarden.example.lan` and sign in. The browser should show a valid certificate, without a warning.
 2. Sign out, then sign in once with a **wrong** password on purpose.
-3. Sign in properly and open **Logs**. You should see `failed admin login from <your computer's address>`.
+3. Sign in properly and open **Activity → Log**. You should see `failed admin login from <your computer's address>`.
 
    If it names a Docker address instead, such as `172.30.0.10` or `172.18.0.3`, the dashboard doesn't trust Caddy: check that `LABWARDEN_TRUSTED_PROXIES` matches the fixed address in the override file, and that `docker compose down` and `up -d` were run after adding it.
 

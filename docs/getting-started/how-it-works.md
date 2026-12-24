@@ -22,7 +22,7 @@ Docker host (agent container) ───────────┘              
 
 1. **Linux agent:** runs every 6 hours from a sandboxed `systemd` timer, or from cron on systems without systemd. It scans `/` by default and, if Docker is present, the running containers.
 2. **Docker agent:** runs as a container and scans the image of every running container. It also reports the container list shown on the **Images** page. With the Compose setup, it reaches Docker through a read-only socket proxy.
-3. **Central registry scans:** added under **Settings → Central registry scans**. The server scans a registry image on a schedule, without an agent.
+3. **Central registry scans:** added under **Settings → Registry scans**. The server scans a registry image on a schedule, without an agent.
 
 ## Daily re-matching
 
@@ -30,8 +30,8 @@ The server keeps the latest SBOM of every target. Each day at `LABWARDEN_DB_UPDA
 
 ## Host status
 
-- **Stale:** the host has not reported for more than 2.5 times its scan interval.
-- **Failing:** the last run ended in an error.
+- **Silent (`stale`):** the host has not reported for more than 2.5 times its scan interval.
+- **Scan fails (`failing`):** the last run ended in an error.
 
 ## Security at a glance
 

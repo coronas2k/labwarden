@@ -451,6 +451,14 @@ func TestPackageInventory(t *testing.T) {
 		len(got.Items[0].Targets) != 2 || got.Items[0].Targets[0].HostName != "west" {
 		t.Fatalf("filtered = %+v, %v", got, err)
 	}
+	multi, err := s.ListPackages(ctx, PackageFilter{PkgType: "deb,rpm", Groups: []string{"west", "east"}}, Page{})
+	if err != nil || multi.Total != 3 {
+		t.Fatalf("multi pkg_type+group = %+v, %v; want total 3", multi, err)
+	}
+	byHostIDs, err := s.ListPackages(ctx, PackageFilter{HostIDs: []int64{got.Items[0].Targets[0].HostID}}, Page{})
+	if err != nil || byHostIDs.Total != 3 || byHostIDs.Items[0].Hosts != 1 {
+		t.Fatalf("multi host_ids = %+v, %v", byHostIDs, err)
+	}
 }
 
 func TestPackageExactLookupPlan(t *testing.T) {
@@ -1402,6 +1410,111 @@ func TestFindingFilterNewDaysAndPkgName(t *testing.T) {
 	}
 }
 
+func TestFindingFilterQueryMatchesHostAndTarget(t *testing.T) {
+	ctx := context.Background()
+	s := openTest(t)
+	if _, err := s.IngestReport(ctx, IngestMeta{Host: "alpha-edge", Kind: "vm", Target: "/srv/api"}, fixture(t, "app-dir.json")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.IngestReport(ctx, IngestMeta{Host: "beta-db", Kind: "vm", Target: "/var/data"}, fixture(t, "app-dir.json")); err != nil {
+		t.Fatal(err)
+	}
+
+	byHost, err := s.ListFindings(ctx, FindingFilter{Q: "alpha-edge"}, Page{Size: 500})
+	if err != nil || byHost.Total == 0 {
+		t.Fatalf("Q=alpha-edge: total=%d err=%v", byHost.Total, err)
+	}
+	for _, r := range byHost.Items {
+		if r.HostName != "alpha-edge" {
+			t.Fatalf("Q=alpha-edge returned host %q", r.HostName)
+		}
+	}
+
+	byTarget, err := s.ListFindings(ctx, FindingFilter{Q: "/var/data"}, Page{Size: 500})
+	if err != nil || byTarget.Total == 0 {
+		t.Fatalf("Q=/var/data: total=%d err=%v", byTarget.Total, err)
+	}
+	for _, r := range byTarget.Items {
+		if r.TargetName != "/var/data" {
+			t.Fatalf("Q=/var/data returned target %q", r.TargetName)
+		}
+	}
+
+	var streamed int
+	if err := s.StreamFindings(ctx, FindingFilter{Q: "alpha-edge"}, Page{}, func(r FindingRow) error {
+		if r.HostName != "alpha-edge" {
+			t.Fatalf("StreamFindings Q=alpha-edge returned host %q", r.HostName)
+		}
+		streamed++
+		return nil
+	}); err != nil || streamed != byHost.Total {
+		t.Fatalf("StreamFindings Q=alpha-edge: count=%d want=%d err=%v", streamed, byHost.Total, err)
+	}
+}
+
+func TestFindingFilterMultiSelectGroupPkgTypeAndFix(t *testing.T) {
+	ctx := context.Background()
+	s := openTest(t)
+	if _, err := s.IngestReport(ctx, IngestMeta{Host: "h-edge", Kind: "vm", Group: "edge", Target: "/"}, fixture(t, "app-dir.json")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.IngestReport(ctx, IngestMeta{Host: "h-core", Kind: "vm", Group: "core", Target: "/"}, fixture(t, "alpine312.json")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.IngestReport(ctx, IngestMeta{Host: "h-lab", Kind: "vm", Group: "lab", Target: "/"}, fixture(t, "app-dir.json")); err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err := s.IngestReport(ctx, IngestMeta{Host: "h-comma", Kind: "vm", Group: "prod,east", Target: "/"}, fixture(t, "app-dir.json")); err != nil {
+		t.Fatal(err)
+	}
+
+	multiGrp, err := s.ListFindings(ctx, FindingFilter{Groups: []string{"edge", "core"}}, Page{Size: 500})
+	if err != nil || multiGrp.Total == 0 {
+		t.Fatalf("Groups=[edge core]: total=%d err=%v", multiGrp.Total, err)
+	}
+	seenGrp := map[string]bool{}
+	for _, r := range multiGrp.Items {
+		if r.Group != "edge" && r.Group != "core" {
+			t.Fatalf("unexpected group %q", r.Group)
+		}
+		seenGrp[r.Group] = true
+	}
+	if !seenGrp["edge"] || !seenGrp["core"] {
+		t.Fatalf("expected both edge and core groups, got %v", seenGrp)
+	}
+
+	commaGrp, err := s.ListFindings(ctx, FindingFilter{Groups: []string{"prod,east"}}, Page{Size: 500})
+	if err != nil || commaGrp.Total == 0 {
+		t.Fatalf("Groups=[prod,east]: total=%d err=%v", commaGrp.Total, err)
+	}
+	for _, r := range commaGrp.Items {
+		if r.Group != "prod,east" {
+			t.Fatalf("unexpected group %q for literal comma filter", r.Group)
+		}
+	}
+
+	multiPkg, err := s.ListFindings(ctx, FindingFilter{PkgType: "npm,apk"}, Page{Size: 500})
+	if err != nil || multiPkg.Total == 0 {
+		t.Fatalf("PkgType=npm,apk: total=%d err=%v", multiPkg.Total, err)
+	}
+	for _, r := range multiPkg.Items {
+		if r.PkgType != "npm" && r.PkgType != "apk" {
+			t.Fatalf("unexpected pkg_type %q", r.PkgType)
+		}
+	}
+
+	multiFix, err := s.ListFindings(ctx, FindingFilter{Fix: "not-fixed,wont-fix,unknown"}, Page{Size: 500})
+	if err != nil {
+		t.Fatalf("Fix multi: %v", err)
+	}
+	for _, r := range multiFix.Items {
+		if r.FixState == "fixed" {
+			t.Fatalf("unexpected fixed state in unfixable filter")
+		}
+	}
+}
+
 func TestListVulnPackages(t *testing.T) {
 	ctx := context.Background()
 	s := openTest(t)
@@ -2184,6 +2297,38 @@ func TestPruneEvents(t *testing.T) {
 	list, err = st.ListEvents(ctx, EventFilter{}, Page{Size: 20})
 	if err != nil || list.Total != 0 {
 		t.Fatalf("after PruneEvents(0): total=%d err=%v", list.Total, err)
+	}
+}
+
+func TestListEventsAndScansMultiSelect(t *testing.T) {
+	ctx := t.Context()
+	st := openTest(t)
+	for _, ev := range []Event{
+		{Level: "error", Source: "agent", Host: "web-01", Message: "m1"},
+		{Level: "warn", Source: "scanner", Host: "db-01", Message: "m2"},
+		{Level: "info", Source: "auth", Host: "cache-01", Message: "m3"},
+	} {
+		if err := st.AddEvent(ctx, ev); err != nil {
+			t.Fatal(err)
+		}
+	}
+	evList, err := st.ListEvents(ctx, EventFilter{Source: "agent,scanner", Host: "web-01,db-01"}, Page{Size: 20})
+	if err != nil || evList.Total != 2 {
+		t.Fatalf("ListEvents CSV filter: total=%d err=%v", evList.Total, err)
+	}
+
+	for _, src := range []string{"agent", "server"} {
+		if _, err := st.IngestReport(ctx, IngestMeta{Host: "web-01", Kind: "vm", Group: "prod", Target: "/", Source: src}, fixture(t, "alpine312.json")); err != nil {
+			t.Fatal(err)
+		}
+	}
+	scans, err := st.ListScans(ctx, ScanFilter{Source: "agent,server"}, Page{Size: 20})
+	if err != nil || scans.Total != 2 {
+		t.Fatalf("ListScans CSV source: total=%d err=%v", scans.Total, err)
+	}
+	onlyAgent, err := st.ListScans(ctx, ScanFilter{Source: "agent"}, Page{Size: 20})
+	if err != nil || onlyAgent.Total != 1 {
+		t.Fatalf("ListScans single source: total=%d err=%v", onlyAgent.Total, err)
 	}
 }
 
