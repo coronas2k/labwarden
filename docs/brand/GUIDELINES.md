@@ -42,7 +42,7 @@ The CMYK and Pantone values are starting points. Check them against a printed sw
 - black on white
 - white on any dark photo or colour
 
-Keep Signal for the alert light only. Don't colour the tower orange. Signal pairs naturally with the product UI: use the same diamond as the marker for critical and KEV findings.
+Keep Signal for the alert light only. Don't colour the tower orange. Signal pairs naturally with the product UI: use the same diamond as the marker for known-exploited (KEV) findings.
 
 ## 5. Typography
 - **Wordmark:** custom squared capitals, drawn as outlines (no font needed and no font licence involved). "LAB" is set lighter and "WARDEN" heavier, so the compound name reads even in one colour. Never retype it in a font.
@@ -87,10 +87,10 @@ The dashboard uses the same palette as the logo. The tokens live in `web/src/ind
 |---|---|---|---|
 | `background` | White | Ink (`#111418`) | Top bar, main workspace canvas, tables |
 | `muted` | Warm stone (`#F4F2EE`) | `#1B2026` | Left filter rail, right-hand inspector pane, login page |
-| `chosen` | Soft teal (`rgba(15, 118, 110, 0.08)`) | `rgba(45, 212, 191, 0.14)` | Selected rows and active queue items |
+| `chosen` | Soft teal (`#E2F1EF`) | `#173032` | Selected rows and active queue items |
 | `code` | White | Ink (`#111418`) | Command boxes inside inspectors and settings |
-| `primary` | Teal (`#0F766E`) | Bright teal (`#2DD4BF`) | Primary buttons, links, active nav indicator, checkboxes and focus rings |
-| `muted-foreground` | Slate | `#98A1AD` | Secondary text |
+| `primary` | Teal (`#0F766E`) | Bright teal (`#4FD1C5`) | Primary buttons, links, active nav indicator, checkboxes and focus rings |
+| `muted-foreground` | Slate (`#5D6673`) | `#98A1AD` | Secondary text |
 
 - Edge-to-edge flat planes: the top bar sits flush with a bottom hairline above the left filter rail (`muted`), main workspace (`background`) and right-hand inspector (`muted`). No outer card frames or drop shadows on panes.
 - Corners: crisp 4 px (`rounded`) for controls, inputs, code boxes, dialogs and popovers; 3 px for matrix tiles.

@@ -113,7 +113,7 @@ gh attestation verify oci://ghcr.io/coronas2k/labwarden-agent@sha256:<digest> --
 Hosts running an older agent version are flagged in the **Hosts** view.
 
 - **Linux VMs:** Copy the update commands from **Settings → Enrollment** (download `install.sh`, verify SHA-256, run `sudo sh lw-install.sh`). Current installers preserve `/etc/labwarden/agent.env` and require no enrollment token on an already enrolled host.
-- **Docker hosts:** Update the pinned `ghcr.io/coronas2k/labwarden-agent:<tag>@sha256:<digest>` image in your agent's `compose.yaml` from **Settings → Enrollment** (or **Add host** → Docker Compose), then run `docker compose pull && docker compose up -d`.
+- **Docker hosts:** Update the pinned `ghcr.io/coronas2k/labwarden-agent:<tag>@sha256:<digest>` image in your agent's `compose.yaml` from **Add host → Docker Compose** (or copy the `docker run` update command from **Settings → Enrollment**), then run `docker compose pull && docker compose up -d`.
 
 ## Notes for older versions
 

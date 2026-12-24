@@ -48,7 +48,7 @@ services:
     # No "ports:" here: only the agent, on this Compose network, can reach the proxy.
 
   labwarden-agent:
-    # Release tag + multi-arch index digest. The Settings snippet always has
+    # Release tag + multi-arch index digest. The Add host snippet always has
     # the one that matches your dashboard.
     image: ghcr.io/coronas2k/labwarden-agent:0.6.0@sha256:9e442e6a7a648484376054db61bb750789b0acfed4a9612e472e4a81549cdb7f
     restart: unless-stopped
@@ -122,7 +122,7 @@ Put the CA certificate next to `compose.yaml` as `ca.pem`, then add to the `labw
 
 ## Updating
 
-Set `image:` to the line from **Add host → Docker Compose** (or **Settings → Enrollment**) after you update the dashboard, then:
+Set `image:` to the line from **Add host → Docker Compose** after you update the dashboard, then:
 
 ```bash
 docker compose pull

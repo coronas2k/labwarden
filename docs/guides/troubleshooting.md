@@ -49,10 +49,10 @@ Never run both a Linux VM agent and a Docker agent under the same `LABWARDEN_HOS
 - Inspect queue backlog in **Settings → Scanner and system**. If your server has spare CPU and RAM (~115 MB per worker), raise `LABWARDEN_SCAN_WORKERS` slightly.
 - Spool files (up to 20 per host) re-send automatically on the next run once the server recovers.
 
-## Host is marked `stale` or `failing`
+## Host is marked `Silent` (`stale`) or `Scan fails` (`failing`)
 
-- **Stale:** The host has missed more than **2.5×** its reported `LABWARDEN_INTERVAL`. If you customized `LABWARDEN_SCHEDULE` or `LABWARDEN_CRON` on a Linux VM (for example to once daily), make sure `LABWARDEN_INTERVAL` matches (e.g. `86400`).
-- **Failing:** The agent's last run finished with `status=error`. Open **Activity → Log** filtered by that host name, or inspect local agent output:
+- **Silent (`stale`):** The host has missed more than **2.5×** its reported `LABWARDEN_INTERVAL`. If you customized `LABWARDEN_SCHEDULE` or `LABWARDEN_CRON` on a Linux VM (for example to once daily), make sure `LABWARDEN_INTERVAL` matches (e.g. `86400`).
+- **Scan fails (`failing`):** The agent's last run finished with `status=error`. Open **Activity → Log** filtered by that host name, or inspect local agent output:
   - systemd: `journalctl -u labwarden-agent -n 100`
   - cron: `tail -n 100 /var/log/labwarden-agent.log`
   - Docker agent: `docker compose logs --tail=100 labwarden-agent`
@@ -67,11 +67,11 @@ Never run both a Linux VM agent and a Docker agent under the same `LABWARDEN_HOS
 - Point `LABWARDEN_URL` directly at the `https://` address (not an `http://` URL that redirects to HTTPS).
 - For a private CA or Caddy `tls internal`, pass the CA certificate via `LABWARDEN_CA_FILE`.
 
-## Running images stay `Not checked`
+## Running images stay `Not compared yet`
 
 **Cause:** Either `LABWARDEN_IMAGE_CHECK=false`, the image's registry is not on the allowlist, or the image has no registry digest (for example, a locally built image).
 
 **Fix:**
-- Check **Settings → Scanner and system** under **Image updates** to verify checks are enabled and see the allowed registries.
+- Check **Settings → Scanner and system** under **Image checks** to verify checks are enabled and see the allowed registries.
 - Add private or self-hosted registries via `LABWARDEN_IMAGE_REGISTRIES` or mount credentials as described in [Private Registries](private-registries.md).
 - Click **Images → Check registries** to trigger an immediate sweep.

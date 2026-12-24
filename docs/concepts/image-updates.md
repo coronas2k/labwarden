@@ -28,7 +28,7 @@ Docker agents report the running containers of their host: name, image reference
 - **One request at a time**, with a 20-second timeout each.
 - **Graceful backoff:** Receiving HTTP `429` stops checking that repository until the next scheduled round.
 - After a restart, only repositories that are due are checked.
-- Clicking **Images → Check now** queues an immediate sweep of all eligible repositories.
+- Clicking **Images → Check registries** queues an immediate sweep of all eligible repositories.
 
 ## Registry allowlist
 

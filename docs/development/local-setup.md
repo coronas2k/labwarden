@@ -44,7 +44,7 @@ docker compose --profile testbed up -d --build
 | Script | Purpose |
 |---|---|
 | `scripts/go.sh <args…>` | Run any `go` command inside the pinned Go toolchain container matching `Dockerfile` |
-| `scripts/npm.sh <args…>` | Run any `npm` command inside `web/` in the pinned Node 24 container |
+| `scripts/npm.sh <args…>` | Run any `npm` command inside `web/` in the Node 24 container |
 | `scripts/docs.sh <args…>` | Run any `npm` command inside `docs/` (`scripts/docs.sh run dev` serves docs at `http://127.0.0.1:5173/labwarden/`) |
 | `scripts/gen-eol.sh` | Refresh the embedded `server/internal/eol/data/endoflife.json` snapshot |
 | `scripts/agent-bench.sh` | Reproduce Syft scan duration and memory measurements |
@@ -64,6 +64,6 @@ docker compose --profile testbed up -d --build
 
 Read [`docs/brand/GUIDELINES.md`](https://github.com/coronas2k/labwarden/blob/main/docs/brand/GUIDELINES.md) before modifying the UI or documentation theme:
 
-- Use the semantic CSS tokens in `web/src/index.css` (`background`, `card`, `muted-foreground`, `critical`, `signal`) rather than raw hex values.
+- Use the semantic CSS tokens in `web/src/index.css` (`background`, `muted`, `chosen`, `code`, `primary`, `muted-foreground`, `critical`, `signal`) rather than raw hex values.
 - Keep Signal orange (`#FF5A1F`) exclusively for the logo diamond and CISA KEV markers.
 - Never retype the **LabWarden** wordmark in a font — always use the SVG lockups or `brand.tsx` components.

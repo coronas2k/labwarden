@@ -30,8 +30,8 @@ The server keeps the latest SBOM of every target. Each day at `LABWARDEN_DB_UPDA
 
 ## Host status
 
-- **Stale:** the host has not reported for more than 2.5 times its scan interval.
-- **Failing:** the last run ended in an error.
+- **Silent (`stale`):** the host has not reported for more than 2.5 times its scan interval.
+- **Scan fails (`failing`):** the last run ended in an error.
 
 ## Security at a glance
 

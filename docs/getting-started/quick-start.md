@@ -48,7 +48,7 @@ Serve the dashboard over HTTPS before you sign in from other machines or connect
 
 1. Open the dashboard at its HTTPS address, not `localhost`: the commands use the address in your browser. Then click **Add host** in the top bar.
 2. Choose the kind of host:
-   - **Linux VM or server:** scans the machine's packages and, if Docker is present, its running containers.
+   - **Linux machine:** scans the machine's packages and, if Docker is present, its running containers.
    - **Docker host:** scans running container images through the Docker socket.
    - **Docker Compose:** the same, through a read-only socket proxy. This is the recommended choice for Docker hosts.
 3. Create the enrollment token. LabWarden fills in the commands with your dashboard URL, the token and, for Linux, the installer checksum.
@@ -61,7 +61,7 @@ The panel confirms when the host has enrolled.
 Findings appear a few minutes after the first scan finishes:
 
 - **Patch** groups fixable findings into concrete upgrades with copyable commands, separates unfixable findings by cause, and surfaces CISA KEV and end-of-life OS warnings.
-- **Findings** lets you switch between per-CVE, every place, per-host, per-file, and triage exception views.
+- **Findings** lets you switch between per-CVE, every place, per-host, per-file, and triage decision views.
 - **Packages** searches every installed package across live hosts, even packages with zero findings.
 - **Images** lists running container images and checks their upstream registries for newer builds or tags.
 
