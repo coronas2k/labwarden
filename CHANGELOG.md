@@ -1,5 +1,25 @@
 # Changelog
 
+## [0.7.0](https://github.com/coronas2k/labwarden/compare/v0.6.0...v0.7.0) (2026-12-24)
+
+
+### Features
+
+* share package storage, limit scan history and add online backups ([32b92b9](https://github.com/coronas2k/labwarden/commit/32b92b9bc6373c55992ea608d3d81228cb1cecaa))
+* **web:** replace dashboard with remediation-focused console ([820d540](https://github.com/coronas2k/labwarden/commit/820d540395472667cbec5732e00f3251c065fd44))
+
+
+### Bug Fixes
+
+* **server:** validate LABWARDEN_QUEUE_MAX and integer env settings ([51ca2ee](https://github.com/coronas2k/labwarden/commit/51ca2ee8a79da9af45a1035c339bccc5125c9ac2))
+* **sqlite:** harden DSN configuration, auth write contention, input bounds and shutdown checkpointing ([2fc6112](https://github.com/coronas2k/labwarden/commit/2fc6112f08bb471cfa8428253d6ddabf9126e417))
+
+
+### Performance
+
+* **store,api,jobs:** read-only snapshots, query optimizations, streaming CSV export, and River batching ([562abc1](https://github.com/coronas2k/labwarden/commit/562abc15b04148052e07cd6d4f384ec51e4cbb78))
+* **store:** decouple stats_daily refresh, add migration 14 indexes, and make triage/run-end atomic ([080f6b7](https://github.com/coronas2k/labwarden/commit/080f6b733d295f63fc1ee2cd2c0ae1535d5954f5))
+
 ## [0.6.0](https://github.com/coronas2k/labwarden/compare/v0.5.0...v0.6.0) (2026-12-16)
 
 
