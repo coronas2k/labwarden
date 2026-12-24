@@ -9,6 +9,7 @@ import { useStore } from "@/lib/store"
 import type { FindingRow, HostRow, ImageRow, SystemInfo, VulnRow } from "@/lib/api"
 import { ActivityPage } from "@/pages/activity"
 import { FindingsPage } from "@/pages/findings"
+import { HostPage } from "@/pages/host"
 import { HostsPage } from "@/pages/hosts"
 import { ImagesPage } from "@/pages/images"
 import { NotFoundPage } from "@/pages/not-found"
@@ -632,6 +633,89 @@ describe("Main console pages and Shell", () => {
     expect(screen.queryByText(/CVE-2026-7777/)).not.toBeInTheDocument()
     expect(exportLink.getAttribute("href")).toContain("status=ignored")
     expect(exportLink.getAttribute("href")).toContain("group=prod%2Ceast")
+  })
+
+  it("filters FindingsPage by First seen (30d/90d) and granular Fix state facets", async () => {
+    stubApi()
+    const user = userEvent.setup()
+    const now = Date.now()
+    const daysAgo = (d: number) => new Date(now - d * 86_400_000).toISOString()
+    const recentWontFix: FindingRow = {
+      ...FINDINGS[0],
+      id: 401,
+      vuln_id: "CVE-2026-4101",
+      fix_state: "wont-fix",
+      fix_versions: "",
+      first_seen: daysAgo(15),
+    }
+    const oldNotFixed: FindingRow = {
+      ...FINDINGS[1],
+      id: 402,
+      vuln_id: "CVE-2026-4102",
+      fix_state: "not-fixed",
+      fix_versions: "",
+      first_seen: daysAgo(60),
+    }
+    const extraVulns: VulnRow[] = [
+      { ...VULNS[0], id: "CVE-2026-4101", description: "Recent wont-fix issue" },
+      { ...VULNS[1], id: "CVE-2026-4102", description: "Older not-fixed issue" },
+    ]
+    const qc = createTestQueryClient()
+    qc.setQueryData(["model"], build([HOST], [IMAGE], [recentWontFix, oldNotFixed], extraVulns, new Map(), false))
+    qc.setQueryData(["system"], SYSTEM)
+
+    renderWithProviders(
+      <Routes>
+        <Route path="/findings/:id?" element={<FindingsPage />} />
+      </Routes>,
+      { queryClient: qc, initialEntries: ["/findings"] },
+    )
+
+    const rail = screen.getByRole("complementary", { name: "Filters" })
+    expect(screen.getByText(/CVE-2026-4101/)).toBeInTheDocument()
+    expect(screen.getByText(/CVE-2026-4102/)).toBeInTheDocument()
+
+    // First seen: New in 30 days narrows to the 15-day-old finding
+    const firstSeenTrigger = within(rail).getByRole("combobox", { name: "First seen" })
+    firstSeenTrigger.focus()
+    await user.keyboard("{ArrowDown}")
+    await user.click(await screen.findByRole("option", { name: "New in 30 days" }))
+    expect(screen.getByText(/CVE-2026-4101/)).toBeInTheDocument()
+    expect(screen.queryByText(/CVE-2026-4102/)).not.toBeInTheDocument()
+    const exportLink = screen.getByRole("link", { name: "Export as CSV" })
+    expect(exportLink.getAttribute("href")).toContain("new_days=30")
+
+    // Switch back to Any time, then select Won't fix in Fix state facet
+    firstSeenTrigger.focus()
+    await user.keyboard("{ArrowDown}")
+    await user.click(await screen.findByRole("option", { name: "Any time" }))
+    await user.click(within(rail).getByRole("checkbox", { name: /Filter fix state Will not be fixed/i }))
+    expect(screen.getByText(/CVE-2026-4101/)).toBeInTheDocument()
+    expect(screen.queryByText(/CVE-2026-4102/)).not.toBeInTheDocument()
+    expect(exportLink.getAttribute("href")).toContain("fix=wont-fix")
+  })
+
+  it("highlights Fixes tab for legacy /hosts/:id?tab=findings and preserves Packages scope on findings links", async () => {
+    stubApi()
+    const rHost = renderWithProviders(
+      <Routes>
+        <Route path="/hosts/:id" element={<HostPage />} />
+      </Routes>,
+      { queryClient: seededClient(), initialEntries: ["/hosts/1?tab=findings"] },
+    )
+    expect(screen.getByRole("link", { name: /^Fixes/ })).toHaveAttribute("aria-current", "page")
+    rHost.unmount()
+
+    renderWithProviders(
+      <Routes>
+        <Route path="/packages" element={<PackagesPage />} />
+      </Routes>,
+      { queryClient: seededClient(), initialEntries: ["/packages?group=prod&host_id=1"] },
+    )
+    const link = await screen.findByRole("link", { name: "See its findings" })
+    expect(link.getAttribute("href")).toContain("pkg_name=libssl3")
+    expect(link.getAttribute("href")).toContain("group=prod")
+    expect(link.getAttribute("href")).toContain("host_id=1")
   })
 
   it("summarizes scanner status across ready, scanning, updating, and error states", () => {

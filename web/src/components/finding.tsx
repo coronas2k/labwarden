@@ -336,6 +336,13 @@ const keyOf = (r: TriageRule) => (r.scope === "group" ? `group:${r.group}` : r.s
 /** One form for one vulnerability or many. With `rules`, it starts from the
  *  decision that is already there, so saving never drops a reason unseen. */
 const BULK_LIMIT = 200
+const EXPIRY_PRESETS: [string, string][] = [
+  ["never", "No end date"],
+  ["7", "In 7 days"],
+  ["30", "In 30 days"],
+  ["90", "In 90 days"],
+  ["custom", "Custom date"],
+]
 
 export function DecisionForm({ vulns, onDone, suggest = "ignored", rules = [] }: { vulns: Vuln[]; onDone?: () => void; suggest?: TriageStatus; rules?: TriageRule[] }) {
   const qc = useQueryClient()
@@ -346,14 +353,15 @@ export function DecisionForm({ vulns, onDone, suggest = "ignored", rules = [] }:
     const r = rules.find((x) => keyOf(x) === scope)
     if (r) {
       const keep = r.expires_at && !r.expired ? r.expires_at : ""
-      return { scope, status: r.status, note: r.note, day: keep ? keep.slice(0, 10) : "", rawExpiry: keep }
+      return { scope, status: r.status, note: r.note, preset: keep ? "custom" : "never", day: keep ? keep.slice(0, 10) : "", rawExpiry: keep }
     }
-    return { scope, status: suggest, note: "", day: "", rawExpiry: "" }
+    return { scope, status: suggest, note: "", preset: "never", day: "", rawExpiry: "" }
   }
   const [form, setForm] = useState(() => start(rules.length ? keyOf(rules.find((r) => !r.expired) ?? rules[0]) : "global"))
-  const { scope, status, note, day, rawExpiry } = form
+  const { scope, status, note, preset, day, rawExpiry } = form
   const put = (patch: Partial<typeof form>) => setForm((f) => ({ ...f, ...patch }))
   const [error, setError] = useState(false)
+  const [dayError, setDayError] = useState(false)
   const exists = rules.find((r) => keyOf(r) === scope)
   const hosts = [...new Map(vulns.flatMap((v) => v.hosts.map((h) => [h.id, h]))).values()]
   const groups = [...new Set(hosts.map((h) => h.group).filter(Boolean))]
@@ -362,7 +370,14 @@ export function DecisionForm({ vulns, onDone, suggest = "ignored", rules = [] }:
   const others = rules.filter((r) => !known.has(keyOf(r)))
   const needsReason = status === "ignored" || status === "false_positive"
   const today = new Date().toISOString().slice(0, 10)
-  const expires = rawExpiry || (day ? `${day}T23:59:59Z` : "")
+  const invalidCustom = preset === "custom" && (!day || (!rawExpiry && day < today))
+  const expires = rawExpiry
+    ? rawExpiry
+    : preset === "never"
+      ? ""
+      : preset === "custom"
+        ? (day ? `${day}T23:59:59Z` : "")
+        : `${new Date(Date.now() + Number(preset) * 86_400_000).toISOString().slice(0, 10)}T23:59:59Z`
   const save = useMutation({
     mutationFn: async () => {
       const [kind, target = ""] = scope.split(/:(.*)/s)
@@ -399,7 +414,7 @@ export function DecisionForm({ vulns, onDone, suggest = "ignored", rules = [] }:
       onSubmit={(e) => {
         e.preventDefault()
         if (needsReason && !note.trim()) { setError(true); return noteRef.current?.focus() }
-        if (day && !rawExpiry && day < today) return dayRef.current?.focus()
+        if (invalidCustom) { setDayError(true); return dayRef.current?.focus() }
         save.mutate()
       }}
     >
@@ -429,10 +444,22 @@ export function DecisionForm({ vulns, onDone, suggest = "ignored", rules = [] }:
           </Select>
         </div>
         <div className="grid gap-1.5">
-          <Label htmlFor={`${uid}-day`}>Ends on</Label>
-          <Input ref={dayRef} id={`${uid}-day`} type="date" min={today} value={day} onChange={(e) => put({ day: e.target.value, rawExpiry: "" })} aria-invalid={Boolean(day) && !rawExpiry && day < today} />
+          <Label htmlFor={`${uid}-preset`}>Ends on</Label>
+          <Select value={preset} onValueChange={(v) => { setDayError(false); put({ preset: v, rawExpiry: "", ...(v !== "custom" ? { day: "" } : {}) }) }}>
+            <SelectTrigger id={`${uid}-preset`} className="w-full"><SelectValue /></SelectTrigger>
+            <SelectContent position="popper">
+              {EXPIRY_PRESETS.map(([v, l]) => <SelectItem key={v} value={v}>{l}</SelectItem>)}
+            </SelectContent>
+          </Select>
         </div>
       </div>
+      {preset === "custom" && (
+        <div className="grid gap-1.5">
+          <Label htmlFor={`${uid}-day`}>Expiration date</Label>
+          <Input ref={dayRef} id={`${uid}-day`} type="date" min={today} value={day} onChange={(e) => { setDayError(false); put({ day: e.target.value, rawExpiry: "" }) }} aria-invalid={dayError && invalidCustom} />
+          <p className="text-critical empty:hidden">{dayError && invalidCustom ? "Choose today or a future date (expires at 23:59 UTC)." : ""}</p>
+        </div>
+      )}
       <div className="grid gap-1.5">
         <Label htmlFor={`${uid}-note`}>Reason</Label>
         <Textarea ref={noteRef} id={`${uid}-note`} rows={3} maxLength={2000} placeholder="Why this is the right call" value={note} aria-invalid={error && needsReason && !note.trim()} aria-describedby={`${uid}-note-error`} onChange={(e) => { put({ note: e.target.value }); setError(false) }} />

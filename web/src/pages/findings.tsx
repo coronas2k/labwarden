@@ -69,6 +69,13 @@ const STATUS_OPTIONS: [string, string][] = [
   ["ignored", "Ignored"],
   ["false_positive", "False positive"],
 ]
+const FIRST_SEEN_OPTIONS: [string, string][] = [
+  ["any", "Any time"],
+  ["7", "New in 7 days"],
+  ["30", "New in 30 days"],
+  ["90", "New in 90 days"],
+]
+const FIX_STATES = ["fixed", "not-fixed", "wont-fix", "unknown"] as const
 
 /** Left filter rail: smart queues on top, multi-select facet checkboxes below. */
 function FindingsRail({ f, on, onClose }: { f: Filters; on: string; onClose?: () => void }) {
@@ -83,6 +90,7 @@ function FindingsRail({ f, on, onClose }: { f: Filters; on: string; onClose?: ()
     const active = findings.filter((x) => isActive(x.status))
     const weekAgo = Date.now() - 7 * DAY
     const sevCounts = new Map<Severity, Set<string>>()
+    const fixCounts = new Map<string, Set<string>>()
     const ecoCounts = new Map<string, Set<string>>()
     const grpCounts = new Map<string, Set<string>>()
     const needs = new Set<string>()
@@ -103,6 +111,10 @@ function FindingsRail({ f, on, onClose }: { f: Filters; on: string; onClose?: ()
       s.add(id)
       sevCounts.set(x.adv.severity, s)
 
+      const fx = fixCounts.get(x.row.fix_state) ?? new Set<string>()
+      fx.add(id)
+      fixCounts.set(x.row.fix_state, fx)
+
       const e = ecoCounts.get(x.row.pkg_type) ?? new Set<string>()
       e.add(id)
       ecoCounts.set(x.row.pkg_type, e)
@@ -117,12 +129,14 @@ function FindingsRail({ f, on, onClose }: { f: Filters; on: string; onClose?: ()
     const allGroups = [...new Set([...groups, ...selectedGrps])]
     const ecos = [...ecoCounts.entries()].sort((a, b) => b[1].size - a[1].size)
     const grps = allGroups.map((g) => [g, grpCounts.get(g)?.size ?? 0] as const).filter(([g, n]) => n > 0 || selectedGrps.includes(g))
-    return { needs: needs.size, kev: kev.size, fresh: fresh.size, fixable: fixable.size, noFix: noFix.size, sevCounts, ecos, grps }
+    return { needs: needs.size, kev: kev.size, fresh: fresh.size, fixable: fixable.size, noFix: noFix.size, sevCounts, fixCounts, ecos, grps }
   }, [findings, groups, groupKey])
 
   const sevs = csvList(f.get("severity"))
+  const fixesSel = csvList(f.get("fix"))
   const ecos = csvList(f.get("pkg_type"))
   const status = f.get("status")
+  const newDays = f.get("new_days")
   const isExceptions = on === "exceptions"
 
   const goQueue = (patch: Record<string, string>) => {
@@ -134,7 +148,7 @@ function FindingsRail({ f, on, onClose }: { f: Filters; on: string; onClose?: ()
     onClose?.()
   }
 
-  const toggleFacet = (key: "severity" | "pkg_type" | "group", val: string) => {
+  const toggleFacet = (key: "severity" | "fix" | "pkg_type" | "group", val: string) => {
     if (isExceptions) {
       const next = new URLSearchParams()
       next.append(key, val)
@@ -146,41 +160,55 @@ function FindingsRail({ f, on, onClose }: { f: Filters; on: string; onClose?: ()
     }
   }
 
-  const setStatus = (val: string) => {
+  const setSingle = (key: "status" | "new_days", val: string, idle: string) => {
     if (isExceptions) {
       const next = new URLSearchParams()
-      if (val && val !== "active") next.set("status", val)
+      if (val && val !== idle) next.set(key, val)
       navigate({ pathname: "/findings", search: next.toString() }, { replace: true })
     } else {
-      f.set({ status: val === "active" ? "" : val })
+      f.set({ [key]: val === idle ? "" : val })
     }
     onClose?.()
   }
 
   const queues: { id: string; label: React.ReactNode; count: number | undefined; active: boolean; onClick: () => void }[] = [
-    { id: "needs", label: "Needs action", count: stats.needs, active: !isExceptions && status === "active" && !f.get("kev") && !f.get("new_days") && !f.get("fix"), onClick: () => goQueue({}) },
-    { id: "kev", label: <span className="inline-flex items-center gap-1.5">Known exploited <Exploited label={null} /></span>, count: stats.kev, active: !isExceptions && f.get("kev") === "true" && !f.get("new_days") && !f.get("fix"), onClick: () => goQueue({ kev: "true" }) },
-    { id: "week", label: "New this week", count: stats.fresh, active: !isExceptions && f.get("new_days") === "7" && !f.get("kev") && !f.get("fix"), onClick: () => goQueue({ new_days: "7" }) },
-    { id: "fix", label: "Fix available", count: stats.fixable, active: !isExceptions && f.get("fix") === "fixed" && !f.get("kev") && !f.get("new_days"), onClick: () => goQueue({ fix: "fixed" }) },
-    { id: "nofix", label: "No fix yet", count: stats.noFix, active: !isExceptions && f.get("fix") === NO_FIX && !f.get("kev") && !f.get("new_days"), onClick: () => goQueue({ fix: NO_FIX }) },
+    { id: "needs", label: "Needs action", count: stats.needs, active: !isExceptions && status === "active" && !f.get("kev") && !newDays && !f.get("fix"), onClick: () => goQueue({}) },
+    { id: "kev", label: <span className="inline-flex items-center gap-1.5">Known exploited <Exploited label={null} /></span>, count: stats.kev, active: !isExceptions && f.get("kev") === "true" && !newDays && !f.get("fix"), onClick: () => goQueue({ kev: "true" }) },
+    { id: "week", label: "New this week", count: stats.fresh, active: !isExceptions && newDays === "7" && !f.get("kev") && !f.get("fix"), onClick: () => goQueue({ new_days: "7" }) },
+    { id: "fix", label: "Fix available", count: stats.fixable, active: !isExceptions && f.get("fix") === "fixed" && !f.get("kev") && !newDays, onClick: () => goQueue({ fix: "fixed" }) },
+    { id: "nofix", label: "No fix yet", count: stats.noFix, active: !isExceptions && f.get("fix") === NO_FIX && !f.get("kev") && !newDays, onClick: () => goQueue({ fix: NO_FIX }) },
     { id: "decisions", label: "Decisions", count: rules.data?.total, active: isExceptions, onClick: () => { navigate("/findings?view=exceptions", { replace: true }); onClose?.() } },
   ]
 
   const severities: Severity[] = ["critical", "high", "medium", "low", "negligible", ...(stats.sevCounts.get("unknown")?.size ? (["unknown"] as const) : [])]
+  const fixStates = FIX_STATES.filter((k) => (stats.fixCounts.get(k)?.size ?? 0) > 0 || fixesSel.includes(k))
   const hasAny = !isExceptions && f.any(KEYS)
 
   return (
     <Rail>
       <RailQueues items={queues} />
-      <div className="px-2">
-        <p className="mb-1.5 text-xs font-semibold text-foreground">Status</p>
-        <Pick label="Status" value={isExceptions ? "active" : status} idle="active" onChange={setStatus} options={STATUS_OPTIONS} className="w-full bg-background" />
+      <div className="space-y-3 px-2">
+        <div>
+          <p className="mb-1.5 text-xs font-semibold text-foreground">Status</p>
+          <Pick label="Status" value={isExceptions ? "active" : status} idle="active" onChange={(v) => setSingle("status", v, "active")} options={STATUS_OPTIONS} className="w-full bg-background" />
+        </div>
+        <div>
+          <p className="mb-1.5 text-xs font-semibold text-foreground">First seen</p>
+          <Pick label="First seen" value={isExceptions || !newDays ? "any" : newDays} idle="any" onChange={(v) => setSingle("new_days", v, "any")} options={FIRST_SEEN_OPTIONS} className="w-full bg-background" />
+        </div>
       </div>
       <RailFacet
         title="Severity"
         items={severities.map((s) => ({ value: s, label: SEV[s], count: stats.sevCounts.get(s)?.size ?? 0, checked: !isExceptions && sevs.includes(s) }))}
         onToggle={(s) => toggleFacet("severity", s)}
       />
+      {fixStates.length > 0 && (
+        <RailFacet
+          title="Fix state"
+          items={fixStates.map((k) => ({ value: k, label: FIX_STATE[k], count: stats.fixCounts.get(k)?.size ?? 0, checked: !isExceptions && fixesSel.includes(k) }))}
+          onToggle={(k) => toggleFacet("fix", k)}
+        />
+      )}
       <RailFacet
         title="Ecosystem"
         items={stats.ecos.map(([eco, set]) => ({ value: eco, label: ECO[eco] ?? eco, count: set.size, checked: !isExceptions && ecos.includes(eco) }))}
@@ -221,9 +249,9 @@ function FindingsToolbar({ f, on, onOpenFilters, sortOptions = SORT_OPTIONS }: {
   const navigate = useNavigate()
   const [sp] = useSearchParams()
   const activeCount =
-    ["severity", "pkg_type"].reduce((n, k) => n + csvList(sp.get(k) ?? "").length, 0) +
+    ["severity", "fix", "pkg_type"].reduce((n, k) => n + csvList(sp.get(k) ?? "").length, 0) +
     f.getAll("group").length +
-    ["kev", "new_days", "fix"].filter((k) => sp.get(k)).length +
+    ["kev", "new_days"].filter((k) => sp.get(k)).length +
     (f.get("status") !== "active" ? 1 : 0)
   const hostObj = f.get("host_id") ? hosts.find((h) => h.id === Number(f.get("host_id"))) : undefined
   const target = f.get("target_id") ? findings.find((x) => x.row.target_id === Number(f.get("target_id"))) : undefined

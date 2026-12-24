@@ -78,6 +78,28 @@ describe("DecisionForm and RemoveRule", () => {
     expect(body.note).toBe("Not reachable in our config (verified)")
   })
 
+  it("supports quick expiry presets (30 days) on DecisionForm", async () => {
+    const fetchMock = vi.fn().mockResolvedValue(new Response(JSON.stringify({ applied: 1, skipped: [] }), { status: 200 }))
+    vi.stubGlobal("fetch", fetchMock)
+    const user = userEvent.setup()
+    const onDone = vi.fn()
+
+    renderWithProviders(<DecisionForm vulns={[makeVuln("CVE-2026-0002")]} rules={[]} onDone={onDone} />)
+
+    const endsTrigger = screen.getByRole("combobox", { name: "Ends on" })
+    endsTrigger.focus()
+    await user.keyboard("{ArrowDown}")
+    await user.click(await screen.findByRole("option", { name: "In 30 days" }))
+
+    await user.type(screen.getByLabelText(/Reason/), "Temporary exception")
+    await user.click(screen.getByRole("button", { name: "Save decision" }))
+
+    await waitFor(() => expect(onDone).toHaveBeenCalledTimes(1))
+    const body = JSON.parse((fetchMock.mock.calls[0][1] as RequestInit).body as string)
+    const expectedDay = new Date(Date.now() + 30 * 86_400_000).toISOString().slice(0, 10)
+    expect(body.expires_at).toBe(`${expectedDay}T23:59:59Z`)
+  })
+
   it("chunks bulk triage submissions into batches of at most 200 vulnerability IDs", async () => {
     const fetchMock = vi.fn().mockImplementation(async () => new Response(JSON.stringify({ applied: 1, skipped: [] }), { status: 200 }))
     vi.stubGlobal("fetch", fetchMock)

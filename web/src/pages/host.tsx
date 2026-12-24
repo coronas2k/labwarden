@@ -29,7 +29,8 @@ export function HostPage() {
 
   const findings = byHost.get(h.id) ?? []
   const mine = images.filter((i) => i.hosts.some((x) => x.id === h.id))
-  const tab = f.get("tab")
+  const rawTab = f.get("tab")
+  const tab = rawTab === "findings" ? "fixes" : rawTab
   const side = <Side key={h.id} host={h} />
   const to = (t: string) => `/hosts/${h.id}${t === "fixes" ? "" : `?tab=${t}`}`
   const waiting = findings.filter((x) => x.stuck).length

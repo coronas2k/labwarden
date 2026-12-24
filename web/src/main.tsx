@@ -22,6 +22,10 @@ function Moved({ to }: { to: string }) {
   const n = new URLSearchParams(useLocation().search)
   for (const k of ["size", "sort", "order", "page"]) n.delete(k)
   const view = n.get("view")
+  if (to === "/findings" && view === "packages") {
+    const q = n.get("q")
+    return <Navigate replace to={q ? `/?${new URLSearchParams({ q })}` : "/"} />
+  }
   if (view !== null && view in VIEW) {
     if (VIEW[view]) n.set("view", VIEW[view])
     else n.delete("view")

@@ -77,19 +77,20 @@ function Loaded<T>({ q, what, children }: { q: UseQueryResult<T>; what: string; 
 const state = (t: { revoked_at: string; expires_at: string; max_uses?: number; uses?: number }) => t.revoked_at ? "Revoked" : t.expires_at && Date.parse(t.expires_at) < Date.now() ? "Ended" : t.max_uses && (t.uses ?? 0) >= t.max_uses ? "Used up" : "Active"
 
 /** The value of a new token, shown once and kept nowhere. */
-function Reveal({ value, onClose }: { value: { name: string; value: string } | null; onClose: () => void }) {
+function Reveal({ value, note, onClose }: { value: { name: string; value: string } | null; note?: ReactNode; onClose: () => void }) {
   return (
     <Dialog open={Boolean(value)} onOpenChange={(o) => !o && onClose()}>
       <DialogContent onInteractOutside={(e) => e.preventDefault()}>
         <DialogHeader><DialogTitle>{value?.name} is ready</DialogTitle><DialogDescription>Copy the token now. LabWarden stores only a fingerprint of it, so it cannot be shown again.</DialogDescription></DialogHeader>
         <code className="rounded-lg bg-code px-3 py-2.5 font-mono text-xs text-code-foreground select-all [overflow-wrap:anywhere]">{value?.value}</code>
+        {note && <p className="text-xs text-muted-foreground">{note}</p>}
         <DialogFooter><Button variant="outline" onClick={onClose}>Done</Button><CopyButton text={value?.value ?? ""} label="Copy token" /></DialogFooter>
       </DialogContent>
     </Dialog>
   )
 }
 
-function TokenForm({ path, ttls, ttl: first, uses, invalidate }: { path: string; ttls: [string, string][]; ttl: string; uses?: boolean; invalidate: string }) {
+function TokenForm({ path, ttls, ttl: first, uses, invalidate, revealNote }: { path: string; ttls: [string, string][]; ttl: string; uses?: boolean; invalidate: string; revealNote?: ReactNode }) {
   const qc = useQueryClient()
   const [name, setName] = useState("")
   const [ttl, setTtl] = useState(first)
@@ -108,7 +109,7 @@ function TokenForm({ path, ttls, ttl: first, uses, invalidate }: { path: string;
         <div className="grid gap-1.5"><Label htmlFor="t-ttl">Valid for</Label><Select value={ttl} onValueChange={setTtl}><SelectTrigger id="t-ttl" className="w-28"><SelectValue /></SelectTrigger><SelectContent position="popper">{ttls.map(([v, l]) => <SelectItem key={v} value={v}>{l}</SelectItem>)}</SelectContent></Select></div>
         <Button type="submit" disabled={!name.trim() || create.isPending}>{create.isPending ? "Creating" : "Create token"}</Button>
       </form>
-      <Reveal value={made} onClose={() => { setMade(null); create.reset() }} />
+      <Reveal value={made} note={revealNote} onClose={() => { setMade(null); create.reset() }} />
     </>
   )
 }
@@ -169,7 +170,7 @@ function ApiTokens() {
   const q = useQuery({ queryKey: ["api-tokens"], queryFn: () => api.get<APIToken[]>("/api-tokens") })
   return (
     <Group>
-      <TokenForm path="/api-tokens" ttls={API_TTL} ttl="2160" invalidate="api-tokens" />
+      <TokenForm path="/api-tokens" ttls={API_TTL} ttl="2160" invalidate="api-tokens" revealNote={<>Send it with requests as <Env>Authorization: Bearer &lt;token&gt;</Env>.</>} />
       <Loaded q={q} what="The tokens">{(ts) => ts.length ? (
         <table className="tbl"><thead><tr><th>Name</th><th>State</th><th>Ends</th><th>Last used</th><th><span className="sr-only">Revoke</span></th></tr></thead><tbody>{ts.map((t) => { const s = state(t); return <tr key={t.id} className={s === "Active" ? undefined : "text-muted-foreground"}><td><span className="font-medium">{t.name}</span><span className="block font-mono text-xs text-muted-foreground">{t.prefix}…</span></td><td>{s}</td><td><span title={t.expires_at && exact(t.expires_at)}>{until(t.expires_at)}</span></td><td><When t={t.last_used} />{t.last_ip && <span className="block text-xs text-muted-foreground">from {t.last_ip}</span>}</td><td className="n">{s === "Active" && <Confirm quiet danger label="Revoke" title={`Revoke ${t.name}?`} body="Whatever uses it loses access at once." run={() => api.del(`/api-tokens/${t.id}`)} done={`${t.name} revoked`} />}</td></tr> })}</tbody></table>
       ) : <Empty icon={<KeyRound />} title="No API tokens">Create one for a script, a dashboard widget or Prometheus.</Empty>}</Loaded>
@@ -186,27 +187,55 @@ function Registry() {
     <>
       <Title end={<Button variant="outline" onClick={addImage.show}><Plus /> Add image</Button>}>Images</Title>
       <Group><Loaded q={q} what="The images">{(ts) => ts.length ? (
-        <table className="tbl"><thead><tr><th>Image</th><th>Every</th><th>Last scan</th><th>On</th><th><span className="sr-only">Actions</span></th></tr></thead><tbody>{ts.map((t) => (
-          <tr key={t.id}><td><span className="font-medium [overflow-wrap:anywhere]">{t.ref}</span><span className="block text-xs text-muted-foreground">Listed as {t.host_name}, group {t.group}</span></td><td className="whitespace-nowrap">{span(t.interval_min * 60)}</td><td className="whitespace-nowrap">{t.last_run ? <Health health={t.last_status === "error" ? "failing" : "ok"}>{t.last_status === "error" ? "Failed " : ""}{ago(t.last_run)}</Health> : <span className="text-muted-foreground">Not yet</span>}</td><td><Switch checked={t.enabled} disabled={toggle.isPending} aria-label={`Scan ${t.ref} on schedule`} onCheckedChange={() => toggle.mutate(t)} /></td><td className="n whitespace-nowrap"><Button size="sm" variant="ghost" className="align-middle" disabled={scan.isPending} onClick={() => scan.mutate(t)}><Play /> Scan now</Button><Confirm quiet danger label="Remove" title={`Remove ${t.ref}?`} body="It is no longer scanned. Its findings go with the host it is listed under." run={() => api.del(`/central-targets/${t.id}`)} done={`${t.ref} removed`} /></td></tr>
-        ))}</tbody></table>
+        <table className="tbl"><thead><tr><th>Image</th><th>Every</th><th>Last scan</th><th>On</th><th><span className="sr-only">Actions</span></th></tr></thead><tbody>{ts.map((t) => {
+          const failed = Boolean(t.last_status && t.last_status !== "ok")
+          const errText = failed ? t.last_status.replace(/^error:\s*/i, "") : ""
+          return (
+            <tr key={t.id}>
+              <td><span className="font-medium [overflow-wrap:anywhere]">{t.ref}</span><span className="block text-xs text-muted-foreground">Listed as {t.host_name}, group {t.group}</span></td>
+              <td className="whitespace-nowrap">{span(t.interval_min * 60)}</td>
+              <td>
+                {t.last_run ? (
+                  <>
+                    <span className="whitespace-nowrap"><Health health={failed ? "failing" : "ok"}>{failed ? "Failed " : ""}{ago(t.last_run)}</Health></span>
+                    {errText && <span className="block max-w-60 truncate text-xs text-critical" title={t.last_status}>{errText}</span>}
+                  </>
+                ) : <span className="text-muted-foreground">Not yet</span>}
+              </td>
+              <td><Switch checked={t.enabled} disabled={toggle.isPending} aria-label={`Scan ${t.ref} on schedule`} onCheckedChange={() => toggle.mutate(t)} /></td>
+              <td className="n whitespace-nowrap"><Button size="sm" variant="ghost" className="align-middle" disabled={scan.isPending} onClick={() => scan.mutate(t)}><Play /> Scan now</Button><Confirm quiet danger label="Remove" title={`Remove ${t.ref}?`} body="It is no longer scanned. Its findings go with the host it is listed under." run={() => api.del(`/central-targets/${t.id}`)} done={`${t.ref} removed`} /></td>
+            </tr>
+          )
+        })}</tbody></table>
       ) : <Empty icon={<CloudCog />} title="No registry images">Add an image to scan it on a schedule, even when no host with an agent runs it.</Empty>}</Loaded></Group>
       <SideSheet open={addImage.open} onOpenChange={(o) => !o && addImage.hide()} title="Add a registry image">{addImage.open && <AddImage onDone={addImage.hide} />}</SideSheet>
     </>
   )
 }
-const EVERY: [string, string][] = [["360", "6 hours"], ["720", "12 hours"], ["1440", "Day"], ["10080", "Week"]]
+const EVERY: [string, string][] = [["360", "6 hours"], ["720", "12 hours"], ["1440", "Day"], ["10080", "Week"], ["custom", "Custom (minutes)"]]
 function AddImage({ onDone }: { onDone: () => void }) {
-  const [form, setForm] = useState({ ref: "", host_name: "registry", group: "images", every: "1440" })
-  const add = useAction(() => api.post("/central-targets", { ref: form.ref.trim(), host_name: form.host_name.trim(), group: form.group.trim(), interval_min: Number(form.every) }), "Image added. Its first scan is in the queue", "The image was not added")
+  const [form, setForm] = useState({ ref: "", host_name: "registry", group: "images", every: "1440", customEvery: "60" })
+  const intervalMin = form.every === "custom" ? Number(form.customEvery) : Number(form.every)
+  const validInterval = Number.isInteger(intervalMin) && intervalMin >= 15
+  const add = useAction(() => api.post("/central-targets", { ref: form.ref.trim(), host_name: form.host_name.trim(), group: form.group.trim(), interval_min: intervalMin }), "Image added. Its first scan is in the queue", "The image was not added")
   const field = (k: "ref" | "host_name" | "group", label: string, help: ReactNode, placeholder?: string) => <div className="grid gap-1.5"><Label htmlFor={`ai-${k}`}>{label}</Label><Input id={`ai-${k}`} autoFocus={k === "ref"} required maxLength={k === "ref" ? 512 : 64} value={form[k]} onChange={(e) => setForm({ ...form, [k]: e.target.value })} placeholder={placeholder} aria-describedby={`ai-${k}-h`} /><p id={`ai-${k}-h`} className="text-xs text-muted-foreground">{help}</p></div>
   return (
-    <form className="h-full" onSubmit={(e) => { e.preventDefault(); if (form.ref.trim()) add.mutate(undefined, { onSuccess: onDone }) }}>
-      <Inspector title="Add a registry image" note="The server pulls it and scans it on a schedule." actions={<><Button type="submit" disabled={!form.ref.trim() || add.isPending}>{add.isPending ? "Adding" : "Add image"}</Button><Button type="button" variant="outline" onClick={onDone}>Cancel</Button></>}>
+    <form className="h-full" onSubmit={(e) => { e.preventDefault(); if (form.ref.trim() && validInterval) add.mutate(undefined, { onSuccess: onDone }) }}>
+      <Inspector title="Add a registry image" note="The server pulls it and scans it on a schedule." actions={<><Button type="submit" disabled={!form.ref.trim() || !validInterval || add.isPending}>{add.isPending ? "Adding" : "Add image"}</Button><Button type="button" variant="outline" onClick={onDone}>Cancel</Button></>}>
         <div className="mt-5 space-y-5">
           {field("ref", "Image", <>For a private registry, mount Docker credentials into the server (see <a className="link" href="https://github.com/coronas2k/labwarden/blob/main/docs/setup/server-docker-compose.md#private-registries" target="_blank" rel="noopener noreferrer">Private registries</a>).</>, "ghcr.io/org/app:tag")}
           {field("host_name", "List under", "Images with the same name here show up together under Hosts.")}
           {field("group", "Group", "Used by filters and decisions.")}
-          <div className="grid gap-1.5"><Label htmlFor="ai-every">Scan every</Label><Select value={form.every} onValueChange={(every) => setForm({ ...form, every })}><SelectTrigger id="ai-every" className="w-full"><SelectValue /></SelectTrigger><SelectContent position="popper">{EVERY.map(([v, l]) => <SelectItem key={v} value={v}>{l}</SelectItem>)}</SelectContent></Select></div>
+          <div className="grid gap-1.5">
+            <Label htmlFor="ai-every">Scan every</Label>
+            <Select value={form.every} onValueChange={(every) => setForm({ ...form, every })}><SelectTrigger id="ai-every" className="w-full"><SelectValue /></SelectTrigger><SelectContent position="popper">{EVERY.map(([v, l]) => <SelectItem key={v} value={v}>{l}</SelectItem>)}</SelectContent></Select>
+            {form.every === "custom" && (
+              <>
+                <Input id="ai-custom-every" type="number" min={15} step={1} required aria-label="Custom scan interval in minutes" aria-describedby="ai-custom-every-h" value={form.customEvery} onChange={(e) => setForm({ ...form, customEvery: e.target.value })} />
+                <p id="ai-custom-every-h" className="text-xs text-muted-foreground">At least 15 minutes. 1440 is once a day.</p>
+              </>
+            )}
+          </div>
         </div>
       </Inspector>
     </form>
@@ -263,7 +292,7 @@ function System() {
           ["Largest report", `${s.max_report_mb} MB`],
           ["Image checks", s.image_check.enabled ? <>Every {span(s.image_check.interval_hours * 3600).replace(/^1 /, "")}, last {ago(s.image_check.last_checked)}<span className="block text-muted-foreground">{s.image_check.registries.join(", ")}</span><span className="block text-muted-foreground">{s.image_check.with_credentials.length ? `Signed in to ${s.image_check.with_credentials.join(", ")}` : "No registry credentials"}</span></> : <>Off. <Env>LABWARDEN_IMAGE_CHECK=true</Env> turns them on</>],
           ["End-of-life data", s.eol?.enabled ? `${plural(s.eol.cycles, "release")} from endoflife.date, updated ${ago(s.eol.fetched_at)}` : `${plural(s.eol?.cycles ?? 0, "release")}, not refreshed`],
-          ["Prometheus metrics", s.metrics?.enabled ? <>On at <Env>/metrics</Env>, with a bearer token</> : <>Off. <Env>LABWARDEN_METRICS=bearer</Env> turns them on</>],
+          ["Prometheus metrics", s.metrics?.enabled ? <>On at <Env>/metrics</Env>, with a bearer{s.metrics.dedicated_token ? " or dedicated" : ""} token</> : <>Off. <Env>LABWARDEN_METRICS=bearer</Env> turns them on</>],
         ]} />
         <Title>Access</Title>
         {me?.auth_enabled === false ? <Notice title="Sign-in is off">Anyone who can reach this address can read and change everything. Remove LABWARDEN_AUTH_DISABLED to require the password.</Notice> : (

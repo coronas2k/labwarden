@@ -29,7 +29,7 @@ import {
 import { Button } from "@/components/ui/button"
 import { useFilters, useMedia, usePaged } from "@/hooks"
 import { cn } from "@/lib/utils"
-import { api, type PackageInventoryRow, type PackageList } from "@/lib/api"
+import { api, qs, type PackageInventoryRow, type PackageList } from "@/lib/api"
 import { absolute } from "@/lib/shell"
 import { useModel, type Severity } from "@/lib/model"
 import { num, plural } from "@/lib/format"
@@ -85,17 +85,17 @@ export function PackagesPage() {
     },
     { live: (data) => ((data as PackageList | undefined)?.index_status?.pending ? 5_000 : 60_000) },
   )
-  const index = (q.data as PackageList | undefined)?.index_status
-  const rows = q.data?.items ?? []
-  const sel = rows.find((p) => keyOf(p) === name) ?? rows[0]
-  const detail = sel ? <Detail key={keyOf(sel)} p={sel} /> : <Nothing>Nothing to show.</Nothing>
-  const show = (p: PackageInventoryRow) => { setName(keyOf(p)); if (!desktop) setSheet(true) }
-
   const typesSel = csvList(f.get("type"))
   const hostsSel = csvList(f.get("host_id"))
   const vulnerable = Boolean(f.get("vulnerable"))
   const version = f.get("version")
   const filterCount = FACET_KEYS.reduce((n, k) => n + (k === "group" ? groupsSel.length : csvList(f.get(k)).length), 0)
+
+  const index = (q.data as PackageList | undefined)?.index_status
+  const rows = q.data?.items ?? []
+  const sel = rows.find((p) => keyOf(p) === name) ?? rows[0]
+  const detail = sel ? <Detail key={keyOf(sel)} p={sel} scope={{ group: groupsSel, host_id: hostsSel.length === 1 ? hostsSel[0] : "", target_id: f.get("target_id") }} /> : <Nothing>Nothing to show.</Nothing>
+  const show = (p: PackageInventoryRow) => { setName(keyOf(p)); if (!desktop) setSheet(true) }
 
   const ecoList = [...new Set([...(Array.isArray(types.data) ? types.data : []), ...typesSel])].sort((a, b) => (ECO[a] ?? a).localeCompare(ECO[b] ?? b))
 
@@ -251,9 +251,10 @@ export function PackagesPage() {
   )
 }
 
-function Detail({ p }: { p: PackageInventoryRow }) {
+function Detail({ p, scope }: { p: PackageInventoryRow; scope: { group: string[]; host_id: string; target_id: string } }) {
+  const findingsTo = `/findings${qs({ pkg_name: p.name, pkg_version: p.version, pkg_type: p.pkg_type, group: scope.group, host_id: scope.host_id, target_id: scope.target_id })}`
   return (
-    <Inspector title={<span className="[overflow-wrap:anywhere]">{p.name}</span>} note={p.version} actions={p.vulns > 0 ? <Button asChild variant="outline"><Link to={`/findings?${new URLSearchParams({ pkg_name: p.name, pkg_version: p.version, pkg_type: p.pkg_type })}`}>See its findings</Link></Button> : undefined}>
+    <Inspector title={<span className="[overflow-wrap:anywhere]">{p.name}</span>} note={p.version} actions={p.vulns > 0 ? <Button asChild variant="outline"><Link to={findingsTo}>See its findings</Link></Button> : undefined}>
       <Facts className="mt-3" rows={[["Type", ECO[p.pkg_type] ?? p.pkg_type], ["Findings", p.total ? `${num(p.total)}: ${sevText(counts(p))}` : "None"]]} />
       <Section title={`In ${plural(p.targets.length, "place")}`}>
         <ul className="-mx-2">{p.targets.map((t) => <li key={t.id + t.location}><Link to={`/hosts/${t.host_id}`} className="block rounded px-2 py-1.5 transition-colors outline-none hover:bg-hover focus-visible:ring-2 focus-visible:ring-ring/50"><span className="font-medium">{t.host_name}</span>{t.name !== "/" && <span className="text-muted-foreground [overflow-wrap:anywhere]"> in {t.name}</span>}{t.location && <span className="block text-xs text-muted-foreground [overflow-wrap:anywhere]">{absolute(t.location)}</span>}</Link></li>)}</ul>
