@@ -1,5 +1,5 @@
-import { useMemo } from "react"
-import { queryOptions, useQuery, useSuspenseQuery } from "@tanstack/react-query"
+import { useEffect, useMemo, useRef } from "react"
+import { queryOptions, useQuery, useQueryClient, useSuspenseQuery } from "@tanstack/react-query"
 import { api, type EOLInfo, type FindingRow, type HostRow, type ImageRow, type List, type SystemInfo, type TriageStatus, type VulnRow } from "@/lib/api"
 import { absolute, command, libraryLine, remark } from "@/lib/shell"
 import { clears, compareVersions, isOsPackage, resolveUpgrade } from "@/lib/version"
@@ -149,24 +149,25 @@ export function splitList(s: string): string[] {
 
 const PAGE_SIZE = 500
 const MAX_PAGES = 40
-const CONCURRENCY = 4
+const CONCURRENCY = 2
 
-export async function fetchAll<T>(path: string, params: Record<string, string> = {}): Promise<{ items: T[]; truncated: boolean }> {
-  const first = await api.get<List<T>>(path, { ...params, page: 1, size: PAGE_SIZE })
+export async function fetchAll<T>(path: string, params: Record<string, string> = {}, signal?: AbortSignal): Promise<{ items: T[]; truncated: boolean }> {
+  const first = await api.get<List<T>>(path, { ...params, page: 1, size: PAGE_SIZE }, signal)
   const totalPages = Math.max(1, Math.ceil(first.total / PAGE_SIZE))
   const pages = Math.min(totalPages, MAX_PAGES)
   const items = [...first.items]
   for (let start = 2; start <= pages; start += CONCURRENCY) {
+    if (signal?.aborted) throw signal.reason ?? new DOMException("Aborted", "AbortError")
     const batch = Array.from({ length: Math.min(CONCURRENCY, pages - start + 1) }, (_, i) =>
-      api.get<List<T>>(path, { ...params, page: start + i, size: PAGE_SIZE }),
+      api.get<List<T>>(path, { ...params, page: start + i, size: PAGE_SIZE }, signal),
     )
     for (const r of await Promise.all(batch)) items.push(...r.items)
   }
   return { items, truncated: totalPages > MAX_PAGES }
 }
 
-export async function everything<T>(path: string, params: Record<string, string> = {}): Promise<T[]> {
-  return (await fetchAll<T>(path, params)).items
+export async function everything<T>(path: string, params: Record<string, string> = {}, signal?: AbortSignal): Promise<T[]> {
+  return (await fetchAll<T>(path, params, signal)).items
 }
 
 const sourceName = (f: FindingRow) => {
@@ -334,19 +335,21 @@ function toFix(id: string, fs: Finding[], explicitImage?: ImageRow): Fix {
 
 export const modelQuery = queryOptions({
   queryKey: ["model"],
-  queryFn: async () => {
-    const [hosts, images, findings, vulns, eol] = await Promise.all([
-      fetchAll<HostRow>("/hosts", { sort: "name", order: "asc" }),
-      fetchAll<ImageRow>("/images"),
-      fetchAll<FindingRow>("/findings", { status: "all" }),
-      fetchAll<VulnRow>("/vulnerabilities", { status: "all" }),
-      api.get<EolOverview>("/eol"),
+  queryFn: async ({ signal }) => {
+    const [hosts, images, eol] = await Promise.all([
+      fetchAll<HostRow>("/hosts", { sort: "name", order: "asc" }, signal),
+      fetchAll<ImageRow>("/images", {}, signal),
+      api.get<EolOverview>("/eol", undefined, signal),
     ])
+    // Fetch heavy lists sequentially so one tab never saturates SQLite's reader pool.
+    const findings = await fetchAll<FindingRow>("/findings", { status: "all" }, signal)
+    const vulns = await fetchAll<VulnRow>("/vulnerabilities", { status: "all" }, signal)
     const ended = new Map(eol.targets.filter((t) => t.eol.state === "eol").map((t) => [t.id, t.eol]))
     const partial = hosts.truncated || images.truncated || findings.truncated || vulns.truncated
     return build(hosts.items, images.items, findings.items, vulns.items, ended, partial)
   },
-  refetchInterval: 60_000,
+  staleTime: Infinity,
+  refetchOnWindowFocus: false,
 })
 export interface EolOverview {
   hosts: { id: number; name: string; os: string; eol: EOLInfo }[]
@@ -354,8 +357,27 @@ export interface EolOverview {
 }
 /** Suspends until loaded; the shell shows the skeleton. */
 export const useModel = (): Model => useSuspenseQuery(modelQuery).data
-export const systemQuery = queryOptions({ queryKey: ["system"], queryFn: () => api.get<SystemInfo>("/system"), refetchInterval: (q) => { const s = q.state.data?.queue; return s && s.queued + s.running + s.image_checks > 0 ? 5_000 : 30_000 } })
+export const systemQuery = queryOptions({ queryKey: ["system"], queryFn: ({ signal }) => api.get<SystemInfo>("/system", undefined, signal), refetchInterval: (q) => { const s = q.state.data?.queue; return s && s.queued + s.running + s.image_checks > 0 ? 5_000 : 30_000 } })
 export const useSystem = () => useQuery(systemQuery)
+
+/** Refresh the model only when the server's data_version advances. */
+export function useDataSync() {
+  const qc = useQueryClient()
+  const system = useSystem()
+  const version = system.data?.data_version
+  const seen = useRef<number | undefined>(undefined)
+  useEffect(() => {
+    if (version === undefined) return
+    if (seen.current === undefined) {
+      seen.current = version
+      return
+    }
+    if (version === seen.current) return
+    if (qc.isFetching({ queryKey: ["model"] }) > 0) return
+    seen.current = version
+    void qc.invalidateQueries({ queryKey: ["model"] })
+  }, [version, system.dataUpdatedAt, qc])
+}
 
 /** A fix with the reader's choice applied: the full upgrade, or the same major. */
 export interface Chosen extends Fix {

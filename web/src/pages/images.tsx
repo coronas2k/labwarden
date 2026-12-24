@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState, type ReactNode } from "react"
+import { useEffect, useMemo, useRef, useState, type ReactNode } from "react"
 import { useQueryClient } from "@tanstack/react-query"
 import { Link } from "react-router"
 import { Layers, RefreshCw } from "lucide-react"
@@ -157,15 +157,16 @@ export function ImagesPage() {
   }, [all])
 
   const sel = shown.find((x) => x.key === (name || f.get("image"))) ?? shown[0]
-  const check = useAction(() => api.post("/images/check").catch((e) => { if (e instanceof ApiError && e.status === 409) return "busy"; throw e }), (r) => (r === "busy" ? "A check is already running" : "Check started. Results come in image by image"), "The check did not start")
+  const check = useAction(() => api.post("/images/check").catch((e) => { if (e instanceof ApiError && e.status === 409) return "busy"; throw e }), (r) => (r === "busy" ? "A check is already running" : "Check started. Results come in image by image"), "The check did not start", undefined, [["system"]])
   const ic = system.data?.image_check
   const checking = (system.data?.queue.image_checks ?? 0) > 0
-  // Results come in image by image: follow them, and look once more at the end.
+  const wasChecking = useRef(false)
+  // Refresh once when a batch of registry checks finishes; data_version handles in-between updates.
   useEffect(() => {
-    const load = () => void qc.invalidateQueries({ queryKey: ["model"] })
-    if (!checking) return
-    const t = setInterval(load, 5_000)
-    return () => { clearInterval(t); load() }
+    if (wasChecking.current && !checking) {
+      void qc.invalidateQueries({ queryKey: ["model"] })
+    }
+    wasChecking.current = checking
   }, [checking, qc])
 
   if (!images.length) {

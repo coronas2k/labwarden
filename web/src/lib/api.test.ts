@@ -179,4 +179,24 @@ describe("api client", () => {
     await expect(api.get("/hosts")).rejects.toMatchObject({ status: 401 })
     expect(onUnauthorized).toHaveBeenCalledTimes(1)
   })
+
+  it("forwards AbortSignal to fetch when provided", async () => {
+    const fetchMock = vi.fn().mockResolvedValue(
+      new Response(JSON.stringify({ ok: true }), {
+        status: 200,
+        headers: { "Content-Type": "application/json" },
+      }),
+    )
+    vi.stubGlobal("fetch", fetchMock)
+    const ac = new AbortController()
+
+    await api.get<{ ok: boolean }>("/findings", { page: 1 }, ac.signal)
+    expect(fetchMock).toHaveBeenCalledWith("/api/v1/findings?page=1", {
+      method: "GET",
+      credentials: "same-origin",
+      headers: undefined,
+      body: undefined,
+      signal: ac.signal,
+    })
+  })
 })

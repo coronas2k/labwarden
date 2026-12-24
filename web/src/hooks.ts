@@ -91,7 +91,7 @@ export function usePaged<T>(path: string, params: Record<string, string | number
   const live = opts.live
   return useQuery({
     queryKey: ["page", path, deferred],
-    queryFn: () => api.get<List<T>>(path, JSON.parse(deferred)),
+    queryFn: ({ signal }) => api.get<List<T>>(path, JSON.parse(deferred), signal),
     placeholderData: keepPreviousData,
     refetchInterval: typeof live === "function" ? (q) => live(q.state.data) : (live ?? 60_000),
     enabled: opts.enabled,
@@ -99,7 +99,13 @@ export function usePaged<T>(path: string, params: Record<string, string | number
 }
 
 /** A write: says what happened, then refreshes everything on screen. */
-export function useAction<V = void, R = unknown>(run: (v: V) => Promise<R>, done?: string | ((r: R, v: V) => string | undefined), failed = "That did not work", after?: (r: R, v: V) => void) {
+export function useAction<V = void, R = unknown>(
+  run: (v: V) => Promise<R>,
+  done?: string | ((r: R, v: V) => string | undefined),
+  failed = "That did not work",
+  after?: (r: R, v: V) => void,
+  invalidate?: readonly (readonly unknown[])[],
+) {
   const qc = useQueryClient()
   return useMutation({
     mutationFn: run,
@@ -107,7 +113,11 @@ export function useAction<V = void, R = unknown>(run: (v: V) => Promise<R>, done
       const text = typeof done === "function" ? done(r, v) : done
       if (text) toast(text)
       after?.(r, v)
-      await qc.invalidateQueries()
+      if (invalidate) {
+        await Promise.all(invalidate.map((queryKey) => qc.invalidateQueries({ queryKey })))
+      } else {
+        await qc.invalidateQueries()
+      }
     },
     onError: (e) => toast.error(failed, { description: e.message }),
   })

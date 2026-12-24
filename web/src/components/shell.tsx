@@ -26,7 +26,7 @@ import { Button } from "@/components/ui/button"
 import { Sheet, SheetContent, SheetDescription, SheetHeader, SheetTitle } from "@/components/ui/sheet"
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip"
 import { api, type Me } from "@/lib/api"
-import { modelQuery } from "@/lib/model"
+import { modelQuery, useDataSync } from "@/lib/model"
 import { useStore } from "@/lib/store"
 import { useSheet } from "@/lib/useSheet"
 
@@ -87,6 +87,7 @@ export function Shell() {
   const signOut = useSignOut()
   const me = useQueryClient().getQueryData<Me>(["me"])
   const flip = () => setTheme(resolvedTheme === "dark" ? "light" : "dark")
+  useDataSync()
 
   useEffect(() => {
     window.scrollTo(0, 0)

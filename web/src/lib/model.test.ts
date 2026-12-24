@@ -236,4 +236,24 @@ describe("model helpers and build", () => {
       vi.unstubAllGlobals()
     }
   })
+
+  it("forwards AbortSignal in fetchAll and stops before subsequent batches when aborted", async () => {
+    const ac = new AbortController()
+    const fetchMock = vi.fn().mockImplementation(async (url: string, init?: RequestInit) => {
+      const page = Number(new URL(url, "http://localhost").searchParams.get("page") ?? "1")
+      expect(init?.signal).toBe(ac.signal)
+      if (page === 1) ac.abort()
+      return new Response(JSON.stringify({ items: [{ id: page }], total: 2000, page, size: 500 }), {
+        status: 200,
+        headers: { "Content-Type": "application/json" },
+      })
+    })
+    vi.stubGlobal("fetch", fetchMock)
+    try {
+      await expect(fetchAll<{ id: number }>("/findings", {}, ac.signal)).rejects.toThrow()
+      expect(fetchMock).toHaveBeenCalledTimes(1)
+    } finally {
+      vi.unstubAllGlobals()
+    }
+  })
 })

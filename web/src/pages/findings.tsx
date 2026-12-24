@@ -35,7 +35,7 @@ function useNarrowed(f: Filters) {
   // Full descriptions stay on the server, so it does the text search; host
   // and image names are matched here on top.
   const text = useSettled(f.get("q").trim())
-  const hits = useQuery({ queryKey: ["search", text], queryFn: async () => new Set((await everything<FindingRow>("/findings", { q: text, status: "all" })).map((x) => x.id)), enabled: text !== "", placeholderData: keepPreviousData }).data
+  const hits = useQuery({ queryKey: ["search", text], queryFn: async ({ signal }) => new Set((await everything<FindingRow>("/findings", { q: text, status: "all" }, signal)).map((x) => x.id)), enabled: text !== "", placeholderData: keepPreviousData }).data
   return useMemo(() => {
     const [q, status, severity, fix, kev, days, host, target, type, name, version, group, location] = key.split("\0")
     const words = q.trim().toLowerCase()
