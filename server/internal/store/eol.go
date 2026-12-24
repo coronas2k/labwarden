@@ -39,7 +39,11 @@ func (s *Store) writeEOLCycles(ctx context.Context, cycles []eol.Cycle, seed boo
 			return err
 		}
 	}
-	return tx.Commit()
+	if err := tx.Commit(); err != nil {
+		return err
+	}
+	s.bumpGen()
+	return nil
 }
 
 func (s *Store) EOLCycleMap(ctx context.Context) (map[string]eol.Cycle, string, int, error) {

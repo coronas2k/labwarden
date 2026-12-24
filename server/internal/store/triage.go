@@ -221,6 +221,7 @@ func (s *Store) SetTriageRule(ctx context.Context, vulnID string, sc TriageScope
 		return err
 	}
 	s.markDailyDirty()
+	s.bumpGen()
 	return nil
 }
 
@@ -273,6 +274,7 @@ func (s *Store) BulkSetTriage(ctx context.Context, vulnIDs []string, sc TriageSc
 		return 0, skipped, err
 	}
 	s.markDailyDirty()
+	s.bumpGen()
 	return applied, skipped, nil
 }
 
@@ -388,6 +390,7 @@ func (s *Store) DeleteTriageRule(ctx context.Context, id int64) error {
 		return ErrNotFound
 	}
 	s.markDailyDirty()
+	s.bumpGen()
 	return nil
 }
 
@@ -434,5 +437,9 @@ func (s *Store) PruneExpiredTriage(ctx context.Context, olderThanDays int) (int6
 	if err != nil {
 		return 0, err
 	}
-	return res.RowsAffected()
+	n, err := res.RowsAffected()
+	if err == nil && n > 0 {
+		s.bumpGen()
+	}
+	return n, err
 }

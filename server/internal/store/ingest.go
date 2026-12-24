@@ -118,14 +118,15 @@ func (s *Store) IngestReport(ctx context.Context, m IngestMeta, rep *grype.Repor
 
 	var targetID int64
 	var prevScan sql.NullInt64
+	var isLive bool
 	err = tx.QueryRowContext(ctx, `
 		INSERT INTO targets(host_id, name, type, distro, first_seen, last_scanned)
 		VALUES (?,?,?,?,?,?)
 		ON CONFLICT(host_id, name) DO UPDATE SET
 		  type=excluded.type, distro=excluded.distro, last_scanned=excluded.last_scanned,
 		  retired_at=CASE WHEN ? THEN targets.retired_at ELSE NULL END
-		RETURNING id, latest_scan_id`,
-		hostID, targetName, rep.TargetType(), rep.DistroString(), ts, ts, m.Rematch).Scan(&targetID, &prevScan)
+		RETURNING id, latest_scan_id, retired_at IS NULL`,
+		hostID, targetName, rep.TargetType(), rep.DistroString(), ts, ts, m.Rematch).Scan(&targetID, &prevScan, &isLive)
 	if err != nil {
 		return nil, fmt.Errorf("upsert target: %w", err)
 	}
@@ -219,9 +220,16 @@ func (s *Store) IngestReport(ctx context.Context, m IngestMeta, rep *grype.Repor
 		}
 	}
 
+	if prevScan.Valid {
+		if _, err := tx.ExecContext(ctx, `UPDATE findings SET is_current = 0 WHERE scan_id = ? AND is_current = 1`, prevScan.Int64); err != nil {
+			return nil, fmt.Errorf("clear previous current findings: %w", err)
+		}
+	}
+
+	isCurrent := b2i(isLive)
 	fstmt, err := tx.PrepareContext(ctx, `
-		INSERT INTO findings(scan_id, vuln_id, severity, sev_rank, pkg_name, pkg_version, pkg_type, purl, location, fix_state, fix_versions, risk, epss, kev, cvss_score, first_seen)
-		VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`)
+		INSERT INTO findings(scan_id, vuln_id, severity, sev_rank, pkg_name, pkg_version, pkg_type, purl, location, fix_state, fix_versions, risk, epss, kev, cvss_score, first_seen, is_current)
+		VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`)
 	if err != nil {
 		return nil, err
 	}
@@ -232,7 +240,7 @@ func (s *Store) IngestReport(ctx context.Context, m IngestMeta, rep *grype.Repor
 			fs = p
 		}
 		if _, err := fstmt.ExecContext(ctx, scanID, f.VulnID, f.Severity, grype.SeverityRank(f.Severity), f.PkgName, f.PkgVersion,
-			f.PkgType, f.PURL, f.Location, f.FixState, f.FixVersions, f.Risk, f.EPSS, b2i(f.KEV), f.CVSSScore, fs); err != nil {
+			f.PkgType, f.PURL, f.Location, f.FixState, f.FixVersions, f.Risk, f.EPSS, b2i(f.KEV), f.CVSSScore, fs, isCurrent); err != nil {
 			return nil, fmt.Errorf("insert finding: %w", err)
 		}
 	}
@@ -298,6 +306,7 @@ func (s *Store) IngestReport(ctx context.Context, m IngestMeta, rep *grype.Repor
 		return nil, err
 	}
 	s.markDailyDirty()
+	s.bumpGen()
 	res := &IngestResult{HostID: hostID, TargetID: targetID, ScanID: scanID, Target: targetName,
 		Findings: len(findings), New: newCount, Fixed: fixedCount, NeedsPackageIndex: needsPackageIndex, NewFindings: fresh}
 	if s.onIngest != nil {
@@ -345,7 +354,11 @@ func (s *Store) Heartbeat(ctx context.Context, m IngestMeta) (int64, error) {
 	if err != nil {
 		return 0, err
 	}
-	return id, tx.Commit()
+	if err := tx.Commit(); err != nil {
+		return 0, err
+	}
+	s.bumpGen()
+	return id, nil
 }
 
 // CompleteRun marks the end of an agent run. Targets the agent no longer
@@ -390,6 +403,11 @@ func (s *Store) CompleteRunWithImages(ctx context.Context, m IngestMeta, status 
 		}
 		retired, _ = res.RowsAffected()
 		if retired > 0 {
+			if _, err := tx.ExecContext(ctx, `DELETE FROM findings WHERE scan_id IN (
+				SELECT s.id FROM scans s JOIN targets t ON t.id = s.target_id
+				WHERE t.host_id = ? AND t.retired_at IS NOT NULL)`, hostID); err != nil {
+				return 0, err
+			}
 			// Forget the indexed SHA on retired targets and reclaim any
 			// sbom_package_sets no longer referenced by a live target.
 			if _, err := tx.ExecContext(ctx, `UPDATE target_sboms SET pkgs_sha='', pkgs_status='pending', pkgs_error=''
@@ -422,6 +440,7 @@ func (s *Store) CompleteRunWithImages(ctx context.Context, m IngestMeta, status 
 	if retired > 0 {
 		s.markDailyDirty()
 	}
+	s.bumpGen()
 	return retired, nil
 }
 

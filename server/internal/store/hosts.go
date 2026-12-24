@@ -50,6 +50,7 @@ type HostRow struct {
 	Status        string    `json:"status"`
 	Targets               int       `json:"targets"`
 	Score                 int       `json:"score"`
+	KEV                   int       `json:"kev"`
 	EOL                   *eol.Info `json:"eol,omitempty"`
 	EOLTargets            int       `json:"eol_targets,omitempty"`
 	EOLApproachingTargets int       `json:"eol_approaching_targets,omitempty"`
@@ -60,8 +61,21 @@ type HostRow struct {
 const hostCountsSQL = `
 	SELECT host_id,
 	  SUM(severity='Critical') c, SUM(severity='High') h, SUM(severity='Medium') m, SUM(severity='Low') l,
-	  SUM(severity='Negligible') n, SUM(severity='Unknown') u, COUNT(*) t, SUM(fix_state='fixed') f
+	  SUM(severity='Negligible') n, SUM(severity='Unknown') u, COUNT(*) t, SUM(fix_state='fixed') f,
+	  COUNT(DISTINCT CASE WHEN kev=1 THEN vuln_id END) k
 	FROM current_findings WHERE status IN ('open','acknowledged') GROUP BY host_id`
+
+func hostCountsSQLFor(triaged bool) string {
+	if triaged {
+		return hostCountsSQL
+	}
+	return `
+	SELECT host_id,
+	  SUM(severity='Critical') c, SUM(severity='High') h, SUM(severity='Medium') m, SUM(severity='Low') l,
+	  SUM(severity='Negligible') n, SUM(severity='Unknown') u, COUNT(*) t, SUM(fix_state='fixed') f,
+	  COUNT(DISTINCT CASE WHEN kev=1 THEN vuln_id END) k
+	FROM current_findings_raw GROUP BY host_id`
+}
 
 // score weights severities so the "most exposed" sort is meaningful.
 const scoreSQL = `(COALESCE(c.c,0)*100 + COALESCE(c.h,0)*20 + COALESCE(c.m,0)*5 + COALESCE(c.l,0))`
@@ -128,7 +142,11 @@ func listHostsQ(ctx context.Context, q sqler, f HostFilter, p Page, withEOL bool
 	if f.Status != "" {
 		w.add(hostStatusSQL+" = ?", f.Status)
 	}
-	from := ` FROM hosts h LEFT JOIN (` + hostCountsSQL + `) c ON c.host_id = h.id` + w.sql()
+	triaged, err := hasActiveTriage(ctx, q)
+	if err != nil {
+		return nil, err
+	}
+	from := ` FROM hosts h LEFT JOIN (` + hostCountsSQLFor(triaged) + `) c ON c.host_id = h.id` + w.sql()
 	out := &List[HostRow]{Items: []HostRow{}, Page: p.Page, Size: p.Size}
 	limit := ""
 	if f.EOL == "" {
@@ -140,7 +158,7 @@ func listHostsQ(ctx context.Context, q sqler, f HostFilter, p Page, withEOL bool
 	}
 	query := `SELECT h.id, h.name, h.kind, h.grp, h.os, h.arch, h.ip, h.agent_version, h.notes, h.interval_sec, h.first_seen, h.last_seen,
 		h.last_run_status, ` + hostStatusSQL + ` AS status,
-		(SELECT COUNT(*) FROM targets t WHERE t.host_id=h.id AND t.retired_at IS NULL) AS targets, ` + scoreSQL + `,
+		(SELECT COUNT(*) FROM targets t WHERE t.host_id=h.id AND t.retired_at IS NULL) AS targets, ` + scoreSQL + `, COALESCE(c.k,0),
 		COALESCE(c.c,0), COALESCE(c.h,0), COALESCE(c.m,0), COALESCE(c.l,0), COALESCE(c.n,0), COALESCE(c.u,0), COALESCE(c.t,0), COALESCE(c.f,0)` +
 		from + p.orderBy(hostSorts, "score", "h.name") + limit
 	rows, err := q.QueryContext(ctx, query, w.args...)
@@ -178,17 +196,21 @@ type scanner interface{ Scan(...any) error }
 func scanHost(sc scanner) (*HostRow, error) {
 	var r HostRow
 	err := sc.Scan(&r.ID, &r.Name, &r.Kind, &r.Group, &r.OS, &r.Arch, &r.IP, &r.AgentVersion, &r.Notes, &r.IntervalSec,
-		&r.FirstSeen, &r.LastSeen, &r.LastRunStatus, &r.Status, &r.Targets, &r.Score,
+		&r.FirstSeen, &r.LastSeen, &r.LastRunStatus, &r.Status, &r.Targets, &r.Score, &r.KEV,
 		&r.Critical, &r.High, &r.Medium, &r.Low, &r.Negligible, &r.Unknown, &r.Total, &r.Fixable)
 	return &r, err
 }
 
 func (s *Store) GetHost(ctx context.Context, id int64) (*HostRow, error) {
+	triaged, err := hasActiveTriage(ctx, s.r)
+	if err != nil {
+		return nil, err
+	}
 	row := s.r.QueryRowContext(ctx, `SELECT h.id, h.name, h.kind, h.grp, h.os, h.arch, h.ip, h.agent_version, h.notes, h.interval_sec,
 		h.first_seen, h.last_seen, h.last_run_status, `+hostStatusSQL+`,
-		(SELECT COUNT(*) FROM targets t WHERE t.host_id=h.id AND t.retired_at IS NULL), `+scoreSQL+`,
+		(SELECT COUNT(*) FROM targets t WHERE t.host_id=h.id AND t.retired_at IS NULL), `+scoreSQL+`, COALESCE(c.k,0),
 		COALESCE(c.c,0), COALESCE(c.h,0), COALESCE(c.m,0), COALESCE(c.l,0), COALESCE(c.n,0), COALESCE(c.u,0), COALESCE(c.t,0), COALESCE(c.f,0)
-		FROM hosts h LEFT JOIN (`+hostCountsSQL+`) c ON c.host_id = h.id WHERE h.id=?`, id)
+		FROM hosts h LEFT JOIN (`+hostCountsSQLFor(triaged)+`) c ON c.host_id = h.id WHERE h.id=?`, id)
 	h, err := scanHost(row)
 	if err != nil {
 		return nil, err
@@ -232,6 +254,7 @@ func (s *Store) UpdateHost(ctx context.Context, id int64, group, notes *string) 
 	if group != nil {
 		s.markDailyDirty()
 	}
+	s.bumpGen()
 	return nil
 }
 
@@ -265,6 +288,7 @@ func (s *Store) DeleteHost(ctx context.Context, id int64) error {
 		return err
 	}
 	s.markDailyDirty()
+	s.bumpGen()
 	return nil
 }
 

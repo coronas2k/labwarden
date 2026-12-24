@@ -55,6 +55,10 @@ type Summary struct {
 const activeCF = `current_findings WHERE status IN ('open','acknowledged')`
 
 func (s *Store) Summary(ctx context.Context) (*Summary, error) {
+	return s.summaryCache.get(ctx, s, 60*time.Second, s.computeSummary)
+}
+
+func (s *Store) computeSummary(ctx context.Context) (*Summary, error) {
 	tx, err := s.r.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
 	if err != nil {
 		return nil, err

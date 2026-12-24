@@ -1,0 +1,243 @@
+package store
+
+import (
+	"context"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/coronas2k/labwarden/server/internal/eol"
+	"github.com/coronas2k/labwarden/server/internal/grype"
+	"github.com/coronas2k/labwarden/server/internal/registry"
+)
+
+func TestDataVersionAndCoalescedCache(t *testing.T) {
+	ctx := t.Context()
+	st := openTest(t)
+
+	v0 := st.DataVersion()
+	if v0 == 0 {
+		t.Fatal("initial DataVersion = 0, want >= 1")
+	}
+
+	// Coalesced cache builds once across concurrent callers and invalidates on bumpGen.
+	var c cached[int]
+	var calls atomic.Int32
+	gate := make(chan struct{})
+	var wg sync.WaitGroup
+	results := make([]int, 4)
+	for i := range results {
+		wg.Add(1)
+		go func(idx int) {
+			defer wg.Done()
+			v, err := c.get(ctx, st, time.Minute, func(context.Context) (int, error) {
+				n := int(calls.Add(1))
+				if n == 1 {
+					<-gate
+				}
+				return n, nil
+			})
+			if err != nil {
+				t.Errorf("cache get[%d]: %v", idx, err)
+				return
+			}
+			results[idx] = v
+		}(i)
+	}
+	time.Sleep(10 * time.Millisecond)
+	close(gate)
+	wg.Wait()
+	if got := calls.Load(); got != 1 {
+		t.Fatalf("concurrent cold cache builds = %d, want 1", got)
+	}
+	for i, r := range results {
+		if r != 1 {
+			t.Fatalf("results[%d] = %d, want 1", i, r)
+		}
+	}
+
+	// Mutations advance DataVersion and invalidate the cache.
+	rep := fixture(t, "alpine312.json")
+	res, err := st.IngestReport(ctx, IngestMeta{Host: "cache-host", Kind: "vm", Group: "prod", Target: "/", RunID: "r1", Source: "agent"}, rep)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if st.DataVersion() <= v0 {
+		t.Fatalf("DataVersion did not increment after IngestReport: %d <= %d", st.DataVersion(), v0)
+	}
+	vAfterIngest := st.DataVersion()
+
+	got, err := c.get(ctx, st, time.Minute, func(context.Context) (int, error) {
+		return int(calls.Add(1)), nil
+	})
+	if err != nil || got != 2 {
+		t.Fatalf("after bumpGen: got=%d err=%v, want 2", got, err)
+	}
+
+	// Verify other mutating methods bump DataVersion.
+	if _, err := st.Heartbeat(ctx, IngestMeta{Host: "cache-host", Kind: "vm", Group: "prod"}); err != nil {
+		t.Fatal(err)
+	}
+	if st.DataVersion() <= vAfterIngest {
+		t.Fatal("Heartbeat did not bump DataVersion")
+	}
+
+	v := st.DataVersion()
+	grp := "staging"
+	if err := st.UpdateHost(ctx, res.HostID, &grp, nil); err != nil {
+		t.Fatal(err)
+	}
+	if st.DataVersion() <= v {
+		t.Fatal("UpdateHost did not bump DataVersion")
+	}
+
+	v = st.DataVersion()
+	if err := st.UpsertEOLCycles(ctx, []eol.Cycle{{Product: "debian", Cycle: "12", FetchedAt: now()}}); err != nil {
+		t.Fatal(err)
+	}
+	if st.DataVersion() <= v {
+		t.Fatal("UpsertEOLCycles did not bump DataVersion")
+	}
+
+	v = st.DataVersion()
+	if err := st.SaveImageCheck(ctx, "nginx", "1.25", registry.Result{Outcome: registry.OK, Digest: "sha256:abc", Newest: "1.27"}); err != nil {
+		t.Fatal(err)
+	}
+	if st.DataVersion() <= v {
+		t.Fatal("SaveImageCheck did not bump DataVersion")
+	}
+
+	v = st.DataVersion()
+	if err := st.SetTriageRule(ctx, "CVE-2024-0001", TriageScope{Scope: "global"}, "ignored", "test", ""); err != nil {
+		t.Fatal(err)
+	}
+	if st.DataVersion() <= v {
+		t.Fatal("SetTriageRule did not bump DataVersion")
+	}
+
+	// Cache TTL clamps to the earliest active triage expiry.
+	soon := time.Now().UTC().Add(2 * time.Second).Format(time.RFC3339)
+	if err := st.SetTriageRule(ctx, "CVE-2024-0002", TriageScope{Scope: "global"}, "ignored", "short", soon); err != nil {
+		t.Fatal(err)
+	}
+	var expCache cached[int]
+	if _, err := expCache.get(ctx, st, 5*time.Minute, func(context.Context) (int, error) { return 10, nil }); err != nil {
+		t.Fatal(err)
+	}
+	wantExp, _ := time.Parse(time.RFC3339, soon)
+	if !expCache.expiresAt.Equal(wantExp) {
+		t.Fatalf("cache expiresAt = %v, want %v (clamped to triage expiry)", expCache.expiresAt, wantExp)
+	}
+}
+
+func TestIsCurrentPruneRetiredAndHostKEV(t *testing.T) {
+	ctx := t.Context()
+	st := openTest(t)
+	rep := fixture(t, "alpine312.json")
+	rep.Matches[0].Vulnerability.KnownExploited = []grype.KEV{{}}
+
+	r1, err := st.IngestReport(ctx, IngestMeta{Host: "alpha", Kind: "vm", Group: "prod", Target: "/", RunID: "r1", Source: "agent"}, rep)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r2, err := st.IngestReport(ctx, IngestMeta{Host: "alpha", Kind: "vm", Group: "prod", Target: "nginx:1.25", RunID: "r1", Source: "agent"}, rep)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Re-scanning "/" marks the first scan's findings non-current.
+	r3, err := st.IngestReport(ctx, IngestMeta{Host: "alpha", Kind: "vm", Group: "prod", Target: "/", RunID: "r2", Source: "agent"}, rep)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var prevCur, newCur int
+	if err := st.r.QueryRowContext(ctx, `SELECT COUNT(*) FROM findings WHERE scan_id=? AND is_current=1`, r1.ScanID).Scan(&prevCur); err != nil || prevCur != 0 {
+		t.Fatalf("previous scan current findings = %d (%v), want 0", prevCur, err)
+	}
+	if err := st.r.QueryRowContext(ctx, `SELECT COUNT(*) FROM findings WHERE scan_id=? AND is_current=1`, r3.ScanID).Scan(&newCur); err != nil || newCur != r3.Findings {
+		t.Fatalf("new scan current findings = %d (%v), want %d", newCur, err, r3.Findings)
+	}
+
+	// Default unfiltered ListFindings uses findings_current_sort with no temp B-tree sort.
+	rows, err := st.r.QueryContext(ctx, `EXPLAIN QUERY PLAN `+findingFastSelect+` LIMIT 100 OFFSET 0`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var plan []string
+	for rows.Next() {
+		var id, parent, notused int
+		var detail string
+		if err := rows.Scan(&id, &parent, &notused, &detail); err != nil {
+			t.Fatal(err)
+		}
+		plan = append(plan, detail)
+	}
+	rows.Close()
+	joined := strings.Join(plan, " | ")
+	if !strings.Contains(joined, "findings_current_sort") {
+		t.Fatalf("expected findings_current_sort in query plan, got: %s", joined)
+	}
+	if strings.Contains(joined, "TEMP B-TREE") {
+		t.Fatalf("unexpected TEMP B-TREE in default ListFindings plan: %s", joined)
+	}
+
+	// HostRow.KEV counts distinct active KEV vulnerabilities on the host.
+	h, err := st.GetHost(ctx, r1.HostID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if h.KEV == 0 {
+		t.Fatalf("expected non-zero HostRow.KEV for fixture with KEV findings, got %d", h.KEV)
+	}
+	wantKEV := h.KEV
+	hosts, err := st.ListHosts(ctx, HostFilter{}, Page{Size: 50})
+	if err != nil || len(hosts.Items) != 1 || hosts.Items[0].KEV != wantKEV {
+		t.Fatalf("ListHosts KEV = %+v (%v), want %d", hosts, err, wantKEV)
+	}
+
+	// Zero-triage fast path matches triaged path after adding and deleting a rule.
+	flBefore, err := st.ListFindings(ctx, FindingFilter{Status: "all"}, Page{Size: 50})
+	if err != nil {
+		t.Fatal(err)
+	}
+	vlBefore, err := st.ListVulns(ctx, FindingFilter{Status: "all"}, Page{Size: 50})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Ignoring the KEV vuln reduces HostRow.KEV.
+	kevVulns, err := st.ListVulns(ctx, FindingFilter{KEV: true}, Page{Size: 50})
+	if err != nil || len(kevVulns.Items) == 0 {
+		t.Fatalf("expected KEV vulns in fixture: %+v (%v)", kevVulns, err)
+	}
+	if err := st.SetTriageRule(ctx, kevVulns.Items[0].ID, TriageScope{Scope: "global"}, "ignored", "accepted", ""); err != nil {
+		t.Fatal(err)
+	}
+	hTriaged, err := st.GetHost(ctx, r1.HostID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if hTriaged.KEV != wantKEV-1 {
+		t.Fatalf("HostRow.KEV after ignoring one KEV = %d, want %d", hTriaged.KEV, wantKEV-1)
+	}
+	flTriaged, err := st.ListFindings(ctx, FindingFilter{Status: "all"}, Page{Size: 50})
+	if err != nil || flTriaged.Total != flBefore.Total {
+		t.Fatalf("ListFindings(status=all) total mismatch: fast=%d triaged=%d (%v)", flBefore.Total, flTriaged.Total, err)
+	}
+	vlTriaged, err := st.ListVulns(ctx, FindingFilter{Status: "all"}, Page{Size: 50})
+	if err != nil || vlTriaged.Total != vlBefore.Total {
+		t.Fatalf("ListVulns(status=all) total mismatch: fast=%d triaged=%d (%v)", vlBefore.Total, vlTriaged.Total, err)
+	}
+
+	// Retiring "nginx:1.25" prunes its findings rows.
+	retired, err := st.CompleteRunWithImages(ctx, IngestMeta{Host: "alpha", Kind: "vm", Group: "prod", RunID: "r2"}, "ok", []string{"/"}, nil)
+	if err != nil || retired != 1 {
+		t.Fatalf("CompleteRunWithImages retired = %d (%v), want 1", retired, err)
+	}
+	var retiredRows int
+	if err := st.r.QueryRowContext(ctx, `SELECT COUNT(*) FROM findings WHERE scan_id=?`, r2.ScanID).Scan(&retiredRows); err != nil || retiredRows != 0 {
+		t.Fatalf("retired target findings remaining = %d (%v), want 0", retiredRows, err)
+	}
+}

@@ -128,7 +128,22 @@ func splitCSV(s string) []string {
 	return out
 }
 
+func cfView(triaged bool) string {
+	if triaged {
+		return "current_findings"
+	}
+	return "current_findings_raw"
+}
+
+func emptyWithoutTriage(status string) bool {
+	return status == "acknowledged" || status == "ignored" || status == "false_positive"
+}
+
 func (f FindingFilter) apply(w *where) {
+	f.applyFor(w, true)
+}
+
+func (f FindingFilter) applyFor(w *where, triaged bool) {
 	if f.Q != "" {
 		w.add(`(cf.vuln_id LIKE ? ESCAPE '\' OR cf.pkg_name LIKE ? ESCAPE '\' OR cf.host_name LIKE ? ESCAPE '\' OR cf.target_name LIKE ? ESCAPE '\' OR v.aliases LIKE ? ESCAPE '\' OR v.description LIKE ? ESCAPE '\')`,
 			like(f.Q), like(f.Q), like(f.Q), like(f.Q), like(f.Q), like(f.Q))
@@ -172,7 +187,9 @@ func (f FindingFilter) apply(w *where) {
 	if f.KEV {
 		w.add("cf.kev = 1")
 	}
-	statusFilter(w, "cf.status", f.Status)
+	if triaged {
+		statusFilter(w, "cf.status", f.Status)
+	}
 }
 
 // VulnRow is one vulnerability aggregated across all affected hosts.
@@ -208,29 +225,46 @@ var vulnSorts = map[string]string{
 
 func (s *Store) ListVulns(ctx context.Context, f FindingFilter, p Page) (*List[VulnRow], error) {
 	p.norm()
-	var w where
-	f.apply(&w)
 	tx, err := s.r.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
 	if err != nil {
 		return nil, err
 	}
 	defer tx.Rollback()
 
-	base := ` FROM current_findings cf JOIN vulns v ON v.id = cf.vuln_id` + w.sql() + ` GROUP BY v.id`
-	countQ := `SELECT COUNT(DISTINCT cf.vuln_id) FROM current_findings cf` + w.sql()
-	if f.Q != "" {
-		countQ = `SELECT COUNT(DISTINCT cf.vuln_id) FROM current_findings cf JOIN vulns v ON v.id = cf.vuln_id` + w.sql()
-	}
 	out := &List[VulnRow]{Items: []VulnRow{}, Page: p.Page, Size: p.Size}
+	triaged, err := hasActiveTriage(ctx, tx)
+	if err != nil {
+		return nil, err
+	}
+	if !triaged && emptyWithoutTriage(f.Status) {
+		return out, nil
+	}
+
+	var w where
+	f.applyFor(&w, triaged)
+	view := cfView(triaged)
+	base := ` FROM ` + view + ` cf JOIN vulns v ON v.id = cf.vuln_id` + w.sql() + ` GROUP BY v.id`
+	var countQ string
+	switch {
+	case !triaged && len(w.conds) == 0:
+		countQ = `SELECT COUNT(DISTINCT vuln_id) FROM findings WHERE is_current = 1`
+	case f.Q != "":
+		countQ = `SELECT COUNT(DISTINCT cf.vuln_id) FROM ` + view + ` cf JOIN vulns v ON v.id = cf.vuln_id` + w.sql()
+	default:
+		countQ = `SELECT COUNT(DISTINCT cf.vuln_id) FROM ` + view + ` cf` + w.sql()
+	}
 	if err := tx.QueryRowContext(ctx, countQ, w.args...).Scan(&out.Total); err != nil {
 		return nil, err
 	}
 	if out.Total == 0 {
 		return out, nil
 	}
+	statusExpr := `'open'`
+	if triaged {
+		statusExpr = `COALESCE((SELECT status FROM triage_rules t WHERE t.vuln_id=v.id AND t.scope='global' AND t.target_id=0 AND t.host_id=0 AND t.grp='' AND (t.expires_at IS NULL OR t.expires_at > strftime('%Y-%m-%dT%H:%M:%SZ','now'))),'open')`
+	}
 	q := `SELECT v.id, v.severity, substr(v.description,1,300), v.aliases, v.cvss_score, v.epss, v.epss_pct, v.kev, v.risk,
-	        COUNT(DISTINCT cf.host_id), COUNT(*), GROUP_CONCAT(DISTINCT cf.pkg_name), MAX(cf.fix_state='fixed'), MIN(cf.first_seen),
-	        COALESCE((SELECT status FROM triage_rules t WHERE t.vuln_id=v.id AND t.scope='global' AND t.target_id=0 AND t.host_id=0 AND t.grp='' AND (t.expires_at IS NULL OR t.expires_at > strftime('%Y-%m-%dT%H:%M:%SZ','now'))),'open')` +
+	        COUNT(DISTINCT cf.host_id), COUNT(*), GROUP_CONCAT(DISTINCT cf.pkg_name), MAX(cf.fix_state='fixed'), MIN(cf.first_seen), ` + statusExpr +
 		base + p.orderBy(vulnSorts, "severity", "v.risk DESC, v.id") + p.limit()
 	rows, err := tx.QueryContext(ctx, q, w.args...)
 	if err != nil {
@@ -287,16 +321,25 @@ var findingSorts = map[string]string{
 	"first_seen": "cf.first_seen",
 }
 
-func findingsFrom(f FindingFilter, w *where) string {
+func findingsFromView(view string, f FindingFilter, w *where) string {
 	if f.Q != "" {
-		return ` FROM current_findings cf JOIN vulns v ON v.id = cf.vuln_id` + w.sql()
+		return ` FROM ` + view + ` cf JOIN vulns v ON v.id = cf.vuln_id` + w.sql()
 	}
-	return ` FROM current_findings cf` + w.sql()
+	return ` FROM ` + view + ` cf` + w.sql()
 }
 
 const findingSelectCols = `SELECT cf.id, cf.vuln_id, cf.severity, cf.pkg_name, cf.pkg_version, cf.pkg_type, cf.purl, cf.location,
 	cf.fix_state, cf.fix_versions, cf.risk, cf.epss, cf.kev, cf.cvss_score, cf.first_seen, cf.target_id, cf.target_name,
 	cf.host_id, cf.host_name, cf.grp, cf.status`
+
+const findingFastSelect = `SELECT f.id, f.vuln_id, f.severity, f.pkg_name, f.pkg_version, f.pkg_type, f.purl, f.location,
+	f.fix_state, f.fix_versions, f.risk, f.epss, f.kev, f.cvss_score, f.first_seen, t.id, t.name,
+	h.id, h.name, h.grp, 'open'
+	FROM findings f
+	CROSS JOIN targets t ON t.latest_scan_id = f.scan_id AND t.retired_at IS NULL
+	CROSS JOIN hosts h ON h.id = t.host_id
+	WHERE f.is_current = 1
+	ORDER BY f.sev_rank DESC, f.risk DESC, f.id ASC`
 
 func scanFinding(rows *sql.Rows) (FindingRow, error) {
 	var r FindingRow
@@ -308,23 +351,42 @@ func scanFinding(rows *sql.Rows) (FindingRow, error) {
 
 func (s *Store) ListFindings(ctx context.Context, f FindingFilter, p Page) (*List[FindingRow], error) {
 	p.norm()
-	var w where
-	f.apply(&w)
 	tx, err := s.r.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
 	if err != nil {
 		return nil, err
 	}
 	defer tx.Rollback()
 
-	base := findingsFrom(f, &w)
 	out := &List[FindingRow]{Items: []FindingRow{}, Page: p.Page, Size: p.Size}
-	if err := tx.QueryRowContext(ctx, `SELECT COUNT(*)`+base, w.args...).Scan(&out.Total); err != nil {
+	triaged, err := hasActiveTriage(ctx, tx)
+	if err != nil {
+		return nil, err
+	}
+	if !triaged && emptyWithoutTriage(f.Status) {
+		return out, nil
+	}
+
+	var w where
+	f.applyFor(&w, triaged)
+	view := cfView(triaged)
+	base := findingsFromView(view, f, &w)
+	countQ := `SELECT COUNT(*)` + base
+	if !triaged && len(w.conds) == 0 {
+		countQ = `SELECT COUNT(*) FROM findings WHERE is_current = 1`
+	}
+	if err := tx.QueryRowContext(ctx, countQ, w.args...).Scan(&out.Total); err != nil {
 		return nil, err
 	}
 	if out.Total == 0 {
 		return out, nil
 	}
-	rows, err := tx.QueryContext(ctx, findingSelectCols+base+p.orderBy(findingSorts, "severity", "cf.risk DESC, cf.id")+p.limit(), w.args...)
+	var query string
+	if !triaged && len(w.conds) == 0 && (p.Sort == "" || p.Sort == "severity") && p.Order == "desc" {
+		query = findingFastSelect + p.limit()
+	} else {
+		query = findingSelectCols + base + p.orderBy(findingSorts, "severity", "cf.risk DESC, cf.id") + p.limit()
+	}
+	rows, err := tx.QueryContext(ctx, query, w.args...)
 	if err != nil {
 		return nil, err
 	}
@@ -344,15 +406,23 @@ func (s *Store) ListFindings(ctx context.Context, f FindingFilter, p Page) (*Lis
 // error from fn stops iteration and returns that error.
 func (s *Store) StreamFindings(ctx context.Context, f FindingFilter, p Page, fn func(FindingRow) error) error {
 	p.norm()
-	var w where
-	f.apply(&w)
 	tx, err := s.r.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
 	if err != nil {
 		return err
 	}
 	defer tx.Rollback()
 
-	base := findingsFrom(f, &w)
+	triaged, err := hasActiveTriage(ctx, tx)
+	if err != nil {
+		return err
+	}
+	if !triaged && emptyWithoutTriage(f.Status) {
+		return nil
+	}
+
+	var w where
+	f.applyFor(&w, triaged)
+	base := findingsFromView(cfView(triaged), f, &w)
 	rows, err := tx.QueryContext(ctx, findingSelectCols+base+p.orderBy(findingSorts, "severity", "cf.risk DESC, cf.id"), w.args...)
 	if err != nil {
 		return err

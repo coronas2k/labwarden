@@ -39,7 +39,11 @@ func (s *Store) ReplaceHostImages(ctx context.Context, host string, imgs []Conta
 	if err := replaceHostImagesTx(ctx, tx, hostID, imgs); err != nil {
 		return err
 	}
-	return tx.Commit()
+	if err := tx.Commit(); err != nil {
+		return err
+	}
+	s.bumpGen()
+	return nil
 }
 
 func replaceHostImagesTx(ctx context.Context, tx *sql.Tx, hostID int64, imgs []ContainerImage) error {
@@ -518,6 +522,9 @@ func (s *Store) SaveImageCheck(ctx context.Context, repository, tag string, r re
 			INSERT INTO image_upstream(repository, tag, outcome, error, checked_at) VALUES (?,?,?,?,?)
 			ON CONFLICT(repository, tag) DO UPDATE SET outcome=excluded.outcome, error=excluded.error, checked_at=excluded.checked_at`,
 			repository, tag, string(r.Outcome), r.Error, ts)
+		if err == nil {
+			s.bumpGen()
+		}
 		return err
 	}
 	tx, err := s.w.BeginTx(ctx, nil)
@@ -545,7 +552,11 @@ func (s *Store) SaveImageCheck(ctx context.Context, repository, tag string, r re
 		repository, tag, r.Digest, ts, r.Newest, r.NewestInMajor, r.Listed, r.Error); err != nil {
 		return err
 	}
-	return tx.Commit()
+	if err := tx.Commit(); err != nil {
+		return err
+	}
+	s.bumpGen()
+	return nil
 }
 
 // PruneImageChecks forgets the checks of tags no container runs any more.
@@ -559,7 +570,11 @@ func (s *Store) PruneImageChecks(ctx context.Context) (int64, error) {
 	if err != nil {
 		return 0, err
 	}
-	return res.RowsAffected()
+	n, err := res.RowsAffected()
+	if err == nil && n > 0 {
+		s.bumpGen()
+	}
+	return n, err
 }
 
 // LastImageCheck is when a registry check last ran ("" = never).
