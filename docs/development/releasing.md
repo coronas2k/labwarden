@@ -4,17 +4,17 @@ LabWarden uses [release-please](https://github.com/googleapis/release-please) an
 
 ## Branching & conventional commits
 
-Never commit or push directly to `main`. All changes reach `main` via pull requests merged with merge commits, and every commit type counts toward the next release version:
+Never commit or push directly to `main`. All changes reach `main` via squash-merged pull requests using the PR title with a blank commit body, so the PR title decides the release version and changelog entry (`.github/workflows/pr-title.yml` enforces the format):
 
 | Commit type | Triggers release? | Use when |
 |---|---|---|
 | `feat:` | Yes (minor pre-1.0) | Users can do or see something new (page, card, setting, API endpoint, agent capability) |
 | `fix:` | Yes (patch) | Broken behavior, security fix, shipped dependency update (`fix(deps)`), wrong UI copy |
 | `perf:` | Yes (patch) | Same behavior, measurably faster or cheaper |
-| `feat!:` / `fix!:` / `BREAKING CHANGE:` | Yes (minor pre-1.0) | Upgrade requires user action (agent API change, Compose change, re-enrollment, manual migration) |
+| `feat!:` / `fix!:` (in PR title) | Yes (minor pre-1.0) | Upgrade requires user action (agent API change, Compose change, re-enrollment, manual migration); branch commit `BREAKING CHANGE:` footers are dropped by blank-body squash unless placed in `BEGIN_COMMIT_OVERRIDE` |
 | `docs:`, `test:`, `ci:`, `chore:`, `refactor:` | **No** | No user-facing change to shipped images |
 
-When unsure between `feat` and `fix`, choose `fix`. To override the calculated version on an open release PR, add a commit containing `Release-As: X.Y.Z`.
+When unsure between `feat` and `fix`, choose `fix`. To fix a merged PR's release note or commit type before the next release cuts, edit that merged PR's body to add a `BEGIN_COMMIT_OVERRIDE` / `END_COMMIT_OVERRIDE` block with the corrected conventional commit line. To override the calculated version on an open release PR, put a `Release-As: X.Y.Z` line inside a merged PR's `BEGIN_COMMIT_OVERRIDE` block (or in the squash commit body at merge time). Because editing a PR body does not push to `main`, dispatch `release-please.yml` (`gh workflow run release-please.yml`) — or wait for the next merge to `main` — so the open release PR updates before you merge it.
 
 ## Automated release pipeline
 

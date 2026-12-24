@@ -1,0 +1,25 @@
+name: pr-title
+
+# Pull requests are squash-merged with PR_TITLE and a blank body, so the PR
+# title is the conventional commit release-please parses on main. Runs in its
+# own workflow so editing a PR title re-checks without rerunning test/image CI.
+
+on:
+  pull_request:
+    types: [opened, edited, reopened, synchronize]
+
+permissions: {}
+
+jobs:
+  pr-title:
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Check Conventional Commit PR title
+        env:
+          PR_TITLE: ${{ github.event.pull_request.title }}
+        run: |
+          re='^(feat|fix|perf|revert|docs|test|ci|build|chore|refactor|style)(\([^()]+\))?!?: [^[:space:]].*$'
+          if [[ ! "$PR_TITLE" =~ $re ]]; then
+            echo "::error::PR title must follow Conventional Commits (e.g. 'feat(web): ...', 'fix: ...', 'docs: ...'); got: $PR_TITLE"
+            exit 1
+          fi
