@@ -98,7 +98,7 @@ export function HostsPage() {
   const desktop = useMedia("(min-width: 1024px)")
   const serverAgent = system.data?.agent_version
 
-  const [q, group, kind, health, eolRaw, agent, by] = ["q", "group", "kind", "status", "eol", "agent", "by"].map(f.get)
+  const [q, group, kind, health, eolRaw, agent, by, sortKey, sortOrder] = ["q", "group", "kind", "status", "eol", "agent", "by", "sort", "order"].map(f.get)
   const groupsSel = csvList(group)
   const kindsSel = csvList(kind)
   const healthSel = csvList(health)
@@ -140,19 +140,22 @@ export function HostsPage() {
 
   const shown = useMemo(() => {
     const words = q.trim().toLowerCase()
-    const sortKey = f.get("sort")
+    const gSel = csvList(group)
+    const kSel = csvList(kind)
+    const hSel = csvList(health)
+    const eSel = eolRaw === "any" ? ["eol", "approaching"] : csvList(eolRaw)
     const compare = BY[sortKey] ?? BY.score
-    const dir = f.get("order") === "asc" && sortKey !== "name" ? -1 : f.get("order") === "desc" && sortKey === "name" ? -1 : 1
+    const dir = sortOrder === "asc" && sortKey !== "name" ? -1 : sortOrder === "desc" && sortKey === "name" ? -1 : 1
     return hosts
       .filter((h) =>
         (!words || `${h.name} ${h.ip} ${h.os} ${h.group} ${h.notes}`.toLowerCase().includes(words)) &&
-        (!groupsSel.length || groupsSel.includes(h.group)) &&
-        (!kindsSel.length || kindsSel.includes(h.kind)) &&
-        (!healthSel.length || healthSel.includes(h.status)) &&
-        (!eolSel.length || (eolSel.includes("eol") && ended(h)) || (eolSel.includes("approaching") && ending(h))) &&
+        (!gSel.length || gSel.includes(h.group)) &&
+        (!kSel.length || kSel.includes(h.kind)) &&
+        (!hSel.length || hSel.includes(h.status)) &&
+        (!eSel.length || (eSel.includes("eol") && ended(h)) || (eSel.includes("approaching") && ending(h))) &&
         (!outdatedOnly || agentOutdated(h.agent_version, serverAgent)))
       .sort((a, b) => dir * compare(a, b) || a.name.localeCompare(b.name))
-  }, [hosts, q, group, kind, health, eolRaw, outdatedOnly, serverAgent, f.get("sort"), f.get("order")])
+  }, [hosts, q, group, kind, health, eolRaw, outdatedOnly, serverAgent, sortKey, sortOrder])
 
   if (!hosts.length) {
     return (

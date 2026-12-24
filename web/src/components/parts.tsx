@@ -59,7 +59,7 @@ export function Inspector({ title, note, children, actions, top, className }: { 
   return (
     <div className={cn("flex h-full min-h-0 flex-col bg-muted", className)}>
       {top}
-      <div tabIndex={0} className="@container min-h-0 flex-1 overflow-y-auto px-6 pt-5 pb-6 outline-none focus-visible:ring-2 focus-visible:ring-ring/50 focus-visible:ring-inset">
+      <div className="@container min-h-0 flex-1 overflow-y-auto px-6 pt-5 pb-6">
         <div>
           {title && <h2 className="text-base leading-snug break-words max-[1179px]:pr-9">{title}</h2>}
           {note && <div className="mt-0.5 text-muted-foreground">{note}</div>}
@@ -106,9 +106,9 @@ export const SevTag = ({ s, className }: { s: Severity; className?: string }) =>
 
 const BARS: Record<Severity, { n: number; fill: string }> = {
   critical: { n: 4, fill: "fill-critical" },
-  high: { n: 3, fill: "fill-signal" },
-  medium: { n: 2, fill: "fill-foreground/60" },
-  low: { n: 1, fill: "fill-muted-foreground/65" },
+  high: { n: 3, fill: "fill-foreground" },
+  medium: { n: 2, fill: "fill-foreground/55" },
+  low: { n: 1, fill: "fill-muted-foreground/60" },
   negligible: { n: 1, fill: "fill-muted-foreground/35" },
   unknown: { n: 0, fill: "fill-muted-foreground/35" },
 }

@@ -178,8 +178,8 @@ export function fixView({ fix: f, chosen, onTick, onStay, more }: { fix: Chosen;
       <>
         <Facts className="mt-3" rows={[
           ["Installed", f.from],
-          ...(f.stay ? [] : [["Upgrade to", <span className="font-medium">{f.to}</span>] as [ReactNode, ReactNode]]),
-          ["On", <HostLinks hosts={f.hosts} />],
+          ...(f.stay ? [] : [["Upgrade to", <span key="to" className="font-medium">{f.to}</span>] as [ReactNode, ReactNode]]),
+          ["On", <HostLinks key="on" hosts={f.hosts} />],
           ...(f.unconfirmed ? [["May clear", <>{plural(f.clears.length, "finding")}: {sevText(countOf(f.clears))}<span className="block text-xs text-muted-foreground">Unconfirmed until the new image is scanned</span></>]] as [ReactNode, ReactNode][] : []),
         ]} />
         {f.stay && (
@@ -274,7 +274,7 @@ function Waiting() {
             <Facts className="mt-4" rows={[
               [block.reason === "eol" ? "System" : "Installed", block.detail],
               ...(block.packages.length > 1 || block.packages[0] !== block.name ? [["Packages", block.packages.length > 5 ? `${block.packages.slice(0, 5).join(", ")} and ${block.packages.length - 5} more` : block.packages.join(", ")] as [ReactNode, ReactNode]] : []),
-              [block.hosts.length === 1 ? "Host" : "Hosts", <HostLinks hosts={block.hosts} />],
+              [block.hosts.length === 1 ? "Host" : "Hosts", <HostLinks key="hosts" hosts={block.hosts} />],
               ["Open", `${plural(block.findings.length, "finding")}: ${sevText(block.counts)}`],
             ]} />
             <Section title={plural(vulns.length, "vulnerability", "vulnerabilities")}><Capped vulns={vulns} /></Section>

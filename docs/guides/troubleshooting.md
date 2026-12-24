@@ -14,7 +14,7 @@ Common problems, their causes and fixes.
 
 ## Login lockouts show the reverse proxy's IP instead of your client IP
 
-**Symptom:** **Logs** reports `failed admin login from 172.30.0.10` (or another Docker IP), locking out every user behind the proxy.
+**Symptom:** **Activity → Log** reports `failed admin login from 172.30.0.10` (or another Docker IP), locking out every user behind the proxy.
 
 **Cause:** LabWarden ignores `X-Forwarded-For` unless the TCP peer matches `LABWARDEN_TRUSTED_PROXIES`.
 
@@ -46,13 +46,13 @@ Never run both a Linux VM agent and a Docker agent under the same `LABWARDEN_HOS
 
 **Fix:**
 - Check free disk space on the server volume (`df -h`). The Grype DB requires ~3.4 GB plus room for atomic swaps during nightly updates (~10 GB free recommended).
-- Inspect queue backlog in **Settings → System**. If your server has spare CPU and RAM (~115 MB per worker), raise `LABWARDEN_SCAN_WORKERS` slightly.
+- Inspect queue backlog in **Settings → Scanner and system**. If your server has spare CPU and RAM (~115 MB per worker), raise `LABWARDEN_SCAN_WORKERS` slightly.
 - Spool files (up to 20 per host) re-send automatically on the next run once the server recovers.
 
 ## Host is marked `stale` or `failing`
 
 - **Stale:** The host has missed more than **2.5×** its reported `LABWARDEN_INTERVAL`. If you customized `LABWARDEN_SCHEDULE` or `LABWARDEN_CRON` on a Linux VM (for example to once daily), make sure `LABWARDEN_INTERVAL` matches (e.g. `86400`).
-- **Failing:** The agent's last run finished with `status=error`. Open **Logs** filtered by that host name, or inspect local agent output:
+- **Failing:** The agent's last run finished with `status=error`. Open **Activity → Log** filtered by that host name, or inspect local agent output:
   - systemd: `journalctl -u labwarden-agent -n 100`
   - cron: `tail -n 100 /var/log/labwarden-agent.log`
   - Docker agent: `docker compose logs --tail=100 labwarden-agent`
@@ -72,6 +72,6 @@ Never run both a Linux VM agent and a Docker agent under the same `LABWARDEN_HOS
 **Cause:** Either `LABWARDEN_IMAGE_CHECK=false`, the image's registry is not on the allowlist, or the image has no registry digest (for example, a locally built image).
 
 **Fix:**
-- Check **Settings → System → Image updates** to verify checks are enabled and see the allowed registries.
+- Check **Settings → Scanner and system** under **Image updates** to verify checks are enabled and see the allowed registries.
 - Add private or self-hosted registries via `LABWARDEN_IMAGE_REGISTRIES` or mount credentials as described in [Private Registries](private-registries.md).
-- Click **Images → Check now** to trigger an immediate sweep.
+- Click **Images → Check registries** to trigger an immediate sweep.

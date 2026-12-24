@@ -5,6 +5,7 @@ import { Route, Routes } from "react-router"
 import { readScanner } from "@/components/scanner"
 import { Shell } from "@/components/shell"
 import { build } from "@/lib/model"
+import { useStore } from "@/lib/store"
 import type { FindingRow, HostRow, ImageRow, SystemInfo, VulnRow } from "@/lib/api"
 import { ActivityPage } from "@/pages/activity"
 import { FindingsPage } from "@/pages/findings"
@@ -168,7 +169,6 @@ const SYSTEM = {
   version: "0.6.0",
   agent_version: "0.6.0",
   auth_enabled: true,
-  read_only: false,
   install_sha256: "deadbeef",
   scanner: { available: true, grype_version: "0.90.0", db_built: new Date().toISOString() },
   queue: { queued: 0, running: 0, failed_24h: 0, rematching: 0, next_db_update: "", image_checks: 0 },
@@ -211,6 +211,7 @@ function stubApi() {
 describe("Main console pages and Shell", () => {
   afterEach(() => {
     vi.unstubAllGlobals()
+    useStore.setState({ commandOpen: false, plan: [], stay: [] })
   })
 
   it("renders PatchPage with Shell navigation and displays open fixes", async () => {
@@ -501,6 +502,55 @@ describe("Main console pages and Shell", () => {
     await vi.waitFor(() => {
       expect(requested.some((u) => u.includes("level=error%2Cwarn") && u.includes("source=agent%2Cscanner"))).toBe(true)
     })
+  })
+
+  it("ranks exact Go to page matches above CVE descriptions in CommandMenu", async () => {
+    stubApi()
+    const user = userEvent.setup()
+    const vulnsWithPackagesWord: VulnRow[] = [
+      { ...VULNS[0], description: "Vulnerability in Python packages parser" },
+      VULNS[1],
+    ]
+    const qc = createTestQueryClient()
+    qc.setQueryData(["model"], build([HOST], [IMAGE], FINDINGS, vulnsWithPackagesWord, new Map(), false))
+    qc.setQueryData(["system"], SYSTEM)
+    qc.setQueryData(["me"], { authenticated: true, auth_enabled: true })
+
+    renderWithProviders(
+      <Routes>
+        <Route element={<Shell />}>
+          <Route index element={<PatchPage />} />
+          <Route path="packages" element={<h1>Packages Destination</h1>} />
+          <Route path="findings/:id" element={<h1>Finding Destination</h1>} />
+        </Route>
+      </Routes>,
+      { queryClient: qc, initialEntries: ["/"] },
+    )
+
+    await user.click(screen.getAllByRole("button", { name: "Search everything" })[0])
+    const input = await screen.findByPlaceholderText("CVE, host, image, package or page")
+    await user.type(input, "Packages{Enter}")
+
+    expect(await screen.findByRole("heading", { name: "Packages Destination" })).toBeInTheDocument()
+  })
+
+  it("keeps a selected zero-finding group visible in the FindingsPage rail so users can uncheck it", async () => {
+    stubApi()
+    const quietHost: HostRow = { ...HOST, id: 2, name: "db-01", group: "empty-grp" }
+    const qc = createTestQueryClient()
+    qc.setQueryData(["model"], build([HOST, quietHost], [IMAGE], FINDINGS, VULNS, new Map(), false))
+    qc.setQueryData(["system"], SYSTEM)
+
+    renderWithProviders(
+      <Routes>
+        <Route path="/findings/:id?" element={<FindingsPage />} />
+      </Routes>,
+      { queryClient: qc, initialEntries: ["/findings?group=empty-grp"] },
+    )
+
+    const rail = screen.getByRole("complementary", { name: "Filters" })
+    const checkbox = await within(rail).findByRole("checkbox", { name: /empty-grp/i })
+    expect(checkbox).toBeChecked()
   })
 
   it("summarizes scanner status across ready, scanning, updating, and error states", () => {

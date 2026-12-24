@@ -15,7 +15,7 @@ If Docker is installed on the machine, the same agent also scans the images of i
 
 ## 1. Create an enrollment token
 
-In the dashboard, open **Settings → Enrollment tokens** and create a token. Give it:
+In the dashboard, open **Settings → Enrollment** (or click **Add host** in the top bar) and create a token. Give it:
 
 - a **short expiry**, such as 1 hour or 24 hours, and
 - a **host limit** equal to the number of machines you are about to install.
@@ -24,7 +24,7 @@ The agent uses the token only once, to enroll. In return, the dashboard gives it
 
 ## 2. Download, check, run
 
-Copy the commands from **Settings → Connect a host → Linux VM**. The page fills in your dashboard address and the installer's checksum. They look like this:
+Copy the commands from **Add host → Linux VM or server** (or **Settings → Enrollment**). The page fills in your dashboard address and the installer's checksum. They look like this:
 
 ```bash
 curl -fsSL -o lw-install.sh https://labwarden.example.lan/install.sh
@@ -115,7 +115,7 @@ A scan of a whole machine usually takes one to a few minutes.
 
 ## Changing settings or updating
 
-Copy the commands from **Settings → Connect a host → Linux VM → Update an installed Linux agent**. They look like this:
+Copy the update commands from **Settings → Enrollment**. They look like this:
 
 ```bash
 curl -fsSL -o lw-install.sh https://labwarden.example.lan/install.sh

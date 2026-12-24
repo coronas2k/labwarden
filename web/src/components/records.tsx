@@ -52,7 +52,7 @@ function ScanDetail({ id, initial }: { id: number; initial?: ScanRow }) {
       <SheetHeader className="p-0 pr-8"><SheetTitle className="[overflow-wrap:anywhere]">{s ? `${s.host_name}, ${stamp(s.received_at)}` : `Scan #${id}`}</SheetTitle><SheetDescription className="text-[0.8125rem] [overflow-wrap:anywhere]">{s ? (s.target_name === "/" ? "The whole system" : s.target_name) : "Loading scan details"}</SheetDescription></SheetHeader>
       {s && (
         <>
-          <Facts className="mt-4" rows={[["Change", <Change scan={s} />], ["Findings", `${num(s.total)}: ${counts(s)}`], ["Kind", s.target_type], ["Scanned", exact(s.scanned_at)], ["Received", exact(s.received_at)], ["Source", scanSource(s)], ["Scanner", `Grype ${s.grype_version}`], ["Database", s.db_built ? `Built ${ago(s.db_built)}` : "Not known"], ...(s.run_id ? [["Agent run", <Link className="link" to={`/activity/logs?run_id=${encodeURIComponent(s.run_id)}`}>See its log</Link>] as [string, React.ReactNode]] : [])]} />
+          <Facts className="mt-4" rows={[["Change", <Change key="change" scan={s} />], ["Findings", `${num(s.total)}: ${counts(s)}`], ["Kind", s.target_type], ["Scanned", exact(s.scanned_at)], ["Received", exact(s.received_at)], ["Source", scanSource(s)], ["Scanner", `Grype ${s.grype_version}`], ["Database", s.db_built ? `Built ${ago(s.db_built)}` : "Not known"], ...(s.run_id ? [["Agent run", <Link key="run" className="link" to={`/activity/logs?run_id=${encodeURIComponent(s.run_id)}`}>See its log</Link>] as [string, React.ReactNode]] : [])]} />
           <Button asChild variant="outline" className="mt-4"><Link to={`/findings?target_id=${s.target_id}`}>See what is open now</Link></Button>
         </>
       )}

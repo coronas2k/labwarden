@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react"
+import { useEffect, useRef, useState } from "react"
 import { Link } from "react-router"
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
 import { Commands, CopyButton, Failed } from "@/components/parts"
@@ -45,12 +45,17 @@ function Form({ close, onBusy }: { close: () => void; onBusy: (busy: boolean) =>
   const lines = agentSnippets({ sha256: system.data?.install_sha256, token })[kind].split("\n")
 
   // Capture the current hosts as soon as the sheet opens, then poll once the command is shown.
-  const [known, setKnown] = useState<Set<number> | null>(null)
-  const hosts = useQuery({ queryKey: ["add-host"], queryFn: () => api.get<List<HostRow>>("/hosts", { size: 500, sort: "name", order: "asc" }), refetchInterval: ready ? 5_000 : false })
-  useEffect(() => {
-    if (hosts.data && known === null) setKnown(new Set(hosts.data.items.map((h) => h.id)))
-  }, [hosts.data, known])
-  const fresh = ready && known ? hosts.data?.items.find((h) => !known.has(h.id)) : undefined
+  const knownRef = useRef<Set<number> | null>(null)
+  const hosts = useQuery({
+    queryKey: ["add-host"],
+    queryFn: async () => {
+      const list = await api.get<List<HostRow>>("/hosts", { size: 500, sort: "name", order: "asc" })
+      if (knownRef.current === null) knownRef.current = new Set(list.items.map((h) => h.id))
+      return { items: list.items, fresh: list.items.find((h) => !knownRef.current!.has(h.id)) }
+    },
+    refetchInterval: ready ? 5_000 : false,
+  })
+  const fresh = ready ? hosts.data?.fresh : undefined
   const freshId = fresh?.id
   useEffect(() => { if (freshId) void qc.invalidateQueries({ queryKey: ["model"] }) }, [freshId, qc])
 

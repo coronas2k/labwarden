@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest"
 import { screen, waitFor } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
-import { Paged, Search, Segments } from "@/components/parts"
+import { Paged, Search, Segments, SevBars } from "@/components/parts"
 import { fold, ScanSheet } from "@/components/records"
 import { renderWithProviders } from "@/test/render"
 import type { EventRow } from "@/lib/api"
@@ -138,5 +138,18 @@ describe("Segments, Paged, fold, and ScanSheet", () => {
     rerender(<Search value="django" onChange={onChange} label="Find" />)
     rerender(<Search value="" onChange={onChange} label="Find" />)
     expect(input).toHaveValue("")
+  })
+
+  it("reserves Signal orange exclusively for brand light and KEV, never High severity SevBars", () => {
+    const { container } = renderWithProviders(
+      <>
+        <SevBars s="critical" />
+        <SevBars s="high" />
+        <SevBars s="medium" />
+        <SevBars s="low" />
+      </>,
+    )
+    expect(container.querySelector(".fill-signal")).toBeNull()
+    expect(container.querySelectorAll(".fill-critical").length).toBe(4)
   })
 })

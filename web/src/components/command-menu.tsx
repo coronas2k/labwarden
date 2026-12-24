@@ -45,15 +45,42 @@ function Results({ close }: { close: () => void }) {
   const hit = (text: string) => words.every((w) => text.toLowerCase().includes(w))
   const shownVulns = q ? vulns.filter((v) => hit(`${v.adv.id} ${v.adv.label} ${v.adv.title} ${v.packages.join(" ")}`)).slice(0, 12) : vulns.filter((v) => v.adv.kev && v.open > 0).slice(0, 4)
 
+  // Every typed word has to occur; exact/prefix matches on page names or primary
+  // labels outrank incidental substring matches inside CVE descriptions.
+  const rank = (value: string, search: string) => {
+    const query = search.trim().toLowerCase()
+    if (!query) return 1
+    const v = value.toLowerCase()
+    const terms = query.split(/\s+/)
+    if (!terms.every((w) => v.includes(w))) return 0
+    const [head, ...rest] = v.split(" | ")
+    const [kind, primary = ""] = head.includes(":") ? head.split(":", 2) : ["", head]
+    const navBoost = kind === "go" || kind === "do" ? 0.05 : 0
+    if (primary === query) return Math.min(1, 0.95 + navBoost)
+    if (primary.startsWith(query)) return Math.min(1, 0.8 + navBoost)
+    if (terms.every((w) => primary.includes(w))) return 0.6 + navBoost
+    if (rest.length && terms.every((w) => rest.join(" ").includes(w))) return 0.3
+    return 0.2
+  }
+
   return (
-    // Every typed word has to occur; fuzzy matching turns up unrelated CVEs.
-    <Command filter={(value, search) => (search.toLowerCase().split(/\s+/).every((w) => value.toLowerCase().includes(w)) ? 1 : 0)}>
+    <Command filter={rank}>
       <CommandInput placeholder="CVE, host, image, package or page" value={q} onValueChange={setQ} />
       <CommandList className="max-h-[52vh]">
         <CommandEmpty>Nothing matches “{q}”.</CommandEmpty>
+        <CommandGroup heading="Go to">
+          {NAV.map((n) => {
+            const Icon = n.icon
+            return (
+              <CommandItem key={n.to} value={`go:${n.label} | go ${n.label}`} onSelect={go(n.to)}>
+                <Icon /> {n.label}
+              </CommandItem>
+            )
+          })}
+        </CommandGroup>
         <CommandGroup heading={q ? "Findings" : "Known exploited"}>
           {shownVulns.map((v) => (
-            <CommandItem key={v.adv.id} value={`${v.adv.id} ${v.adv.label} ${v.adv.title} ${v.packages.join(" ")}`} onSelect={go(`/findings/${encodeURIComponent(v.adv.id)}`)}>
+            <CommandItem key={v.adv.id} value={`vuln:${v.adv.label} | ${v.adv.id} ${v.adv.title} ${v.packages.join(" ")}`} onSelect={go(`/findings/${encodeURIComponent(v.adv.id)}`)}>
               <ShieldAlert /><span className="font-medium whitespace-nowrap">{v.adv.label}</span>
               <span className="truncate text-muted-foreground">{v.adv.title}</span>
               {v.adv.kev && <Exploited />}
@@ -64,45 +91,35 @@ function Results({ close }: { close: () => void }) {
           <>
             <CommandGroup heading="Hosts">
               {hosts.map((h) => (
-                <CommandItem key={h.id} value={`host ${h.name} ${h.ip} ${h.os}`} onSelect={go(`/hosts/${h.id}`)}>
+                <CommandItem key={h.id} value={`host:${h.name} | host ${h.ip} ${h.os}`} onSelect={go(`/hosts/${h.id}`)}>
                   <KindIcon kind={h.kind} /> {h.name} <span className="text-muted-foreground">{osName(h.os)}{h.ip && `, ${h.ip}`}</span>
                 </CommandItem>
               ))}
             </CommandGroup>
             <CommandGroup heading="Images">
               {images.map((i) => (
-                <CommandItem key={imageKey(i)} value={`image ${i.name} ${i.tag}`} onSelect={go(`/images?image=${encodeURIComponent(imageKey(i))}`)}>
+                <CommandItem key={imageKey(i)} value={`image:${i.name} | image ${i.tag}`} onSelect={go(`/images?image=${encodeURIComponent(imageKey(i))}`)}>
                   <Layers /> {i.name} <span className="text-muted-foreground">{i.tag}</span>
                 </CommandItem>
               ))}
             </CommandGroup>
             <CommandGroup heading="Packages">
               {packages.filter(hit).slice(0, 8).map((p) => (
-                <CommandItem key={p} value={`package ${p}`} onSelect={go(`/packages?q=${encodeURIComponent(p)}`)}>
+                <CommandItem key={p} value={`pkg:${p} | package ${p}`} onSelect={go(`/packages?q=${encodeURIComponent(p)}`)}>
                   <Package /> {p}
                 </CommandItem>
               ))}
             </CommandGroup>
           </>
         )}
-        <CommandGroup heading="Go to">
-          {NAV.map((n) => {
-            const Icon = n.icon
-            return (
-              <CommandItem key={n.to} value={`go ${n.label}`} onSelect={go(n.to)}>
-                <Icon /> {n.label}
-              </CommandItem>
-            )
-          })}
-        </CommandGroup>
         <CommandGroup heading="Do">
-          <CommandItem value="add host enroll agent" onSelect={() => { close(); addHost.show() }}>
+          <CommandItem value="do:add host | enroll agent" onSelect={() => { close(); addHost.show() }}>
             <Plus /> Add host
           </CommandItem>
-          <CommandItem value="create api token" onSelect={go("/settings/api")}>
+          <CommandItem value="do:create api token | api token" onSelect={go("/settings/api")}>
             <KeyRound /> Create an API token
           </CommandItem>
-          <CommandItem value="switch theme dark light" onSelect={() => setTheme(resolvedTheme === "dark" ? "light" : "dark")}>
+          <CommandItem value="do:switch theme | dark light" onSelect={() => setTheme(resolvedTheme === "dark" ? "light" : "dark")}>
             {resolvedTheme === "dark" ? <Sun /> : <Moon />} Switch theme
           </CommandItem>
         </CommandGroup>

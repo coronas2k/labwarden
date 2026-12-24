@@ -253,9 +253,9 @@ export function FindingDetail({ vuln: v }: { vuln: Vuln }) {
             className={cn(urls.length > 0 && "mt-3")}
             rows={[
               ...(aliases.length ? [["Also known as", aliases.map((x, i) => <span key={x}>{i > 0 && ", "}<Link className="font-medium text-primary hover:underline" to={`/findings/${encodeURIComponent(x)}?status=all`}>{x}</Link></span>)] as [ReactNode, ReactNode]] : []),
-              ...(d.cvss_vector ? [["Vector", <span className="font-mono text-xs [overflow-wrap:anywhere]">{d.cvss_vector}</span>] as [ReactNode, ReactNode]] : []),
+              ...(d.cvss_vector ? [["Vector", <span key="vec" className="font-mono text-xs [overflow-wrap:anywhere]">{d.cvss_vector}</span>] as [ReactNode, ReactNode]] : []),
               ["Source", d.namespace || "Not given"],
-              ["Updated", <When t={d.updated_at} />],
+              ["Updated", <When key="upd" t={d.updated_at} />],
             ]}
           />
         </Section>

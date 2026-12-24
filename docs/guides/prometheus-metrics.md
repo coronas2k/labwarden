@@ -24,7 +24,7 @@ docker compose up -d
 
 You have two token options:
 
-- **Managed read-only API token (`vxr_…`, recommended):** Create one in **Settings → Read-only API tokens** with an expiry date. You can rotate or revoke it in the UI without restarting the server, and valid `vxr_` tokens are not blocked behind shared NAT if another client sends bad tokens.
+- **Managed read-only API token (`vxr_…`, recommended):** Create one in **Settings → API tokens** with an expiry date. You can rotate or revoke it in the UI without restarting the server, and valid `vxr_` tokens are not blocked behind shared NAT if another client sends bad tokens.
 - **Dedicated static token (`LABWARDEN_METRICS_TOKEN`):** At least 16 characters, cannot start with `vxr_`, and never logged or shown in the UI.
 
 ## 3. Configure Prometheus

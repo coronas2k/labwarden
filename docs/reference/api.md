@@ -11,7 +11,7 @@ LabWarden exposes a JSON REST API under `/api/v1` plus `/healthz` and `/metrics`
 | **Enrollment token (`vxe_…`)** | `Authorization: Bearer vxe_…` | `POST /api/v1/ingest/enroll` only |
 | **Host credential (`vxa_…`)** | `Authorization: Bearer vxa_…` | `/api/v1/ingest/{run,sbom,event}` for its own bound host only (`403` for any other host) |
 
-Create and revoke `vxr_` tokens in **Settings → Read-only API tokens**. Tokens are stored as SHA-256 hashes and shown once at creation.
+Create and revoke `vxr_` tokens in **Settings → API tokens**. Tokens are stored as SHA-256 hashes and shown once at creation.
 
 ### Rate limiting & errors
 

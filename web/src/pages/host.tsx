@@ -179,7 +179,7 @@ function Side({ host: h }: { host: HostRow }) {
     ["Scans", h.interval_sec ? `Every ${span(h.interval_sec).replace(/^1 /, "")}` : "Not known"],
     ["Last run", h.last_run_status === "ok" ? "Worked" : h.last_run_status === "error" ? <span className="font-medium text-critical">Failed. <Link className="link" to={`/hosts/${h.id}?tab=logs`}>See the log</Link></span> : "Not known"],
     ["Agent", old ? <>{h.agent_version}, needs {current}. <Link className="link" to="/settings/enrollment#update">How to update</Link></> : h.agent_version || "None"],
-    ["First seen", <When t={h.first_seen} />],
+    ["First seen", <When key="seen" t={h.first_seen} />],
   ]
   return (
     <Inspector

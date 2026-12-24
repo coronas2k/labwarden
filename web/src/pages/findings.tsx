@@ -31,13 +31,13 @@ export function FindingsPage() {
 /** The filters every view shares, applied to single findings as the server does. */
 function useNarrowed(f: Filters) {
   const { findings } = useModel()
-  const key = KEYS.map(f.get).join("\n")
+  const key = KEYS.map(f.get).join("\0")
   // Full descriptions stay on the server, so it does the text search; host
   // and image names are matched here on top.
   const text = useSettled(f.get("q").trim())
   const hits = useQuery({ queryKey: ["search", text], queryFn: async () => new Set((await everything<FindingRow>("/findings", { q: text, status: "all" })).map((x) => x.id)), enabled: text !== "", placeholderData: keepPreviousData }).data
   return useMemo(() => {
-    const [q, status, severity, fix, kev, days, host, target, type, name, version, group, location] = KEYS.map(f.get)
+    const [q, status, severity, fix, kev, days, host, target, type, name, version, group, location] = key.split("\0")
     const words = q.trim().toLowerCase()
     const since = days ? Date.now() - Number(days) * DAY : 0
     const sevs = csvList(severity)
@@ -68,6 +68,7 @@ function FindingsRail({ f, on, onClose }: { f: Filters; on: string; onClose?: ()
   const [sp] = useSearchParams()
   const rules = usePaged<TriageRule>("/triage", { size: 1 })
 
+  const groupParam = f.get("group")
   const stats = useMemo(() => {
     const active = findings.filter((x) => isActive(x.status))
     const weekAgo = Date.now() - 7 * DAY
@@ -102,10 +103,11 @@ function FindingsRail({ f, on, onClose }: { f: Filters; on: string; onClose?: ()
         grpCounts.set(x.host.group, g)
       }
     }
+    const selectedGrps = csvList(groupParam)
     const ecos = [...ecoCounts.entries()].sort((a, b) => b[1].size - a[1].size)
-    const grps = groups.map((g) => [g, grpCounts.get(g)?.size ?? 0] as const).filter(([, n]) => n > 0 || csvList(f.get("group")).includes(""))
+    const grps = groups.map((g) => [g, grpCounts.get(g)?.size ?? 0] as const).filter(([g, n]) => n > 0 || selectedGrps.includes(g))
     return { needs: needs.size, kev: kev.size, fresh: fresh.size, fixable: fixable.size, noFix: noFix.size, sevCounts, ecos, grps }
-  }, [findings, groups])
+  }, [findings, groups, groupParam])
 
   const sevs = csvList(f.get("severity"))
   const ecos = csvList(f.get("pkg_type"))
@@ -266,8 +268,9 @@ function List() {
   const items = useMemo(() => {
     const rows = [...Map.groupBy(found, (x) => x.adv.id)].map(([vid, fs]): Row => ({ v: vulnById.get(vid)!, fs, hosts: [...new Set(fs.map((x) => x.host.name))], packages: [...new Set(fs.map((x) => x.row.pkg_name))], seen: Math.min(...fs.map((x) => x.firstSeen)), fixable: fs.some((x) => x.fixId) }))
     const compare = BY[by] ?? BY.severity
-    return rows.sort((a, b) => flip(f) * compare(a, b) || BY.severity(a, b))
-  }, [found, by, order])
+    const dir = order === "asc" ? -1 : 1
+    return rows.sort((a, b) => dir * compare(a, b) || BY.severity(a, b))
+  }, [found, vulnById, by, order])
   const page = pageOf(f, items.length)
   const rows = cut(items, page)
 

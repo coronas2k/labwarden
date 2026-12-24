@@ -31,14 +31,14 @@ There are four kinds of secret, each with a narrow job:
 
 **A password is required.** The admin password must have at least 12 characters, and the placeholder `change-me` is rejected. If you don't set `LABWARDEN_ADMIN_PASSWORD`, the server generates a random one on first start. It stores it in the data volume as `admin-password`, readable only by the server (mode 0600), and never writes it to the log. Unlike a password in `.env`, it does not appear in `docker inspect`. Show it with `docker compose exec labwarden cat /data/admin-password`. If you set your own password, the server deletes the generated file. If you really want an open dashboard on a network you fully trust, you have to say so with `LABWARDEN_AUTH_DISABLED=true`, and the server repeats a warning about it every hour.
 
-**Guessing is slowed down.** After 5 wrong passwords from one address, that address is locked out, and the lockout grows by 30 seconds with each further failure. The server also counts failures across *all* addresses. If more than 30 fail within 10 minutes, addresses that have already failed are paused, and the event appears under **Logs**. You can still sign in from an address that hasn't failed. This stops an attacker from spreading guesses over many addresses.
+**Guessing is slowed down.** After 5 wrong passwords from one address, that address is locked out, and the lockout grows by 30 seconds with each further failure. The server also counts failures across *all* addresses. If more than 30 fail within 10 minutes, addresses that have already failed are paused, and the event appears under **Activity → Log**. You can still sign in from an address that hasn't failed. This stops an attacker from spreading guesses over many addresses.
 
 **Your real address is used, not one a client claims.** Requests can carry an `X-Forwarded-For` header that names an address, and anyone can forge it. LabWarden ignores it unless the request comes from a reverse proxy you listed in `LABWARDEN_TRUSTED_PROXIES`, so the lockout can't be dodged by inventing addresses. If a listed proxy sends an entry that is not an IP address, LabWarden uses the proxy's own address and logs a warning naming the proxy, at most once an hour per proxy.
 
 **Sessions live on the server and can be ended.** Signing in creates a session that the server tracks. It ends:
 - when you sign out
 - after 24 hours without use, and after 7 days in any case
-- for every session at once when you click **Settings → Sign out all sessions**, or change the admin password
+- for every session at once when you click **Sign out everywhere** under **Settings → Scanner and system**, or change the admin password
 
 **The session cookie is locked down.**
 - Page scripts cannot read it.
@@ -80,7 +80,7 @@ With `LABWARDEN_METRICS=bearer` the dashboard exposes a Prometheus text expositi
 
 ### Enrollment: one token to join, one credential per host
 
-1. In **Settings → Enrollment tokens** you create a token. It expires after 1 hour, 24 hours (the default), 7 days, or never, and can be limited to a number of hosts.
+1. In **Settings → Enrollment** you create a token. It expires after 1 hour, 24 hours (the default), 7 days, or never, and can be limited to a number of hosts.
 2. The installer gives the token to the agent, and the agent uses it once to *enroll*. The dashboard answers with a new **host credential** bound to that host's name.
 3. From then on the agent uses only its credential. The token isn't needed any more, and revoking it doesn't affect hosts that already enrolled.
 
@@ -190,7 +190,7 @@ The dashboard runs as an unprivileged user (uid 10001).
 6. Use the socket proxy for Docker agents.
 7. Give registry credentials read access only.
 8. If a host is compromised or retired, delete it or click **Reset credential**, and revoke the token that enrolled it.
-9. Look at **Logs** now and then for refused logins and rejected agent requests.
+9. Look at **Activity → Log** now and then for refused logins and rejected agent requests.
 
 ## Known limitations
 

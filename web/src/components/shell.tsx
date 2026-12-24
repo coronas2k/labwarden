@@ -81,14 +81,15 @@ export function Shell() {
   const addHost = useSheet("add-host")
   const plan = useStore((s) => s.plan)
   const { resolvedTheme, setTheme } = useTheme()
-  const [menu, setMenu] = useState(false)
+  const [menuSection, setMenuSection] = useState<string | null>(null)
+  const menu = menuSection === section
+  const setMenu = (open: boolean) => setMenuSection(open ? section : null)
   const signOut = useSignOut()
   const me = useQueryClient().getQueryData<Me>(["me"])
   const flip = () => setTheme(resolvedTheme === "dark" ? "light" : "dark")
 
   useEffect(() => {
     window.scrollTo(0, 0)
-    setMenu(false)
   }, [section])
 
   useEffect(() => {

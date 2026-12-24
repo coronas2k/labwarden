@@ -12,10 +12,15 @@ const SheetOpener = React.createContext<React.RefObject<HTMLElement | null> | nu
 function Sheet({ ...props }: React.ComponentProps<typeof SheetPrimitive.Root>) {
   const opener = React.useRef<HTMLElement | null>(null)
   const wasOpen = React.useRef(false)
-  if (props.open && !wasOpen.current && typeof document !== "undefined") {
-    opener.current = document.activeElement instanceof HTMLElement ? document.activeElement : null
-  }
-  wasOpen.current = Boolean(props.open)
+  React.useLayoutEffect(() => {
+    if (props.open && !wasOpen.current && typeof document !== "undefined") {
+      const active = document.activeElement
+      if (active instanceof HTMLElement && !active.closest('[data-slot="sheet-content"]')) {
+        opener.current = active
+      }
+    }
+    wasOpen.current = Boolean(props.open)
+  }, [props.open])
   return (
     <SheetOpener.Provider value={opener}>
       <SheetPrimitive.Root data-slot="sheet" {...props} />

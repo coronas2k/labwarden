@@ -22,7 +22,7 @@ Docker host (agent container) ───────────┘              
 
 1. **Linux agent:** runs every 6 hours from a sandboxed `systemd` timer, or from cron on systems without systemd. It scans `/` by default and, if Docker is present, the running containers.
 2. **Docker agent:** runs as a container and scans the image of every running container. It also reports the container list shown on the **Images** page. With the Compose setup, it reaches Docker through a read-only socket proxy.
-3. **Central registry scans:** added under **Settings → Central registry scans**. The server scans a registry image on a schedule, without an agent.
+3. **Central registry scans:** added under **Settings → Registry scans**. The server scans a registry image on a schedule, without an agent.
 
 ## Daily re-matching
 

@@ -59,7 +59,6 @@ describe("SettingsPage", () => {
             version: "0.6.0",
             agent_version: "0.6.0",
             auth_enabled: true,
-            read_only: false,
             scanner: { grype_version: "0.90.0" },
             queue: { queued: 0, running: 0, workers: 1 },
           }),
@@ -80,5 +79,6 @@ describe("SettingsPage", () => {
       "href",
       "https://github.com/coronas2k/labwarden/blob/main/docs/setup/server-docker-compose.md#private-registries",
     )
+    expect(screen.getByLabelText("Image")).toHaveFocus()
   })
 })

@@ -71,13 +71,14 @@ export function useSettled<T>(value: T, ms = 200): T {
 }
 
 /** One page of a server-side list. A request goes out once typing pauses. */
-export function usePaged<T>(path: string, params: Record<string, string | number | boolean | undefined>, opts: { live?: number | false; enabled?: boolean } = {}) {
+export function usePaged<T>(path: string, params: Record<string, string | number | boolean | undefined>, opts: { live?: number | false | ((data: List<T> | undefined) => number | false); enabled?: boolean } = {}) {
   const deferred = useSettled(JSON.stringify(params))
+  const live = opts.live
   return useQuery({
     queryKey: ["page", path, deferred],
     queryFn: () => api.get<List<T>>(path, JSON.parse(deferred)),
     placeholderData: keepPreviousData,
-    refetchInterval: opts.live ?? 60_000,
+    refetchInterval: typeof live === "function" ? (q) => live(q.state.data) : (live ?? 60_000),
     enabled: opts.enabled,
   })
 }

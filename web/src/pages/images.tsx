@@ -89,6 +89,8 @@ export function ImagesPage() {
   const [filtersOpen, setFiltersOpen] = useState(false)
   const desktop = useMedia("(min-width: 1024px)")
   const [q, status, registry, host, severity, exploited, vulnerable] = KEYS.map(f.get)
+  const sortKey = f.get("sort")
+  const sortOrder = f.get("order")
 
   const all: Shown[] = useMemo(() => {
     const byTarget = new Map<number, Finding[]>()
@@ -110,19 +112,22 @@ export function ImagesPage() {
 
   const shown = useMemo(() => {
     const words = q.trim().toLowerCase()
+    const stSel = csvList(status)
+    const regSel = csvList(registry)
+    const hSel = csvList(host)
+    const sSel = csvList(severity)
     const list = all.filter(({ i, fs, kev }) =>
       (!words || `${i.name} ${i.repository} ${i.tag} ${i.hosts.map((h) => `${h.name} ${h.containers.join(" ")}`).join(" ")}`.toLowerCase().includes(words)) &&
-      (!statuses.length || statuses.includes(i.status)) &&
-      (!registries.length || registries.includes(i.registry)) &&
-      (!hostsSel.length || i.hosts.some((h) => hostsSel.includes(h.name))) &&
-      (!sevs.length || fs.some((x) => sevs.includes(x.adv.severity))) &&
+      (!stSel.length || stSel.includes(i.status)) &&
+      (!regSel.length || regSel.includes(i.registry)) &&
+      (!hSel.length || i.hosts.some((h) => hSel.includes(h.name))) &&
+      (!sSel.length || fs.some((x) => sSel.includes(x.adv.severity))) &&
       (!exploited || kev) &&
       (!vulnerable || fs.length > 0))
-    const sortKey = f.get("sort")
     const compare = BY[sortKey] ?? BY.score
-    const dir = f.get("order") === "asc" && sortKey !== "name" ? -1 : f.get("order") === "desc" && sortKey === "name" ? -1 : 1
+    const dir = sortOrder === "asc" && sortKey !== "name" ? -1 : sortOrder === "desc" && sortKey === "name" ? -1 : 1
     return [...list].sort((a, b) => dir * compare(a, b) || a.i.name.localeCompare(b.i.name))
-  }, [all, q, status, registry, host, severity, exploited, vulnerable, f.get("sort"), f.get("order")])
+  }, [all, q, status, registry, host, severity, exploited, vulnerable, sortKey, sortOrder])
 
   const stats = useMemo(() => {
     const statusCounts = new Map<ImageStatus, number>()
@@ -364,15 +369,15 @@ function ImageDetail({ image: i, findings }: { image: ImageRow; findings: Findin
   const rows: [ReactNode, ReactNode][] = [
     ["State", <>{IMAGE_STATUS[i.status].label}<span className="block text-muted-foreground">{i.check_error || IMAGE_STATUS[i.status].help}</span></>],
     ["Registry", i.status === "local" ? "None" : i.registry],
-    ["Containers", <ul>{i.hosts.map((h) => <li key={h.id}><Link className="link" to={`/hosts/${h.id}?tab=images`}>{h.name}</Link>: {h.containers.join(", ")}</li>)}</ul>],
-    ["Built", i.image_created ? <When t={i.image_created} /> : "Not known"],
-    ["First seen", <When t={i.first_seen} />],
+    ["Containers", <ul key="ctrs">{i.hosts.map((h) => <li key={h.id}><Link className="link" to={`/hosts/${h.id}?tab=images`}>{h.name}</Link>: {h.containers.join(", ")}</li>)}</ul>],
+    ["Built", i.image_created ? <When key="built" t={i.image_created} /> : "Not known"],
+    ["First seen", <When key="seen" t={i.first_seen} />],
     ...(imageMajor(i) ? [["New major", `${imageMajor(i)}, needs a closer look`] as [ReactNode, ReactNode]] : []),
-    ...(i.drift ? [["Newer build", <span className="font-mono text-xs [overflow-wrap:anywhere]">{i.upstream_digest}</span>] as [ReactNode, ReactNode]] : []),
-    ["Findings", imageScanned(i) ? <Link className="link" to={i.hosts.length === 1 && i.hosts[0].target_id ? `/findings?target_id=${i.hosts[0].target_id}` : `/findings?view=places&q=${encodeURIComponent(i.ref || i.name)}`}>{plural(findings.length, "finding")}</Link> : "Not scanned yet"],
-    ...(i.update_since ? [["Newer since", <When t={i.update_since} />] as [ReactNode, ReactNode]] : []),
-    ...(i.checked_at ? [["Compared", <When t={i.checked_at} />] as [ReactNode, ReactNode]] : []),
-    [i.digest ? "Digest" : "Image ID", <span className="font-mono text-xs [overflow-wrap:anywhere]">{digest}</span>],
+    ...(i.drift ? [["Newer build", <span key="drift" className="font-mono text-xs [overflow-wrap:anywhere]">{i.upstream_digest}</span>] as [ReactNode, ReactNode]] : []),
+    ["Findings", imageScanned(i) ? <Link key="find" className="link" to={i.hosts.length === 1 && i.hosts[0].target_id ? `/findings?target_id=${i.hosts[0].target_id}` : `/findings?view=places&q=${encodeURIComponent(i.ref || i.name)}`}>{plural(findings.length, "finding")}</Link> : "Not scanned yet"],
+    ...(i.update_since ? [["Newer since", <When key="since" t={i.update_since} />] as [ReactNode, ReactNode]] : []),
+    ...(i.checked_at ? [["Compared", <When key="cmp" t={i.checked_at} />] as [ReactNode, ReactNode]] : []),
+    [i.digest ? "Digest" : "Image ID", <span key="dig" className="font-mono text-xs [overflow-wrap:anywhere]">{digest}</span>],
   ]
   const more = (
     <>

@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react"
+import { useState } from "react"
 import { Link } from "react-router"
 import { useQuery } from "@tanstack/react-query"
 import { PackageSearch } from "lucide-react"
@@ -59,7 +59,6 @@ const topSeverity = (p: PackageInventoryRow): Severity | null => {
 export function PackagesPage() {
   const { hosts, groups } = useModel()
   const f = useFilters({ sort: "name" })
-  const [pending, setPending] = useState(0)
   const [name, setName] = useState("")
   const [sheet, setSheet] = useState(false)
   const [filtersOpen, setFiltersOpen] = useState(false)
@@ -83,10 +82,9 @@ export function PackagesPage() {
       page: f.page,
       size: SIZE,
     },
-    { live: pending ? 5_000 : 60_000 },
+    { live: (data) => ((data as PackageList | undefined)?.index_status?.pending ? 5_000 : 60_000) },
   )
   const index = (q.data as PackageList | undefined)?.index_status
-  useEffect(() => setPending(index?.pending ?? 0), [index?.pending])
   const rows = q.data?.items ?? []
   const sel = rows.find((p) => keyOf(p) === name) ?? rows[0]
   const detail = sel ? <Detail key={keyOf(sel)} p={sel} /> : <Nothing>Nothing to show.</Nothing>

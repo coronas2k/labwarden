@@ -38,7 +38,7 @@ ssh -L 8080:localhost:8080 <user>@<server-host>
 
 Don't sign in over plain HTTP from another machine: the admin password would cross your network unencrypted. To sign in from other machines, set up HTTPS first: [without a reverse proxy](#https-without-a-reverse-proxy), with [Caddy](reverse-proxy-caddy.md) or with [nginx](reverse-proxy-nginx.md).
 
-On first start the server also downloads the vulnerability database, which takes a few minutes. **Settings → System** shows its progress.
+On first start the server also downloads the vulnerability database, which takes a few minutes. **Settings → Scanner and system** shows its progress.
 
 ## Your settings file
 
@@ -136,8 +136,8 @@ All data is in one Docker volume, `labwarden_labwarden-data`. Follow [Backups an
 - **Use HTTPS**: the dashboard's own TLS, [Caddy](reverse-proxy-caddy.md) or [nginx](reverse-proxy-nginx.md). Without it, passwords, tokens and credentials cross the network in clear text.
 - **Don't expose LabWarden to the internet.** It is built for a home lab or small trusted network. For remote access, use a VPN such as WireGuard or Tailscale.
 - **Keep the hardening in `docker-compose.yml`**: read-only root filesystem, no Linux capabilities, `no-new-privileges`. Don't remove it in an override file.
-- **Remove the bootstrap token when you don't need it.** Revoke it in **Settings → Enrollment tokens** and delete `LABWARDEN_INGEST_TOKEN` from `.env`. Create short-lived tokens for each round of installs instead.
-- **Watch Logs.** Failed logins and rejected agent requests show up there as warnings.
+- **Remove the bootstrap token when you don't need it.** Revoke it in **Settings → Enrollment** and delete `LABWARDEN_INGEST_TOKEN` from `.env`. Create short-lived tokens for each round of installs instead.
+- **Watch Activity → Log.** Failed logins and rejected agent requests show up there as warnings.
 - **Give registry credentials read access only**, and keep `registry-auth/config.json` readable by the dashboard alone (see [Private registries](#private-registries)).
 - **Back up regularly and keep backups private.**
 - **Update regularly**, so you get security fixes and current scanners.

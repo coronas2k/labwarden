@@ -38,7 +38,7 @@ ssh -L 8080:localhost:8080 <user>@<server-host>
 
 Don't sign in over plain HTTP from another machine: the admin password would cross your network unencrypted.
 
-On first start the server also downloads the Grype vulnerability database (about 3.4 GB). **Settings → System** shows the progress.
+On first start the server also downloads the Grype vulnerability database (about 3.4 GB). **Settings → Scanner and system** shows the progress.
 
 ## Step 3: Set up HTTPS
 

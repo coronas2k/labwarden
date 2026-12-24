@@ -145,7 +145,7 @@ function Enrollment() {
           ["LABWARDEN_SCAN_DOCKER", "Scan the images of running containers too"],
           ["LABWARDEN_CA_FILE", <>The authority behind a self-signed certificate of this server. Pass <Env>--cacert</Env> to the download as well</>],
           ["Watch a run", <><Env>journalctl -u labwarden-agent -f</Env>, or without systemd <Env>tail -f /var/log/labwarden-agent.log</Env></>],
-          ["Remove the agent", <Env>sudo sh lw-install.sh --uninstall</Env>],
+          ["Remove the agent", <Env key="rm">sudo sh lw-install.sh --uninstall</Env>],
         ]} />
         <Title>How it works</Title>
         <div className="space-y-3 text-muted-foreground">
@@ -198,7 +198,7 @@ const EVERY: [string, string][] = [["360", "6 hours"], ["720", "12 hours"], ["14
 function AddImage({ onDone }: { onDone: () => void }) {
   const [form, setForm] = useState({ ref: "", host_name: "registry", group: "images", every: "1440" })
   const add = useAction(() => api.post("/central-targets", { ref: form.ref.trim(), host_name: form.host_name.trim(), group: form.group.trim(), interval_min: Number(form.every) }), "Image added. Its first scan is in the queue", "The image was not added")
-  const field = (k: "ref" | "host_name" | "group", label: string, help: ReactNode, placeholder?: string) => <div className="grid gap-1.5"><Label htmlFor={`ai-${k}`}>{label}</Label><Input id={`ai-${k}`} required maxLength={k === "ref" ? 512 : 64} value={form[k]} onChange={(e) => setForm({ ...form, [k]: e.target.value })} placeholder={placeholder} aria-describedby={`ai-${k}-h`} /><p id={`ai-${k}-h`} className="text-xs text-muted-foreground">{help}</p></div>
+  const field = (k: "ref" | "host_name" | "group", label: string, help: ReactNode, placeholder?: string) => <div className="grid gap-1.5"><Label htmlFor={`ai-${k}`}>{label}</Label><Input id={`ai-${k}`} autoFocus={k === "ref"} required maxLength={k === "ref" ? 512 : 64} value={form[k]} onChange={(e) => setForm({ ...form, [k]: e.target.value })} placeholder={placeholder} aria-describedby={`ai-${k}-h`} /><p id={`ai-${k}-h`} className="text-xs text-muted-foreground">{help}</p></div>
   return (
     <form className="h-full" onSubmit={(e) => { e.preventDefault(); if (form.ref.trim()) add.mutate(undefined, { onSuccess: onDone }) }}>
       <Inspector title="Add a registry image" note="The server pulls it and scans it on a schedule." actions={<><Button type="submit" disabled={!form.ref.trim() || add.isPending}>{add.isPending ? "Adding" : "Add image"}</Button><Button type="button" variant="outline" onClick={onDone}>Cancel</Button></>}>
@@ -246,14 +246,14 @@ function System() {
         <Title end={<div className="flex gap-2"><Button variant="outline" disabled={update.isPending} onClick={() => update.mutate()}>Update database</Button><Button variant="outline" disabled={rematch.isPending} onClick={() => rematch.mutate()}><RefreshCw /> Match again</Button></div>}>Scanner</Title>
         {s.scanner.db_error && <div className="mb-3"><Notice title="The last database update failed"><p className="max-h-40 overflow-y-auto [overflow-wrap:anywhere]">{s.scanner.db_error}</p></Notice></div>}
         <Definition rows={[
-          ["State", <Health health={level === "error" ? "failing" : "ok"}>{text}</Health>],
+          ["State", <Health key="state" health={level === "error" ? "failing" : "ok"}>{text}</Health>],
           ["Scanner", s.scanner.available ? `Grype ${s.scanner.grype_version}` : "Not found on the server"],
           ["Database", s.scanner.db_built ? `Built ${ago(s.scanner.db_built)}, schema ${s.scanner.db_schema}` : "Not downloaded yet"],
-          ["Last look for a newer one", <When t={s.scanner.db_checked} />],
-          ["Next update", <span title={exact(s.queue.next_db_update)}>{until(s.queue.next_db_update)}</span>],
+          ["Last look for a newer one", <When key="checked" t={s.scanner.db_checked} />],
+          ["Next update", <span key="next" title={exact(s.queue.next_db_update)}>{until(s.queue.next_db_update)}</span>],
           ["Queue", `${s.queue.running} running, ${s.queue.queued} waiting, ${s.queue.failed_24h} failed in 24 hours${s.queue.rematching ? `. ${plural(s.queue.rematching, "list")} still to match with the newest database` : ""}`],
           ...(s.scanner.running ? [["Scanning now", s.scanner.running] as [string, ReactNode]] : []),
-          ["Last full match", <When t={s.queue.last_rematch} />],
+          ["Last full match", <When key="rematch" t={s.queue.last_rematch} />],
         ]} />
         <Title>Server</Title>
         <Definition rows={[

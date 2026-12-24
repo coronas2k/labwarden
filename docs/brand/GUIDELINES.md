@@ -76,7 +76,7 @@ Keep Signal for the alert light only. Don't colour the tower orange. Signal pair
 The web build can't read `docs/`, so the dashboard keeps its own copies. After changing a master, copy it over as well:
 - `web/public/`: `favicon.ico`, `favicon.svg` (the small cut, switches to white in dark mode), `apple-touch-icon.png`, `icon-192.png`, `icon-512.png`, `manifest.json`
 - `web/src/assets/brand/`: the horizontal lockup and the symbol, colour and reversed, used in the top bar and on the login page
-- `web/src/components/brand.tsx`: `BrandLockup` and `BrandSymbol` components that render the assets
+- `web/src/components/brand.tsx`: `Lockup` and `BrandSymbol` components that render the assets
 
 ## 8. Product UI
 The dashboard uses the same palette as the logo. The tokens live in `web/src/index.css`; pages use the tokens, never raw hex values.
@@ -86,27 +86,28 @@ The dashboard uses the same palette as the logo. The tokens live in `web/src/ind
 | Token | Light | Dark | Use it for |
 |---|---|---|---|
 | `background` | White | Ink (`#111418`) | Top bar, main workspace canvas, tables |
-| `muted` | Warm stone (`#F4F2EE`) | `#1B2026` | Right-hand inspector pane, login page, selected rows |
+| `muted` | Warm stone (`#F4F2EE`) | `#1B2026` | Left filter rail, right-hand inspector pane, login page |
+| `chosen` | Soft teal (`rgba(15, 118, 110, 0.08)`) | `rgba(45, 212, 191, 0.14)` | Selected rows and active queue items |
 | `code` | White | Ink (`#111418`) | Command boxes inside inspectors and settings |
-| `primary` | Ink | Warm white | Primary buttons and the selected state |
+| `primary` | Teal (`#0F766E`) | Bright teal (`#2DD4BF`) | Primary buttons, links, active nav indicator, checkboxes and focus rings |
 | `muted-foreground` | Slate | `#98A1AD` | Secondary text |
 
-- Edge-to-edge flat planes: the top bar sits flush with a bottom hairline above the main workspace (`background`) and right-hand inspector (`muted`). No outer card frames or drop shadows on panes.
+- Edge-to-edge flat planes: the top bar sits flush with a bottom hairline above the left filter rail (`muted`), main workspace (`background`) and right-hand inspector (`muted`). No outer card frames or drop shadows on panes.
 - Corners: crisp 4 px (`rounded`) for controls, inputs, code boxes, dialogs and popovers; 3 px for matrix tiles.
 - Shadows are only for things that float above the page (popovers, tooltips, dialogs, mobile sticky bars) via `shadow-float`.
 - Tables have no outer frame. Column headers are compact regular-weight muted labels, and rows stay dense enough to scan across hosts and packages without pill clutter.
 
 **Colour**
 
-- The accent is Ink. No gradients and no second accent colour. Links stay clearly identifiable as links.
-- **Signal is the alert light, here too.** It appears in the logo and as the diamond that marks a known-exploited (KEV) finding, and nowhere else. Buttons, badges and charts never use it, and no other orange stands in for it.
-- Severity has its own fixed colours (`critical`, `high`, `medium`, `low`). They always come with a text label.
+- The global UI accent is Teal (`--primary`), paired with soft teal `--chosen` selection tint and zero gradients. Links stay clearly identifiable as links.
+- **Signal is the alert light, here too.** It appears in the logo and as the diamond that marks a known-exploited (KEV) finding, and nowhere else. Buttons, severity bars, badges and charts never use it, and no other orange stands in for it.
+- Severity has its own fixed hierarchy (`critical` in crimson, `high` through `low` in stepped ink/neutral weights). Severity glyphs always pair with a text label or accessible name.
 - A selected item never relies on colour alone: it also gets a border, a heavier weight or a check mark.
 - Muted tokens are for secondary metadata; primary text someone needs to act on uses `foreground`.
 
 **Logo in the dashboard**
 
-- Top navigation bar: the horizontal lockup (`BrandLockup`), at least 120 px wide.
+- Top navigation bar: the horizontal lockup (`Lockup`), at least 120 px wide.
 - Login page: the detailed symbol (`BrandSymbol`), 48 px or larger.
 - Never set the name in a font next to the symbol.
 

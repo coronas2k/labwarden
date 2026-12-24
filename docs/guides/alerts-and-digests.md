@@ -15,7 +15,7 @@ After each stored scan or nightly Grype DB re-match, LabWarden compares the new 
    - A released fix exists when `LABWARDEN_NOTIFY_FIXABLE_ONLY=true`.
    - The vulnerability is **not** triaged as `ignored` or `false_positive` at flush time (globally, or for that group, host, or target).
 3. **Deduplication & cap:** Each vulnerability appears once per target, KEV findings first, up to 10 items per message. A target's first scan treats all findings as new.
-4. **Retries:** Failed webhook deliveries retry on the next flush and are dropped after five attempts, with a warning logged under **Logs**.
+4. **Retries:** Failed webhook deliveries retry on the next flush and are dropped after five attempts, with a warning logged under **Activity → Log**.
 
 ## Configure a webhook
 
@@ -62,4 +62,4 @@ TZ=Europe/Amsterdam
 
 ## Verify delivery
 
-Open **Settings → System** and click **Send test**. LabWarden sends a test notification immediately and reports delivery errors both in the UI and under **Logs**.
+Open **Settings → Notifications** and click **Send a test message**. LabWarden sends a test notification immediately and reports delivery errors both in the UI and under **Activity → Log**.

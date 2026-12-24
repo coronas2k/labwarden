@@ -28,7 +28,7 @@ When you create a rule, you can set it to expire after a number of days or on a 
 
 - The rule stops suppressing the finding automatically.
 - The finding returns to active status; expired rules remain visible in the audit trail for 30 days before being pruned automatically.
-- The **Exceptions** view on the **Findings** page filters rules that are expired or expire within 7 days (`GET /api/v1/triage?expired=true` or `?expired=soon`).
+- The **Decisions** queue on the **Findings** page (`/findings?view=exceptions`) filters rules that are expired or expire within 7 days (`GET /api/v1/triage?expired=true` or `?expired=soon`).
 
 ## Working through findings efficiently
 

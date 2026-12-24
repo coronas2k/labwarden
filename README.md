@@ -46,7 +46,7 @@ ssh -L 8080:localhost:8080 <user>@<server-host>
 
 Don't sign in over plain HTTP from another machine: the admin password would cross your network unencrypted.
 
-On first start the server downloads the vulnerability database (about 3.4 GB). **Settings → System** shows the progress.
+On first start the server downloads the vulnerability database (about 3.4 GB). **Settings → Scanner and system** shows the progress.
 
 Settings are optional. Put them in a `.env` file next to `docker-compose.yml`; [`.env.example`](.env.example) lists the common ones.
 
@@ -54,7 +54,7 @@ Before you sign in from other machines or connect hosts, serve the dashboard ove
 
 ## Connect a host
 
-1. Open the dashboard at its HTTPS address, not `localhost`: the commands use the address in your browser. Then click **Add host** in the sidebar.
+1. Open the dashboard at its HTTPS address, not `localhost`: the commands use the address in your browser. Then click **Add host** in the top bar.
 2. Choose the kind of host:
 
    | Kind | What it scans |
@@ -83,7 +83,7 @@ Docker host (agent) ────┘                          Grype + vulnerabili
 
 - Agents only push. The server never connects to them.
 - Only the server holds the vulnerability database. The Linux installer downloads Syft from GitHub once; after that, agents need access to the dashboard only.
-- The server can also scan registry images itself, without an agent (**Settings → Central registry scans**).
+- The server can also scan registry images itself, without an agent (**Settings → Registry scans**).
 
 ## Documentation
 

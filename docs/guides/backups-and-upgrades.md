@@ -66,7 +66,7 @@ Never run `docker compose down -v`. The `-v` option permanently deletes the data
 3. Start LabWarden (`docker compose start labwarden`).
 4. On start, the server re-downloads the Grype DB automatically.
 5. If `LABWARDEN_ADMIN_PASSWORD` is unset, LabWarden generates a new admin password (ending existing sessions); inspect it with `docker compose exec labwarden cat /data/admin-password`.
-6. Review **Settings → Read-only API tokens** — any `vxr_` token that was active when the backup was taken will still be valid until it expires or is revoked.
+6. Review **Settings → API tokens** — any `vxr_` token that was active when the backup was taken will still be valid until it expires or is revoked.
 
 ### Database only
 
@@ -112,8 +112,8 @@ gh attestation verify oci://ghcr.io/coronas2k/labwarden-agent@sha256:<digest> --
 
 Hosts running an older agent version are flagged in the **Hosts** view.
 
-- **Linux VMs:** Copy the update commands from **Settings → Connect a host → Linux VM → Update an installed Linux agent** (download `install.sh`, verify SHA-256, run `sudo sh lw-install.sh`). Current installers preserve `/etc/labwarden/agent.env` and require no enrollment token on an already enrolled host.
-- **Docker hosts:** Update the pinned `ghcr.io/coronas2k/labwarden-agent:<tag>@sha256:<digest>` image in your agent's `compose.yaml` from **Settings → Connect a host → Docker Compose**, then run `docker compose pull && docker compose up -d`.
+- **Linux VMs:** Copy the update commands from **Settings → Enrollment** (download `install.sh`, verify SHA-256, run `sudo sh lw-install.sh`). Current installers preserve `/etc/labwarden/agent.env` and require no enrollment token on an already enrolled host.
+- **Docker hosts:** Update the pinned `ghcr.io/coronas2k/labwarden-agent:<tag>@sha256:<digest>` image in your agent's `compose.yaml` from **Settings → Enrollment** (or **Add host** → Docker Compose), then run `docker compose pull && docker compose up -d`.
 
 ## Notes for older versions
 
@@ -121,7 +121,7 @@ Hosts running an older agent version are flagged in the **Hosts** view.
 
 - The admin password must have at least 12 characters. If you don't set one, the server generates one on first start.
 - The server no longer accepts ingest tokens for reports, and `/api/v1/ingest/report` was removed.
-- Upgrade the server, then re-run `install.sh` on every Linux host and update every Docker agent, so each one enrolls and receives its own credential. An existing ingest token works as an enrollment token if it contains only letters, digits, `_` and `-` (the Linux installer also requires 16 to 255 characters). Otherwise, create a new enrollment token in **Settings → Enrollment tokens**. Pass it as `LABWARDEN_TOKEN` when you re-run the installer, which replaces the stored one, and set it in each Docker agent's configuration before you restart the agent.
+- Upgrade the server, then re-run `install.sh` on every Linux host and update every Docker agent, so each one enrolls and receives its own credential. An existing ingest token works as an enrollment token if it contains only letters, digits, `_` and `-` (the Linux installer also requires 16 to 255 characters). Otherwise, create a new enrollment token in **Settings → Enrollment**. Pass it as `LABWARDEN_TOKEN` when you re-run the installer, which replaces the stored one, and set it in each Docker agent's configuration before you restart the agent.
 
 **Installers from LabWarden 0.4.0 and earlier** rewrote `/etc/labwarden/agent.env` from the options given on each run. If you use `LABWARDEN_CA_FILE` or `LABWARDEN_DOCKER_URL`, pass them again when you update with one of these installers.
 
