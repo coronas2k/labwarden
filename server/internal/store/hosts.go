@@ -379,9 +379,7 @@ func (s *Store) ListScans(ctx context.Context, f ScanFilter, p Page) (*List[Scan
 	if f.TargetID > 0 {
 		w.add("s.target_id = ?", f.TargetID)
 	}
-	if f.Source != "" {
-		w.add("s.source = ?", f.Source)
-	}
+	w.in("s.source", splitCSV(f.Source))
 	if f.Q != "" {
 		w.add(`(h.name LIKE ? ESCAPE '\' OR t.name LIKE ? ESCAPE '\')`, like(f.Q), like(f.Q))
 	}

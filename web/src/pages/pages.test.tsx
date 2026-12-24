@@ -433,6 +433,76 @@ describe("Main console pages and Shell", () => {
     await vi.waitFor(() => expect(requested.some((u) => u.includes("vulnerable=true"))).toBe(true))
   })
 
+  it("filters HostsPage with left rail smart queues and multi-select health and kind facets", async () => {
+    stubApi()
+    const user = userEvent.setup()
+    const host2: HostRow = {
+      ...HOST,
+      id: 2,
+      name: "docker-01",
+      kind: "docker",
+      group: "lab",
+      status: "stale",
+      os: "Alpine Linux v3.20",
+      ip: "10.0.0.22",
+      agent_version: "0.4.0",
+    }
+    const qc = createTestQueryClient()
+    qc.setQueryData(["model"], build([HOST, host2], [IMAGE], FINDINGS, VULNS, new Map(), false))
+    qc.setQueryData(["system"], SYSTEM)
+    qc.setQueryData(["me"], { authenticated: true, auth_enabled: true })
+
+    renderWithProviders(<HostsPage />, { queryClient: qc, initialEntries: ["/hosts"] })
+    expect(screen.getByText("web-01")).toBeInTheDocument()
+    expect(screen.getByText("docker-01")).toBeInTheDocument()
+
+    const queues = screen.getByRole("list", { name: "Host queues" })
+    await user.click(within(queues).getByRole("button", { name: /Need attention/ }))
+    expect(screen.getByText("docker-01")).toBeInTheDocument()
+    expect(screen.queryByText("web-01")).not.toBeInTheDocument()
+
+    await user.click(within(queues).getByRole("button", { name: /All hosts/ }))
+    await user.click(screen.getByRole("checkbox", { name: "Filter kind Docker host" }))
+    expect(screen.getByText("docker-01")).toBeInTheDocument()
+    expect(screen.queryByText("web-01")).not.toBeInTheDocument()
+
+    await user.click(screen.getByRole("checkbox", { name: "Filter kind Linux machine" }))
+    expect(screen.getByText("web-01")).toBeInTheDocument()
+    expect(screen.getByText("docker-01")).toBeInTheDocument()
+  })
+
+  it("navigates ActivityPage via left rail and filters Log with multi-select level and source facets", async () => {
+    const requested: string[] = []
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL) => {
+        const url = String(input)
+        requested.push(url)
+        if (url.startsWith("/api/v1/events")) return new Response(JSON.stringify({ items: [], total: 0, page: 1, size: 50 }), { status: 200 })
+        if (url.startsWith("/api/v1/scans")) return new Response(JSON.stringify({ items: [], total: 0, page: 1, size: 50 }), { status: 200 })
+        if (url.startsWith("/api/v1/trends")) return new Response("[]", { status: 200 })
+        return new Response(JSON.stringify(SYSTEM), { status: 200 })
+      }),
+    )
+
+    const user = userEvent.setup()
+    renderWithProviders(
+      <Routes>
+        <Route path="/activity/:view?" element={<ActivityPage />} />
+      </Routes>,
+      { queryClient: seededClient(), initialEntries: ["/activity/logs"] },
+    )
+
+    await user.click(screen.getByRole("checkbox", { name: "Filter level Error" }))
+    await user.click(screen.getByRole("checkbox", { name: "Filter level Warning" }))
+    await user.click(screen.getByRole("checkbox", { name: "Filter source Agent" }))
+    await user.click(screen.getByRole("checkbox", { name: "Filter source Scanner" }))
+
+    await vi.waitFor(() => {
+      expect(requested.some((u) => u.includes("level=error%2Cwarn") && u.includes("source=agent%2Cscanner"))).toBe(true)
+    })
+  })
+
   it("summarizes scanner status across ready, scanning, updating, and error states", () => {
     expect(readScanner(SYSTEM).level).toBe("ok")
     expect(readScanner({ ...SYSTEM, queue: { ...SYSTEM.queue, queued: 2, running: 1 } }).level).toBe("busy")

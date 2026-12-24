@@ -2286,6 +2286,38 @@ func TestPruneEvents(t *testing.T) {
 	}
 }
 
+func TestListEventsAndScansMultiSelect(t *testing.T) {
+	ctx := t.Context()
+	st := openTest(t)
+	for _, ev := range []Event{
+		{Level: "error", Source: "agent", Host: "web-01", Message: "m1"},
+		{Level: "warn", Source: "scanner", Host: "db-01", Message: "m2"},
+		{Level: "info", Source: "auth", Host: "cache-01", Message: "m3"},
+	} {
+		if err := st.AddEvent(ctx, ev); err != nil {
+			t.Fatal(err)
+		}
+	}
+	evList, err := st.ListEvents(ctx, EventFilter{Source: "agent,scanner", Host: "web-01,db-01"}, Page{Size: 20})
+	if err != nil || evList.Total != 2 {
+		t.Fatalf("ListEvents CSV filter: total=%d err=%v", evList.Total, err)
+	}
+
+	for _, src := range []string{"agent", "server"} {
+		if _, err := st.IngestReport(ctx, IngestMeta{Host: "web-01", Kind: "vm", Group: "prod", Target: "/", Source: src}, fixture(t, "alpine312.json")); err != nil {
+			t.Fatal(err)
+		}
+	}
+	scans, err := st.ListScans(ctx, ScanFilter{Source: "agent,server"}, Page{Size: 20})
+	if err != nil || scans.Total != 2 {
+		t.Fatalf("ListScans CSV source: total=%d err=%v", scans.Total, err)
+	}
+	onlyAgent, err := st.ListScans(ctx, ScanFilter{Source: "agent"}, Page{Size: 20})
+	if err != nil || onlyAgent.Total != 1 {
+		t.Fatalf("ListScans single source: total=%d err=%v", onlyAgent.Total, err)
+	}
+}
+
 func TestCentralTargetLifecycle(t *testing.T) {
 	ctx := t.Context()
 	st := openTest(t)
