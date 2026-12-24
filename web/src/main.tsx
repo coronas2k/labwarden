@@ -10,30 +10,17 @@ import { LoginPage } from "@/pages/login"
 import { TooltipProvider } from "@/components/ui/tooltip"
 import { Toaster } from "@/components/ui/sonner"
 import { api, setUnauthorizedHandler, type Me } from "@/lib/api"
+import { movedTarget } from "@/lib/legacy"
 
 const client = new QueryClient({ defaultOptions: { queries: { staleTime: 15_000, retry: 1 } } })
 setUnauthorizedHandler(() => void client.invalidateQueries({ queryKey: ["me"] }))
 
 // Addresses of the dashboard this replaces, for bookmarks and shared links.
 const MOVED: [string, string][] = [["vulnerabilities", "/findings"], ["vulnerabilities/:id", "/findings/:id"], ["inventory", "/packages"], ["scans", "/activity/scans"], ["logs", "/activity/logs"]]
-const VIEW: Record<string, string> = { findings: "places", triaged: "exceptions", packages: "", vulns: "" }
 function Moved({ to }: { to: string }) {
   const { id } = useParams()
-  const n = new URLSearchParams(useLocation().search)
-  for (const k of ["size", "sort", "order", "page"]) n.delete(k)
-  const view = n.get("view")
-  if (to === "/findings" && view === "packages") {
-    const q = n.get("q")
-    return <Navigate replace to={q ? `/?${new URLSearchParams({ q })}` : "/"} />
-  }
-  if (view !== null && view in VIEW) {
-    if (VIEW[view]) n.set("view", VIEW[view])
-    else n.delete("view")
-  }
-  if (n.get("fix") === "all") n.delete("fix")
-  if (n.has("severity")) n.set("severity", n.get("severity")!.toLowerCase())
-  if (to === "/packages" && n.has("pkg_type")) { n.set("type", n.get("pkg_type")!); n.delete("pkg_type") }
-  return <Navigate replace to={`${to.replace(":id", encodeURIComponent(id ?? ""))}${n.size ? `?${n}` : ""}`} />
+  const { search } = useLocation()
+  return <Navigate replace to={movedTarget(to, search, id)} />
 }
 
 const router = createBrowserRouter([

@@ -86,8 +86,12 @@ function FindingsRail({ f, on, onClose }: { f: Filters; on: string; onClose?: ()
 
   const grps = f.getAll("group")
   const groupKey = grps.join("\x1f")
+  const status = f.get("status")
+  const isExceptions = on === "exceptions"
+  const facetStatus = isExceptions ? "active" : status
   const stats = useMemo(() => {
     const active = findings.filter((x) => isActive(x.status))
+    const scoped = facetStatus === "all" ? findings : facetStatus === "active" ? active : findings.filter((x) => x.status === facetStatus)
     const weekAgo = Date.now() - 7 * DAY
     const sevCounts = new Map<Severity, Set<string>>()
     const fixCounts = new Map<string, Set<string>>()
@@ -106,7 +110,9 @@ function FindingsRail({ f, on, onClose }: { f: Filters; on: string; onClose?: ()
       if (x.firstSeen >= weekAgo) fresh.add(id)
       if (x.row.fix_state === "fixed") fixable.add(id)
       else noFix.add(id)
-
+    }
+    for (const x of scoped) {
+      const id = x.adv.id
       const s = sevCounts.get(x.adv.severity) ?? new Set<string>()
       s.add(id)
       sevCounts.set(x.adv.severity, s)
@@ -130,14 +136,12 @@ function FindingsRail({ f, on, onClose }: { f: Filters; on: string; onClose?: ()
     const ecos = [...ecoCounts.entries()].sort((a, b) => b[1].size - a[1].size)
     const grps = allGroups.map((g) => [g, grpCounts.get(g)?.size ?? 0] as const).filter(([g, n]) => n > 0 || selectedGrps.includes(g))
     return { needs: needs.size, kev: kev.size, fresh: fresh.size, fixable: fixable.size, noFix: noFix.size, sevCounts, fixCounts, ecos, grps }
-  }, [findings, groups, groupKey])
+  }, [findings, groups, groupKey, facetStatus])
 
   const sevs = csvList(f.get("severity"))
   const fixesSel = csvList(f.get("fix"))
   const ecos = csvList(f.get("pkg_type"))
-  const status = f.get("status")
   const newDays = f.get("new_days")
-  const isExceptions = on === "exceptions"
 
   const goQueue = (patch: Record<string, string>) => {
     const next = new URLSearchParams(sp)

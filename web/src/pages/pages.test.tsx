@@ -695,6 +695,45 @@ describe("Main console pages and Shell", () => {
     expect(exportLink.getAttribute("href")).toContain("fix=wont-fix")
   })
 
+  it("keeps Fix state choices visible when matching findings exist only under Ignored status", async () => {
+    stubApi()
+    const user = userEvent.setup()
+    const ignoredWontFix: FindingRow = {
+      ...FINDINGS[1],
+      id: 403,
+      vuln_id: "CVE-2026-4103",
+      fix_state: "wont-fix",
+      fix_versions: "",
+      status: "ignored",
+    }
+    const extraVulns: VulnRow[] = [
+      VULNS[0],
+      { ...VULNS[1], id: "CVE-2026-4103", status: "ignored", description: "Ignored wont-fix issue" },
+    ]
+    const qc = createTestQueryClient()
+    qc.setQueryData(["model"], build([HOST], [IMAGE], [FINDINGS[0], ignoredWontFix], extraVulns, new Map(), false))
+    qc.setQueryData(["system"], SYSTEM)
+
+    renderWithProviders(
+      <Routes>
+        <Route path="/findings/:id?" element={<FindingsPage />} />
+      </Routes>,
+      { queryClient: qc, initialEntries: ["/findings"] },
+    )
+
+    const rail = screen.getByRole("complementary", { name: "Filters" })
+    expect(within(rail).queryByRole("checkbox", { name: /Filter fix state Will not be fixed/i })).not.toBeInTheDocument()
+
+    const statusTrigger = within(rail).getByRole("combobox", { name: "Status" })
+    statusTrigger.focus()
+    await user.keyboard("{ArrowDown}")
+    await user.click(await screen.findByRole("option", { name: "Ignored" }))
+
+    const wontFixBox = await within(rail).findByRole("checkbox", { name: /Filter fix state Will not be fixed/i })
+    await user.click(wontFixBox)
+    expect(screen.getByText(/CVE-2026-4103/)).toBeInTheDocument()
+  })
+
   it("highlights Fixes tab for legacy /hosts/:id?tab=findings and preserves Packages scope on findings links", async () => {
     stubApi()
     const rHost = renderWithProviders(
