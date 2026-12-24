@@ -29,8 +29,17 @@ export function ScannerStatus() {
   return (
     <Popover>
       <PopoverTrigger asChild>
-        <button type="button" aria-label={text} className={cn("inline-flex items-center gap-1.5 rounded py-1 text-xs text-muted-foreground transition-colors outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/50", level === "error" && "font-medium text-critical")}>
-          <span className={cn("size-1.5 rounded-full", DOT[level])} /><span role="status" className="max-xl:sr-only">{text}</span>
+        <button
+          type="button"
+          aria-label={text}
+          title={text}
+          className={cn(
+            "inline-flex h-8 shrink-0 items-center gap-2 rounded px-2 text-xs font-medium text-muted-foreground transition-colors duration-150 outline-none hover:bg-hover hover:text-foreground aria-expanded:bg-hover aria-expanded:text-foreground focus-visible:ring-2 focus-visible:ring-ring/50 max-xl:w-8 max-xl:justify-center max-xl:px-0",
+            level === "error" && "bg-critical-1/60 text-critical hover:bg-critical-1 hover:text-critical-deep",
+          )}
+        >
+          <span className={cn("size-2 shrink-0 rounded-full", DOT[level])} aria-hidden="true" />
+          <span role="status" className="whitespace-nowrap max-xl:sr-only">{text}</span>
         </button>
       </PopoverTrigger>
       <PopoverContent align="end" className="w-80 gap-0 p-0">

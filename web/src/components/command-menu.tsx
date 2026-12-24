@@ -3,7 +3,7 @@ import { useQuery } from "@tanstack/react-query"
 import { useNavigate } from "react-router"
 import { useTheme } from "next-themes"
 import { Command, CommandDialog, CommandEmpty, CommandGroup, CommandInput, CommandItem, CommandList } from "@/components/ui/command"
-import { CornerDownLeft, KeyRound, Layers, Moon, Package, Plus, ShieldAlert } from "lucide-react"
+import { KeyRound, Layers, Moon, Package, Plus, ShieldAlert, Sun } from "lucide-react"
 import { Exploited, KindIcon } from "@/components/parts"
 import { NAV } from "@/components/shell"
 import { api, type PackageList } from "@/lib/api"
@@ -86,11 +86,14 @@ function Results({ close }: { close: () => void }) {
           </>
         )}
         <CommandGroup heading="Go to">
-          {NAV.map((n) => (
-            <CommandItem key={n.to} value={`go ${n.label}`} onSelect={go(n.to)}>
-              <CornerDownLeft /> {n.label}
-            </CommandItem>
-          ))}
+          {NAV.map((n) => {
+            const Icon = n.icon
+            return (
+              <CommandItem key={n.to} value={`go ${n.label}`} onSelect={go(n.to)}>
+                <Icon /> {n.label}
+              </CommandItem>
+            )
+          })}
         </CommandGroup>
         <CommandGroup heading="Do">
           <CommandItem value="add host enroll agent" onSelect={() => { close(); addHost.show() }}>
@@ -100,7 +103,7 @@ function Results({ close }: { close: () => void }) {
             <KeyRound /> Create an API token
           </CommandItem>
           <CommandItem value="switch theme dark light" onSelect={() => setTheme(resolvedTheme === "dark" ? "light" : "dark")}>
-            <Moon /> Switch theme
+            {resolvedTheme === "dark" ? <Sun /> : <Moon />} Switch theme
           </CommandItem>
         </CommandGroup>
       </CommandList>

@@ -6,8 +6,8 @@ import symbolReversed from "@/assets/brand/labwarden-symbol-reversed.svg"
 // Artwork from docs/brand; the wordmark is never set in a font.
 export const Lockup = () => (
   <>
-    <img src={color} alt="LabWarden" className="h-auto w-33 shrink-0 dark:hidden" />
-    <img src={reversed} alt="LabWarden" className="hidden h-auto w-33 shrink-0 dark:block" />
+    <img src={color} alt="LabWarden" className="h-auto w-30 shrink-0 xl:w-33 dark:hidden" />
+    <img src={reversed} alt="LabWarden" className="hidden h-auto w-30 shrink-0 xl:w-33 dark:block" />
   </>
 )
 export const BrandSymbol = () => (

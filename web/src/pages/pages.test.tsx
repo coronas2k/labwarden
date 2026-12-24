@@ -213,20 +213,33 @@ describe("Main console pages and Shell", () => {
     vi.unstubAllGlobals()
   })
 
-  it("renders PatchPage with Shell navigation and displays open fixes", () => {
+  it("renders PatchPage with Shell navigation and displays open fixes", async () => {
     stubApi()
+    const user = userEvent.setup()
+    const qc = seededClient()
+    qc.setQueryData(["me"], { authenticated: true, auth_enabled: true })
     renderWithProviders(
       <Routes>
         <Route element={<Shell />}>
           <Route index element={<PatchPage />} />
         </Route>
       </Routes>,
-      { queryClient: seededClient(), initialEntries: ["/"] },
+      { queryClient: qc, initialEntries: ["/"] },
     )
 
     expect(screen.getByRole("heading", { name: "Choose what to patch" })).toBeInTheDocument()
     expect(screen.getAllByText("openssl").length).toBeGreaterThanOrEqual(1)
     expect(screen.getAllByText("nginx").length).toBeGreaterThanOrEqual(1)
+
+    // Navbar polish: search trigger field, theme icon button, sign out icon button, and Add host action.
+    const searchBtns = screen.getAllByRole("button", { name: "Search everything" })
+    expect(searchBtns.length).toBeGreaterThanOrEqual(1)
+    expect(screen.getByRole("button", { name: /Switch to (dark|light) theme/i })).toBeInTheDocument()
+    expect(screen.getByRole("button", { name: "Sign out" })).toBeInTheDocument()
+    expect(screen.getByRole("button", { name: "Add host" })).toBeInTheDocument()
+
+    await user.click(searchBtns[0])
+    expect(await screen.findByPlaceholderText("CVE, host, image, package or page")).toBeInTheDocument()
   })
 
   it("renders FindingsPage, HostsPage, ImagesPage, PackagesPage, ActivityPage, and NotFoundPage", async () => {
