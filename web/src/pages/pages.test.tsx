@@ -534,11 +534,12 @@ describe("Main console pages and Shell", () => {
     expect(await screen.findByRole("heading", { name: "Packages Destination" })).toBeInTheDocument()
   })
 
-  it("keeps a selected zero-finding group visible in the FindingsPage rail so users can uncheck it", async () => {
+  it("keeps a selected zero-finding group visible in the FindingsPage rail while hiding unselected empty groups", async () => {
     stubApi()
     const quietHost: HostRow = { ...HOST, id: 2, name: "db-01", group: "empty-grp" }
+    const otherQuietHost: HostRow = { ...HOST, id: 3, name: "db-02", group: "hidden-empty-grp" }
     const qc = createTestQueryClient()
-    qc.setQueryData(["model"], build([HOST, quietHost], [IMAGE], FINDINGS, VULNS, new Map(), false))
+    qc.setQueryData(["model"], build([HOST, quietHost, otherQuietHost], [IMAGE], FINDINGS, VULNS, new Map(), false))
     qc.setQueryData(["system"], SYSTEM)
 
     renderWithProviders(
@@ -551,6 +552,7 @@ describe("Main console pages and Shell", () => {
     const rail = screen.getByRole("complementary", { name: "Filters" })
     const checkbox = await within(rail).findByRole("checkbox", { name: /empty-grp/i })
     expect(checkbox).toBeChecked()
+    expect(within(rail).queryByRole("checkbox", { name: /hidden-empty-grp/i })).not.toBeInTheDocument()
   })
 
   it("summarizes scanner status across ready, scanning, updating, and error states", () => {

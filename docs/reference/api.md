@@ -37,7 +37,7 @@ List endpoints accept:
 
 The vulnerability, finding, and CSV export endpoints accept these query parameters:
 
-`q`, `severity` (comma-separated or repeated), `fix`, `host_id`, `target_id`, `vuln_id`, `location`, `group` (comma-separated), `pkg_type` (comma-separated), `pkg_name`, `pkg_version`, `new_days` (`0`–`365`), `kev` (`true`), `status`.
+`q`, `severity` (comma-separated or repeated), `fix` (comma-separated), `host_id`, `target_id`, `vuln_id`, `location`, `group` (comma-separated), `pkg_type` (comma-separated), `pkg_name`, `pkg_version`, `new_days` (`0`–`365`), `kev` (`true`), `status`.
 
 ---
 

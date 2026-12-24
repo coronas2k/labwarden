@@ -104,8 +104,9 @@ function FindingsRail({ f, on, onClose }: { f: Filters; on: string; onClose?: ()
       }
     }
     const selectedGrps = csvList(groupParam)
+    const allGroups = [...new Set([...groups, ...selectedGrps])]
     const ecos = [...ecoCounts.entries()].sort((a, b) => b[1].size - a[1].size)
-    const grps = groups.map((g) => [g, grpCounts.get(g)?.size ?? 0] as const).filter(([g, n]) => n > 0 || selectedGrps.includes(g))
+    const grps = allGroups.map((g) => [g, grpCounts.get(g)?.size ?? 0] as const).filter(([g, n]) => n > 0 || selectedGrps.includes(g))
     return { needs: needs.size, kev: kev.size, fresh: fresh.size, fixable: fixable.size, noFix: noFix.size, sevCounts, ecos, grps }
   }, [findings, groups, groupParam])
 
@@ -160,7 +161,7 @@ function FindingsRail({ f, on, onClose }: { f: Filters; on: string; onClose?: ()
       />
       <RailFacet
         title="Group"
-        items={groups.map((g) => ({ value: g, label: g, count: stats.grps.find(([name]) => name === g)?.[1] ?? 0, checked: !isExceptions && grps.includes(g) }))}
+        items={stats.grps.map(([g, n]) => ({ value: g, label: g, count: n, checked: !isExceptions && grps.includes(g) }))}
         onToggle={(g) => toggleFacet("group", g)}
       />
       {hasAny && <RailReset onClick={() => { f.clear(KEYS); onClose?.() }} />}
