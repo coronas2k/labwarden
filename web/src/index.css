@@ -131,7 +131,7 @@
     --card-foreground: #111418;
     --popover: #ffffff;
     --popover-foreground: #111418;
-    --primary: #111418;
+    --primary: #0f766e;
     --primary-foreground: #ffffff;
     --secondary: #ece9e3;
     --secondary-foreground: #111418;
@@ -142,9 +142,9 @@
     --destructive: #a5122a;
     --border: #11141816;
     --input: #1114182b;
-    --ring: #3b4654;
+    --ring: #0f766e;
     --hover: #11141807;
-    --chosen: #f4f2ee;
+    --chosen: #e2f1ef;
     --code: #ffffff;
     --code-foreground: #111418;
     --code-muted: #5d6673;
@@ -173,8 +173,8 @@
     --card-foreground: #eceae6;
     --popover: #1b2026;
     --popover-foreground: #eceae6;
-    --primary: #eceae6;
-    --primary-foreground: #111418;
+    --primary: #4fd1c5;
+    --primary-foreground: #0d1619;
     --secondary: #262c34;
     --secondary-foreground: #eceae6;
     --muted: #1b2026;
@@ -184,9 +184,9 @@
     --destructive: #ff8f8a;
     --border: #ffffff15;
     --input: #ffffff2b;
-    --ring: #aab3bf;
+    --ring: #4fd1c5;
     --hover: #ffffff08;
-    --chosen: #1b2026;
+    --chosen: #173032;
     --code: #111418;
     --code-foreground: #eceae6;
     --code-muted: #98a1ad;
@@ -233,7 +233,7 @@
     cursor: pointer;
   }
   ::selection {
-    background: #ff5a1f33;
+    background: #0f766e33;
   }
 }
 

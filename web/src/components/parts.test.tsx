@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest"
 import { screen, waitFor } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
-import { Paged, Segments } from "@/components/parts"
+import { Paged, Search, Segments } from "@/components/parts"
 import { fold, ScanSheet } from "@/components/records"
 import { renderWithProviders } from "@/test/render"
 import type { EventRow } from "@/lib/api"
@@ -114,5 +114,25 @@ describe("Segments, Paged, fold, and ScanSheet", () => {
 
     renderWithProviders(<ScanSheet scanId={7} onClose={vi.fn()} />)
     expect((await screen.findAllByText("First scan of this target")).length).toBeGreaterThanOrEqual(1)
+  })
+
+  it("preserves fast keystrokes in Search when parent prop lags behind and syncs external clears", async () => {
+    const onChange = vi.fn()
+    const user = userEvent.setup()
+    const { rerender } = renderWithProviders(<Search value="" onChange={onChange} label="Find" />)
+
+    const input = screen.getByLabelText("Find")
+    await user.type(input, "django")
+    expect(input).toHaveValue("django")
+    expect(onChange).toHaveBeenLastCalledWith("django")
+
+    // Delayed intermediate prop from a transition must not clobber the newer draft
+    rerender(<Search value="dj" onChange={onChange} label="Find" />)
+    expect(input).toHaveValue("django")
+
+    // Once caught up, an external reset (like "Clear all filters") clears the input
+    rerender(<Search value="django" onChange={onChange} label="Find" />)
+    rerender(<Search value="" onChange={onChange} label="Find" />)
+    expect(input).toHaveValue("")
   })
 })

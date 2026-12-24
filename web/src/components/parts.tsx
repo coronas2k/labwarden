@@ -14,10 +14,15 @@ import type { HostStatus, List } from "@/lib/api"
 import { useModel, type Advisory, type Counts, type Finding, type FixKind, type Severity } from "@/lib/model"
 import { ago, copy, epss, exact, num } from "@/lib/format"
 
-/** Edge-to-edge architectural planes: crisp main canvas beside a warm-stone inspector. */
-export function Workspace({ head, children, panel, label, panelClass, bodyClass }: { head?: ReactNode; children: ReactNode; panel?: ReactNode; label?: string; panelClass?: string; bodyClass?: string }) {
+/** Edge-to-edge architectural planes: crisp main canvas beside a warm-stone inspector (and optional filter rail). */
+export function Workspace({ head, children, panel, label, panelClass, bodyClass, rail, railLabel, railClass }: { head?: ReactNode; children: ReactNode; panel?: ReactNode; label?: string; panelClass?: string; bodyClass?: string; rail?: ReactNode; railLabel?: string; railClass?: string }) {
   return (
     <div className="flex min-h-0 flex-1 bg-background">
+      {rail && (
+        <aside aria-label={railLabel ?? "Filters"} className={cn("hidden w-[14.25rem] shrink-0 overflow-y-auto border-r bg-muted xl:block", railClass)}>
+          {rail}
+        </aside>
+      )}
       <section className="flex min-w-0 flex-1 flex-col overflow-hidden bg-background max-lg:overflow-visible">
         {head}
         <div className={cn("min-h-0 flex-1 scroll-pt-28 scroll-pb-28 lg:overflow-auto", bodyClass)}>{children}</div>
@@ -49,9 +54,9 @@ export function Head({ title, note, children, end, back }: { title: ReactNode; n
 }
 
 /** A detail pane: scrolls in the middle, keeps its actions in reach. */
-export function Inspector({ title, note, children, actions, top }: { title?: ReactNode; note?: ReactNode; children: ReactNode; actions?: ReactNode; top?: ReactNode }) {
+export function Inspector({ title, note, children, actions, top, className }: { title?: ReactNode; note?: ReactNode; children: ReactNode; actions?: ReactNode; top?: ReactNode; className?: string }) {
   return (
-    <div className="flex h-full min-h-0 flex-col bg-muted">
+    <div className={cn("flex h-full min-h-0 flex-col bg-muted", className)}>
       {top}
       <div tabIndex={0} className="@container min-h-0 flex-1 overflow-y-auto px-6 pt-5 pb-6 outline-none focus-visible:ring-2 focus-visible:ring-ring/50 focus-visible:ring-inset">
         <div>
@@ -60,7 +65,7 @@ export function Inspector({ title, note, children, actions, top }: { title?: Rea
           {children}
         </div>
       </div>
-      {actions && <div className="flex shrink-0 flex-wrap items-center gap-2 border-t bg-muted px-6 py-3">{actions}</div>}
+      {actions && <div className={cn("flex shrink-0 flex-wrap items-center gap-2 border-t bg-muted px-6 py-3", className)}>{actions}</div>}
     </div>
   )
 }
@@ -97,6 +102,44 @@ const TAG: Record<Severity, string> = {
   unknown: "text-muted-foreground",
 }
 export const SevTag = ({ s, className }: { s: Severity; className?: string }) => <span className={cn("whitespace-nowrap", TAG[s], className)}>{SEV[s]}</span>
+
+const BARS: Record<Severity, { n: number; fill: string }> = {
+  critical: { n: 4, fill: "fill-critical" },
+  high: { n: 3, fill: "fill-signal" },
+  medium: { n: 2, fill: "fill-foreground/60" },
+  low: { n: 1, fill: "fill-muted-foreground/65" },
+  negligible: { n: 1, fill: "fill-muted-foreground/35" },
+  unknown: { n: 0, fill: "fill-muted-foreground/35" },
+}
+/** Four-bar stacked severity glyph used in dense triage lists and inspectors. */
+export function SevBars({ s, className, label }: { s: Severity; className?: string; label?: string | null }) {
+  const { n, fill } = BARS[s] ?? BARS.unknown
+  const aria = label === undefined ? SEV[s] : label
+  return (
+    <svg viewBox="0 0 12 12" className={cn("inline-block size-3 shrink-0", className)} role={aria ? "img" : undefined} aria-label={aria ?? undefined} aria-hidden={aria ? undefined : true}>
+      {[0, 1, 2, 3].map((i) => {
+        const lit = 4 - i <= n
+        return <rect key={i} x="1" y={1 + i * 2.8} width="10" height="1.8" rx="0.5" className={lit ? fill : "fill-border"} />
+      })}
+    </svg>
+  )
+}
+
+/** Label, tabular value, and crisp horizontal fill bar for key numeric metrics. */
+export function MetricBar({ label, value, fraction, title }: { label: string; value: string; fraction: number; title?: string }) {
+  const pct = Math.max(0, Math.min(100, fraction * 100))
+  return (
+    <div title={title} className="min-w-0">
+      <div className="flex items-baseline justify-between gap-1.5 text-xs">
+        <span className="truncate text-muted-foreground">{label}</span>
+        <span className="shrink-0 font-semibold text-foreground">{value}</span>
+      </div>
+      <div className="mt-1.5 h-[3px] w-full overflow-hidden rounded-full bg-border">
+        <div className="h-full rounded-full bg-foreground/80 transition-[width] duration-200" style={{ width: `${pct > 0 ? Math.max(4, pct) : 0}%` }} />
+      </div>
+    </div>
+  )
+}
 
 export const heat = (critical: number) => (critical >= 4 ? "bg-critical-3 text-critical-deep" : critical >= 2 ? "bg-critical-2 text-critical-deep" : "bg-critical-1 text-critical")
 
@@ -169,11 +212,23 @@ export function Commands({ lines, title, note }: { lines: string[]; title?: Reac
   )
 }
 
-export function Search({ value, onChange, label, id, className }: { value: string; onChange: (v: string) => void; label: string; id?: string; className?: string }) {
+export function Search({ value, onChange, label, id, className, icon }: { value: string; onChange: (v: string) => void; label: string; id?: string; className?: string; icon?: boolean }) {
+  // Keep a synchronous draft while typing so React Router's startTransition URL
+  // updates never drop fast keystrokes, while still syncing external resets.
+  const [state, setState] = useState({ draft: value, prop: value, sent: [] as string[] })
+  if (value !== state.prop) {
+    const at = state.sent.indexOf(value)
+    setState(at >= 0 ? { draft: state.draft, prop: value, sent: state.sent.slice(at + 1) } : { draft: value, prop: value, sent: [] })
+  }
+  const update = (v: string) => {
+    setState((s) => ({ ...s, draft: v, sent: [...s.sent.slice(-15), v] }))
+    onChange(v)
+  }
   return (
     <div className={cn("relative w-full sm:w-56", className)}>
-      <Input id={id} value={value} onChange={(e) => onChange(e.target.value)} placeholder={label} aria-label={label} className={value ? "pr-7" : undefined} />
-      {value && <button type="button" aria-label="Clear search" onClick={() => onChange("")} className="absolute top-1/2 right-1.5 grid size-5 -translate-y-1/2 place-items-center rounded text-muted-foreground hover:bg-hover hover:text-foreground"><X className="size-3.5" /></button>}
+      {icon && <SearchIcon aria-hidden className="pointer-events-none absolute top-1/2 left-2.5 size-3.5 -translate-y-1/2 text-muted-foreground" />}
+      <Input id={id} value={state.draft} onChange={(e) => update(e.target.value)} placeholder={label} aria-label={label} className={cn(icon && "pl-8", state.draft && "pr-7")} />
+      {state.draft && <button type="button" aria-label="Clear search" onClick={() => update("")} className="absolute top-1/2 right-1.5 grid size-5 -translate-y-1/2 place-items-center rounded text-muted-foreground hover:bg-hover hover:text-foreground"><X className="size-3.5" /></button>}
     </div>
   )
 }
@@ -305,7 +360,7 @@ export function Pager({ total, page, size, onPage }: { total: number; page: numb
   if (last === 1) return null
   const from = (page - 1) * size + 1
   return (
-    <nav aria-label="Pages" className="sticky bottom-0 left-0 z-10 flex items-center justify-between gap-4 border-t bg-background px-6 py-2 text-muted-foreground">
+    <nav aria-label="Pages" className="z-10 flex items-center justify-between gap-4 border-t bg-background px-6 py-2 text-muted-foreground lg:sticky lg:bottom-0 lg:left-0">
       <span>{num(from)} to {num(Math.min(total, from + size - 1))} of {num(total)}</span>
       <span className="flex items-center gap-1">
         <Button variant="ghost" size="sm" disabled={page <= 1} onClick={() => onPage(1)}>First</Button>
@@ -360,9 +415,9 @@ export const Notice = ({ children, title }: { children: ReactNode; title: string
   <div className="flex gap-3 rounded-lg bg-critical-1 px-3.5 py-3"><TriangleAlert aria-hidden className="mt-0.5 size-4 shrink-0 text-critical" /><div><p className="font-semibold">{title}</p><div className="mt-0.5">{children}</div></div></div>
 )
 
-export const SideSheet = ({ open, onOpenChange, title, children }: { open: boolean; onOpenChange: (open: boolean) => void; title: string; children: ReactNode }) => (
+export const SideSheet = ({ open, onOpenChange, title, children, side = "right" }: { open: boolean; onOpenChange: (open: boolean) => void; title: string; children: ReactNode; side?: "left" | "right" }) => (
   <Sheet open={open} onOpenChange={onOpenChange}>
-    <SheetContent className="gap-0 overflow-hidden data-[side=right]:w-full data-[side=right]:sm:max-w-md">
+    <SheetContent side={side} className={cn("gap-0 overflow-hidden", side === "left" ? "w-72 bg-muted" : "data-[side=right]:w-full data-[side=right]:sm:max-w-md")}>
       <SheetHeader className="sr-only"><SheetTitle>{title}</SheetTitle><SheetDescription>Details and actions</SheetDescription></SheetHeader>
       {children}
     </SheetContent>

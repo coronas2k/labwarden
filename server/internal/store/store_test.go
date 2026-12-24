@@ -1444,6 +1444,55 @@ func TestFindingFilterQueryMatchesHostAndTarget(t *testing.T) {
 	}
 }
 
+func TestFindingFilterMultiSelectGroupPkgTypeAndFix(t *testing.T) {
+	ctx := context.Background()
+	s := openTest(t)
+	if _, err := s.IngestReport(ctx, IngestMeta{Host: "h-edge", Kind: "vm", Group: "edge", Target: "/"}, fixture(t, "app-dir.json")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.IngestReport(ctx, IngestMeta{Host: "h-core", Kind: "vm", Group: "core", Target: "/"}, fixture(t, "alpine312.json")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.IngestReport(ctx, IngestMeta{Host: "h-lab", Kind: "vm", Group: "lab", Target: "/"}, fixture(t, "app-dir.json")); err != nil {
+		t.Fatal(err)
+	}
+
+	multiGrp, err := s.ListFindings(ctx, FindingFilter{Group: "edge,core"}, Page{Size: 500})
+	if err != nil || multiGrp.Total == 0 {
+		t.Fatalf("Group=edge,core: total=%d err=%v", multiGrp.Total, err)
+	}
+	seenGrp := map[string]bool{}
+	for _, r := range multiGrp.Items {
+		if r.Group != "edge" && r.Group != "core" {
+			t.Fatalf("unexpected group %q", r.Group)
+		}
+		seenGrp[r.Group] = true
+	}
+	if !seenGrp["edge"] || !seenGrp["core"] {
+		t.Fatalf("expected both edge and core groups, got %v", seenGrp)
+	}
+
+	multiPkg, err := s.ListFindings(ctx, FindingFilter{PkgType: "npm,apk"}, Page{Size: 500})
+	if err != nil || multiPkg.Total == 0 {
+		t.Fatalf("PkgType=npm,apk: total=%d err=%v", multiPkg.Total, err)
+	}
+	for _, r := range multiPkg.Items {
+		if r.PkgType != "npm" && r.PkgType != "apk" {
+			t.Fatalf("unexpected pkg_type %q", r.PkgType)
+		}
+	}
+
+	multiFix, err := s.ListFindings(ctx, FindingFilter{Fix: "not-fixed,wont-fix,unknown"}, Page{Size: 500})
+	if err != nil {
+		t.Fatalf("Fix multi: %v", err)
+	}
+	for _, r := range multiFix.Items {
+		if r.FixState == "fixed" {
+			t.Fatalf("unexpected fixed state in unfixable filter")
+		}
+	}
+}
+
 func TestListVulnPackages(t *testing.T) {
 	ctx := context.Background()
 	s := openTest(t)

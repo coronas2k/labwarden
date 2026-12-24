@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest"
-import { screen } from "@testing-library/react"
+import { screen, within } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
 import { Route, Routes } from "react-router"
 import { readScanner } from "@/components/scanner"
@@ -235,7 +235,7 @@ describe("Main console pages and Shell", () => {
 
     const r1 = renderWithProviders(<FindingsPage />, { queryClient: seededClient(), initialEntries: ["/findings"] })
     expect(screen.getByRole("heading", { name: "Findings" })).toBeInTheDocument()
-    expect(screen.getByText("CVE-2026-0001")).toBeInTheDocument()
+    expect(screen.getByText(/CVE-2026-0001/)).toBeInTheDocument()
     r1.unmount()
 
     const r2 = renderWithProviders(<HostsPage />, { queryClient: seededClient(), initialEntries: ["/hosts"] })
@@ -280,6 +280,65 @@ describe("Main console pages and Shell", () => {
 
     expect(await screen.findByRole("dialog")).toHaveTextContent("Add a registry image")
     expect(screen.getByRole("heading", { name: "Registry scans", hidden: true })).toBeInTheDocument()
+  })
+
+  it("filters FindingsPage with left rail smart queues and multi-select Severity, Ecosystem, and Group facets", async () => {
+    stubApi()
+    const user = userEvent.setup()
+    const host2: HostRow = { ...HOST, id: 2, name: "edge-01", group: "edge" }
+    const finding2: FindingRow = {
+      ...FINDINGS[1],
+      id: 103,
+      pkg_type: "apk",
+      host_id: 2,
+      host_name: "edge-01",
+      group: "edge",
+      fix_state: "not-fixed",
+      fix_versions: "",
+    }
+    const qc = createTestQueryClient()
+    qc.setQueryData(["model"], build([HOST, host2], [IMAGE], [FINDINGS[0], finding2], VULNS, new Map(), false))
+    qc.setQueryData(["system"], SYSTEM)
+    qc.setQueryData(["me"], { authenticated: true, auth_enabled: true })
+
+    renderWithProviders(
+      <Routes>
+        <Route path="/findings/:id?" element={<FindingsPage />} />
+      </Routes>,
+      { queryClient: qc, initialEntries: ["/findings"] },
+    )
+
+    // Both vulnerabilities shown initially
+    expect(screen.getByText("Remote code execution in OpenSSL")).toBeInTheDocument()
+    expect(screen.getByText("Denial of service in nginx")).toBeInTheDocument()
+
+    // Smart queue: Known exploited narrows to CVE-2026-0001 only
+    const queues = screen.getByRole("list", { name: "Queues" })
+    await user.click(within(queues).getByRole("button", { name: /Known exploited/ }))
+    expect(screen.getByText("Remote code execution in OpenSSL")).toBeInTheDocument()
+    expect(screen.queryByText("Denial of service in nginx")).not.toBeInTheDocument()
+
+    // Back to Needs action
+    await user.click(within(queues).getByRole("button", { name: /Needs action/ }))
+    expect(screen.getByText("Denial of service in nginx")).toBeInTheDocument()
+
+    // Multi-select Ecosystem: check Debian and Ubuntu, then add Alpine
+    await user.click(screen.getByRole("checkbox", { name: "Filter ecosystem Debian and Ubuntu" }))
+    expect(screen.getByText("Remote code execution in OpenSSL")).toBeInTheDocument()
+    expect(screen.queryByText("Denial of service in nginx")).not.toBeInTheDocument()
+
+    await user.click(screen.getByRole("checkbox", { name: "Filter ecosystem Alpine" }))
+    expect(screen.getByText("Remote code execution in OpenSSL")).toBeInTheDocument()
+    expect(screen.getByText("Denial of service in nginx")).toBeInTheDocument()
+
+    // Export CSV link carries comma-separated pkg_type=deb,apk
+    const csvLink = screen.getByRole("link", { name: "Export as CSV" })
+    expect(csvLink.getAttribute("href")).toContain("pkg_type=deb%2Capk")
+
+    // Multi-select Group: filter to edge only
+    await user.click(screen.getByRole("checkbox", { name: "Filter group edge" }))
+    expect(screen.queryByText("Remote code execution in OpenSSL")).not.toBeInTheDocument()
+    expect(screen.getByText("Denial of service in nginx")).toBeInTheDocument()
   })
 
   it("summarizes scanner status across ready, scanning, updating, and error states", () => {

@@ -1,7 +1,8 @@
 import { afterEach, describe, expect, it, vi } from "vitest"
 import { screen, waitFor } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
-import { ClosedFindingDetail, DecisionForm, RemoveRule } from "@/components/finding"
+import { ClosedFindingDetail, DecisionForm, FindingDetail, RemoveRule } from "@/components/finding"
+import type { HostRow } from "@/lib/api"
 import { build, type Vuln } from "@/lib/model"
 import { createTestQueryClient, renderWithProviders } from "@/test/render"
 
@@ -182,5 +183,58 @@ describe("DecisionForm and RemoveRule", () => {
 
     renderWithProviders(<ClosedFindingDetail id="CVE-1999-0000" />)
     expect(await screen.findByText("CVE-1999-0000 is not on any host.")).toBeInTheDocument()
+  })
+
+  it("renders CVSS, Exploit chance, Your exposure bars and inline 2x2 Decision form in FindingDetail", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn().mockImplementation(async (url: string) => {
+        if (url === "/api/v1/vulnerabilities/CVE-2026-0001") {
+          return new Response(
+            JSON.stringify({
+              vulnerability: {
+                id: "CVE-2026-0001",
+                severity: "High",
+                description: "Sample issue details.",
+                data_source: "https://nvd.nist.gov/vuln/detail/CVE-2026-0001",
+                namespace: "nvd:cpe",
+                urls: "https://nvd.nist.gov/vuln/detail/CVE-2026-0001",
+                cvss: 7.5,
+                cvss_vector: "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:N/A:N",
+                epss: 0.2,
+                epss_pct: 0.5,
+                kev: false,
+                cwes: "CWE-502",
+                aliases: "",
+                risk: 70,
+                first_seen: "2026-01-01T00:00:00Z",
+                updated_at: "2026-01-02T00:00:00Z",
+                status: "open",
+                note: "",
+                expires_at: "",
+              },
+              triage_rules: [],
+            }),
+            { status: 200 },
+          )
+        }
+        return new Response(JSON.stringify({ items: [], total: 0, page: 1, size: 500 }), { status: 200 })
+      }),
+    )
+    const h1 = { id: 1, name: "web-01", group: "prod", status: "ok", kind: "vm", os: "Debian 12", arch: "amd64", ip: "10.0.0.1", agent_version: "0.6.0", notes: "", first_seen: "", last_seen: "", interval_sec: 3600, last_run_status: "ok", targets: 1, score: 10, critical: 0, high: 1, medium: 0, low: 0, negligible: 0, unknown: 0, total: 1, fixable: 1 } as HostRow
+    const h2 = { ...h1, id: 2, name: "web-02" } as HostRow
+    const qc = createTestQueryClient()
+    qc.setQueryData(["model"], build([h1, h2], [], [], [], new Map()))
+    const vuln: Vuln = { ...makeVuln("CVE-2026-0001"), hosts: [h1] }
+
+    renderWithProviders(<FindingDetail vuln={vuln} />, { queryClient: qc })
+    expect(screen.getByText("CVSS")).toBeInTheDocument()
+    expect(screen.getByText("7.5")).toBeInTheDocument()
+    expect(screen.getByText("Exploit chance")).toBeInTheDocument()
+    expect(screen.getByText("Your exposure")).toBeInTheDocument()
+    expect(screen.getByText("50%")).toBeInTheDocument()
+    expect(await screen.findByRole("button", { name: "Save decision" })).toBeInTheDocument()
+    expect(screen.getByLabelText("Ends on")).toBeInTheDocument()
+    expect(screen.getByText(/CWE-502/)).toBeInTheDocument()
   })
 })

@@ -40,8 +40,23 @@ export function useFilters(defaults: Record<string, string> = {}) {
     const order = (get("order") || first) as "asc" | "desc"
     return { on, order, onClick: () => set({ sort: key, order: on ? (order === "desc" ? "asc" : "desc") : first }) }
   }
+  const toggle = (key: string, value: string) =>
+    setSp(
+      (prev) => {
+        const next = new URLSearchParams(prev)
+        next.delete("page")
+        const cur = new Set((next.get(key) ?? "").split(",").filter(Boolean))
+        if (cur.has(value)) cur.delete(value)
+        else cur.add(value)
+        const joined = [...cur].join(",")
+        if (!joined || joined === defaults[key]) next.delete(key)
+        else next.set(key, joined)
+        return next
+      },
+      { replace: true },
+    )
   const any = (keys: string[]) => keys.some((k) => sp.get(k))
-  return { get, set, page, sort, any, clear: (keys: string[]) => set(Object.fromEntries(keys.map((k) => [k, ""]))) }
+  return { get, set, toggle, page, sort, any, clear: (keys: string[]) => set(Object.fromEntries(keys.map((k) => [k, ""]))) }
 }
 export type Filters = ReturnType<typeof useFilters>
 
