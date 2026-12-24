@@ -4,7 +4,7 @@ LabWarden uses [release-please](https://github.com/googleapis/release-please) an
 
 ## Branching & conventional commits
 
-Never commit or push directly to `main`. All changes reach `main` via pull requests merged with merge commits, and every commit type counts toward the next release version:
+Never commit or push directly to `main`. All changes reach `main` via squash-merged pull requests using the PR title with a blank commit body, so the PR title decides the release version and changelog entry (`.github/workflows/pr-title.yml` enforces the format):
 
 | Commit type | Triggers release? | Use when |
 |---|---|---|
@@ -14,7 +14,7 @@ Never commit or push directly to `main`. All changes reach `main` via pull reque
 | `feat!:` / `fix!:` / `BREAKING CHANGE:` | Yes (minor pre-1.0) | Upgrade requires user action (agent API change, Compose change, re-enrollment, manual migration) |
 | `docs:`, `test:`, `ci:`, `chore:`, `refactor:` | **No** | No user-facing change to shipped images |
 
-When unsure between `feat` and `fix`, choose `fix`. To override the calculated version on an open release PR, add a commit containing `Release-As: X.Y.Z`.
+When unsure between `feat` and `fix`, choose `fix`. To fix a merged PR's release note or commit type before the next release cuts, edit that merged PR's body to add a `BEGIN_COMMIT_OVERRIDE` / `END_COMMIT_OVERRIDE` block with the corrected conventional commit line. To override the calculated version on an open release PR, add a commit containing `Release-As: X.Y.Z`.
 
 ## Automated release pipeline
 
