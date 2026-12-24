@@ -29,9 +29,12 @@ const NOTE: Record<AgentKind, string> = {
   compose: "Save it on the Docker host, set LABWARDEN_HOST to its name and run docker compose up -d.",
 }
 
+let nextOpening = 0
+
 function Form({ close, onBusy }: { close: () => void; onBusy: (busy: boolean) => void }) {
   const qc = useQueryClient()
   const system = useSystem()
+  const [opening] = useState(() => ++nextOpening)
   const [kind, setKind] = useState<AgentKind>("vm")
   const [name, setName] = useState("New host")
   const [ttl, setTtl] = useState("24")
@@ -47,12 +50,14 @@ function Form({ close, onBusy }: { close: () => void; onBusy: (busy: boolean) =>
   // Capture the current hosts as soon as the sheet opens, then poll once the command is shown.
   const knownRef = useRef<Set<number> | null>(null)
   const hosts = useQuery({
-    queryKey: ["add-host"],
+    queryKey: ["add-host", opening],
     queryFn: async () => {
       const list = await api.get<List<HostRow>>("/hosts", { size: 500, sort: "name", order: "asc" })
       if (knownRef.current === null) knownRef.current = new Set(list.items.map((h) => h.id))
       return { items: list.items, fresh: list.items.find((h) => !knownRef.current!.has(h.id)) }
     },
+    staleTime: 0,
+    gcTime: 0,
     refetchInterval: ready ? 5_000 : false,
   })
   const fresh = ready ? hosts.data?.fresh : undefined
