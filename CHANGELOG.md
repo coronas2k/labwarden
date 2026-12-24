@@ -6,52 +6,19 @@
 ### Features
 
 * share package storage, limit scan history and add online backups ([32b92b9](https://github.com/coronas2k/labwarden/commit/32b92b9bc6373c55992ea608d3d81228cb1cecaa))
-* **store,api:** add Store.StreamFindings for single-snapshot CSV export ([e598ae3](https://github.com/coronas2k/labwarden/commit/e598ae3f3423fb37a16a23ef077f92ee95c7b680))
-* **store,cli:** add online VACUUM INTO backup and read-only db-check commands ([54448fa](https://github.com/coronas2k/labwarden/commit/54448fa0d9dfc0de9f6bde65c326c2d57a6e9451))
-* **store,server:** bound scan history with PruneScans and prune orphan SBOM packages ([5cb4a6b](https://github.com/coronas2k/labwarden/commit/5cb4a6bffca72ff518d71020925058760ea45810))
-* **web:** adopt 3-pane Findings workspace, global teal accent, and multi-select filters ([d980552](https://github.com/coronas2k/labwarden/commit/d98055268484723879af5676bd869055ef2aa2bf))
 * **web:** replace dashboard with remediation-focused console ([820d540](https://github.com/coronas2k/labwarden/commit/820d540395472667cbec5732e00f3251c065fd44))
-* **web:** replace dashboard with remediation-focused console ([d51ffe3](https://github.com/coronas2k/labwarden/commit/d51ffe3c9a20a9d3aa8542caacc5dbc855744b55))
-* **web:** standardize 3-pane workspace across Images and Packages and unify Settings rail ([4bcef92](https://github.com/coronas2k/labwarden/commit/4bcef92f9f9a01e8ba1de7a47719e856849b2613))
-* **web:** unify Hosts and Activity onto left-rail architectural workspaces ([988783c](https://github.com/coronas2k/labwarden/commit/988783c453d3d6d89ad1f83eec02615264e44a1d))
 
 
 ### Bug Fixes
 
-* address console review findings across upgrades, images, triage, and export ([dcc3bda](https://github.com/coronas2k/labwarden/commit/dcc3bda86bd87330ce0a8f3bec03d2b4ccc77d64))
-* **jobs,store,api:** chunk InsertMany counts, handle malformed last_run and check CSV flush errors ([6591e51](https://github.com/coronas2k/labwarden/commit/6591e5195677ab8a300272e272d485df5ad203c2))
-* **server,web,docs:** deduplicate shared image impact, restore Findings status filter, and use repeated group params ([ce4d3cd](https://github.com/coronas2k/labwarden/commit/ce4d3cd3bcc00432f93341ef919d38676c0883f0))
-* **server:** cap LABWARDEN_MAX_REPORT_MB to prevent int64 overflow ([4c3729a](https://github.com/coronas2k/labwarden/commit/4c3729a536889c480af3b78235db9ab5085a77c5))
-* **server:** keep the event log when LABWARDEN_EVENT_RETENTION is invalid ([7f01b51](https://github.com/coronas2k/labwarden/commit/7f01b513de694d590a34cd16ea21da9f030e15e7))
-* **server:** track housekeeping on shutdown, checkpoint WAL on close and set stop_grace_period ([be5cfaf](https://github.com/coronas2k/labwarden/commit/be5cfaf4538a15b33c58ec3d39ccea9e900d4b93))
 * **server:** validate LABWARDEN_QUEUE_MAX and integer env settings ([51ca2ee](https://github.com/coronas2k/labwarden/commit/51ca2ee8a79da9af45a1035c339bccc5125c9ac2))
-* **server:** validate LABWARDEN_QUEUE_MAX and sibling integer settings ([b02df0e](https://github.com/coronas2k/labwarden/commit/b02df0e700d4c2149eb9ec65b034fcd803e29eaa))
 * **sqlite:** harden DSN configuration, auth write contention, input bounds and shutdown checkpointing ([2fc6112](https://github.com/coronas2k/labwarden/commit/2fc6112f08bb471cfa8428253d6ddabf9126e417))
-* **store,api:** make triage validation and run-end image updates atomic ([4686b55](https://github.com/coronas2k/labwarden/commit/4686b554a34fb1a6d3c87ad97784a715a7c5a2db))
-* **store,api:** reject oversized target lists, use json_each for IN lists and delimit Summary distinct key ([c7b013c](https://github.com/coronas2k/labwarden/commit/c7b013c1e304211d3b4ced8d4dd83807f6055db2))
-* **store,cli:** clear retired pkgs_sha in v15, prune on DeleteHost, and harden CLI/config ([96384e6](https://github.com/coronas2k/labwarden/commit/96384e6957bb7ba6e4bc8f49c18a1f03b095a9c6))
-* **store,jobs,api:** resolve relative SQLite paths, cut clean() on UTF-8 boundaries and allow error runs with oversized target lists ([0b0522e](https://github.com/coronas2k/labwarden/commit/0b0522e34db7d4b27d920f4f8cd4f576d0cf842e))
-* **store,jobs:** fix SQLite DSN pragma order, txlock, pool sizing and URI encoding ([cec2301](https://github.com/coronas2k/labwarden/commit/cec2301fc94feadad5fbc26f070f8ebb3b546256))
-* **store:** harden lazy stats_daily refresh and drop redundant findings_scan ([3e1af18](https://github.com/coronas2k/labwarden/commit/3e1af18ba42ec08713ca75c73b82d27eae0f90e3))
-* **store:** throttle auth telemetry writes and check rows.Err in ingest/images ([59c685e](https://github.com/coronas2k/labwarden/commit/59c685e5d947cb5e6e1dedea579940860b3f864d))
-* **web,docs:** resolve UI audit findings, sync docs, and refresh overview screenshots ([03932e9](https://github.com/coronas2k/labwarden/commit/03932e9c92347634b00d5b6799db722d9ebbcf42))
-* **web,docs:** wire FindingsRail Group facet to stats.grps, note CSV fix filter, and refresh overview PNGs ([5c5f539](https://github.com/coronas2k/labwarden/commit/5c5f539ec8b4e282f4c7e15a72989928769e0e5c))
-* **web:** keep selected zero-count ecosystems visible and align Findings status chip and queue highlights ([2df61c9](https://github.com/coronas2k/labwarden/commit/2df61c9750a3b9e5883b44e126de00b09c374527))
-* **web:** preserve legacy package-view filters and scope Findings facets to selected status ([f7bb097](https://github.com/coronas2k/labwarden/commit/f7bb0977b7a9675bca2e981310df88e8bd6b938d))
-* **web:** restore registry error display, custom intervals, filter parity, and expiry presets ([1e52a89](https://github.com/coronas2k/labwarden/commit/1e52a896352f53e52c92091b9304ef0f47761e5b))
-* **web:** scope AddHost connection poll query to each sheet opening ([c0cdd00](https://github.com/coronas2k/labwarden/commit/c0cdd001d2c60fbc31b6c314f85c89ffc7d9a1dc))
 
 
 ### Performance
 
-* **jobs:** batch fan-out with deduplicated InsertMany and relax scan pollInterval ([c87fe65](https://github.com/coronas2k/labwarden/commit/c87fe65121300297c90650c26afb9da34687a8ae))
 * **store,api,jobs:** read-only snapshots, query optimizations, streaming CSV export, and River batching ([562abc1](https://github.com/coronas2k/labwarden/commit/562abc15b04148052e07cd6d4f384ec51e4cbb78))
-* **store,jobs:** deduplicate package inventory by SBOM SHA-256 (migration 15) ([6b321b5](https://github.com/coronas2k/labwarden/commit/6b321b5b77ce6a0569fadf41e2cbb25c963ab6c3))
-* **store:** add migration 14 indexes and periodic PRAGMA optimize ([bd0b190](https://github.com/coronas2k/labwarden/commit/bd0b19067da0f7e9f529301c67ed07a63382a4fa))
-* **store:** decouple stats_daily refresh and gate unused ingest writes ([bcaa5ed](https://github.com/coronas2k/labwarden/commit/bcaa5eddd8b3b32b1fda6506c6eef7642a08a573))
 * **store:** decouple stats_daily refresh, add migration 14 indexes, and make triage/run-end atomic ([080f6b7](https://github.com/coronas2k/labwarden/commit/080f6b733d295f63fc1ee2cd2c0ae1535d5954f5))
-* **store:** use read-only snapshots and eliminate redundant query work ([ffb40fe](https://github.com/coronas2k/labwarden/commit/ffb40fe48de2c4fd709f643cfa846cf672f87897))
-* **store:** use semi-join in PackageEcosystems over deduplicated sbom_packages ([ae23d2b](https://github.com/coronas2k/labwarden/commit/ae23d2bbea3c96b32f9b53e34424adde6816fd50))
 
 ## [0.6.0](https://github.com/coronas2k/labwarden/compare/v0.5.0...v0.6.0) (2026-12-16)
 
