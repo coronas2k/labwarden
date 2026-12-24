@@ -1,15 +1,38 @@
-import { useEffect, useState, type ReactNode } from "react"
+import { useEffect, useMemo, useState, type ReactNode } from "react"
 import { useQueryClient } from "@tanstack/react-query"
 import { Link } from "react-router"
-import { Layers, RefreshCw, X } from "lucide-react"
-import { Capped, Chip, CopyButton, Empty, Exploited, Facts, Head, Inspector, Nothing, Pick, PickSeverity, Search, Section, SevCells, SevHeads, SideSheet, SortHead, When, Workspace, advisories } from "@/components/parts"
+import { Layers, RefreshCw } from "lucide-react"
+import {
+  advisories,
+  Capped,
+  CopyButton,
+  csvList,
+  Empty,
+  Exploited,
+  Facts,
+  FilterTrigger,
+  Inspector,
+  Nothing,
+  Pick,
+  Rail,
+  RailFacet,
+  RailQueues,
+  RailReset,
+  Search,
+  Section,
+  SEV,
+  SevBars,
+  SideSheet,
+  When,
+  Workspace,
+} from "@/components/parts"
 import { Button } from "@/components/ui/button"
 import { Checkbox } from "@/components/ui/checkbox"
 import { useAction, useFilters, useMedia } from "@/hooks"
 import { cn } from "@/lib/utils"
 import { api, ApiError, type ImageRow, type ImageStatus } from "@/lib/api"
-import { imageKey, imageNewest, useChosen, useModel, useSystem, type Finding, imageMajor, imageScanned } from "@/lib/model"
-import { ago, plural } from "@/lib/format"
+import { imageKey, imageMajor, imageNewest, imageScanned, useChosen, useModel, useSystem, type Finding, type Severity } from "@/lib/model"
+import { ago, num, plural } from "@/lib/format"
 import { useStore } from "@/lib/store"
 import { fixView } from "@/pages/patch"
 
@@ -22,16 +45,37 @@ export const IMAGE_STATUS: Record<ImageStatus, { label: string; help: string }> 
   pinned: { label: "Pinned to one build", help: "Started from a digest, so it stays on exactly that build" },
   current: { label: "Up to date", help: "You run the newest build of this tag, and there is no newer version" },
 }
-type Shown = { i: ImageRow; fs: Finding[]; key: string }
+
+type Shown = { i: ImageRow; fs: Finding[]; key: string; kev: boolean; topSev: Severity | null }
+
 const BY: Record<string, (a: Shown, b: Shown) => number> = {
   score: (a, b) => b.i.score - a.i.score,
-  name: (a, b) => b.i.name.localeCompare(a.i.name),
+  name: (a, b) => a.i.name.localeCompare(b.i.name),
   hosts: (a, b) => b.i.hosts.length - a.i.hosts.length,
   built: (a, b) => b.i.image_created.localeCompare(a.i.image_created),
   seen: (a, b) => b.i.first_seen.localeCompare(a.i.first_seen),
 }
+const SORT_OPTIONS: [string, string][] = [
+  ["score", "Priority"],
+  ["name", "Name"],
+  ["hosts", "Most hosts"],
+  ["built", "Newest build"],
+  ["seen", "First seen"],
+]
 const ORDER = Object.keys(IMAGE_STATUS) as ImageStatus[]
+const SEVS: Severity[] = ["critical", "high", "medium", "low", "negligible"]
 const KEYS = ["q", "status", "registry", "host", "severity", "exploited", "vulnerable"]
+const FACET_KEYS = ["status", "registry", "host", "severity", "exploited", "vulnerable"]
+
+const topSeverity = (i: ImageRow): Severity | null => {
+  if (i.critical > 0) return "critical"
+  if (i.high > 0) return "high"
+  if (i.medium > 0) return "medium"
+  if (i.low > 0) return "low"
+  if (i.negligible > 0) return "negligible"
+  if (i.unknown > 0) return "unknown"
+  return null
+}
 
 export function ImagesPage() {
   const { images, active } = useModel()
@@ -42,15 +86,71 @@ export function ImagesPage() {
   const qc = useQueryClient()
   const [name, setName] = useState("")
   const [sheet, setSheet] = useState(false)
-  const wide = useMedia("(min-width: 1180px)")
+  const [filtersOpen, setFiltersOpen] = useState(false)
+  const desktop = useMedia("(min-width: 1024px)")
   const [q, status, registry, host, severity, exploited, vulnerable] = KEYS.map(f.get)
-  const of = (i: ImageRow) => { const ids = new Set(i.hosts.map((h) => h.target_id)); return active.filter((x) => ids.has(x.row.target_id)) }
-  const all = images.map((i) => ({ i, fs: of(i), key: imageKey(i) }))
-  const shown = all.filter(({ i, fs }) =>
-    (!q || `${i.name} ${i.repository} ${i.tag} ${i.hosts.map((h) => `${h.name} ${h.containers.join(" ")}`).join(" ")}`.toLowerCase().includes(q.toLowerCase())) && (!status || i.status === status) && (!registry || i.registry === registry) && (!host || i.hosts.some((h) => h.name === host)) &&
-    (!severity || fs.some((x) => severity.split(",").includes(x.adv.severity))) && (!exploited || fs.some((x) => x.adv.kev)) && (!vulnerable || fs.length > 0))
-  const compare = BY[f.get("sort")] ?? BY.score
-  shown.sort((a, b) => ((f.get("order") || (f.get("sort") === "name" ? "asc" : "desc")) === "asc" ? -1 : 1) * compare(a, b) || a.i.name.localeCompare(b.i.name))
+
+  const all: Shown[] = useMemo(() => {
+    const byTarget = new Map<number, Finding[]>()
+    for (const x of active) {
+      const list = byTarget.get(x.row.target_id)
+      if (list) list.push(x)
+      else byTarget.set(x.row.target_id, [x])
+    }
+    return images.map((i) => {
+      const fs = i.hosts.flatMap((h) => (h.target_id ? (byTarget.get(h.target_id) ?? []) : []))
+      return { i, fs, key: imageKey(i), kev: fs.some((x) => x.adv.kev), topSev: topSeverity(i) }
+    })
+  }, [images, active])
+
+  const statuses = csvList(status)
+  const registries = csvList(registry)
+  const hostsSel = csvList(host)
+  const sevs = csvList(severity)
+
+  const shown = useMemo(() => {
+    const words = q.trim().toLowerCase()
+    const list = all.filter(({ i, fs, kev }) =>
+      (!words || `${i.name} ${i.repository} ${i.tag} ${i.hosts.map((h) => `${h.name} ${h.containers.join(" ")}`).join(" ")}`.toLowerCase().includes(words)) &&
+      (!statuses.length || statuses.includes(i.status)) &&
+      (!registries.length || registries.includes(i.registry)) &&
+      (!hostsSel.length || i.hosts.some((h) => hostsSel.includes(h.name))) &&
+      (!sevs.length || fs.some((x) => sevs.includes(x.adv.severity))) &&
+      (!exploited || kev) &&
+      (!vulnerable || fs.length > 0))
+    const sortKey = f.get("sort")
+    const compare = BY[sortKey] ?? BY.score
+    const dir = f.get("order") === "asc" && sortKey !== "name" ? -1 : f.get("order") === "desc" && sortKey === "name" ? -1 : 1
+    return [...list].sort((a, b) => dir * compare(a, b) || a.i.name.localeCompare(b.i.name))
+  }, [all, q, status, registry, host, severity, exploited, vulnerable, f.get("sort"), f.get("order")])
+
+  const stats = useMemo(() => {
+    const statusCounts = new Map<ImageStatus, number>()
+    const sevCounts = new Map<Severity, number>()
+    const regCounts = new Map<string, number>()
+    const hostCounts = new Map<string, number>()
+    let kevCount = 0
+    let vulnCount = 0
+    for (const { i, fs, kev } of all) {
+      statusCounts.set(i.status, (statusCounts.get(i.status) ?? 0) + 1)
+      if (kev) kevCount++
+      if (fs.length > 0) vulnCount++
+      const seenSev = new Set<Severity>()
+      for (const x of fs) seenSev.add(x.adv.severity)
+      for (const s of seenSev) sevCounts.set(s, (sevCounts.get(s) ?? 0) + 1)
+      if (i.registry) regCounts.set(i.registry, (regCounts.get(i.registry) ?? 0) + 1)
+      for (const h of i.hosts) hostCounts.set(h.name, (hostCounts.get(h.name) ?? 0) + 1)
+    }
+    return {
+      statusCounts,
+      sevCounts,
+      regs: [...regCounts.entries()].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0])),
+      hosts: [...hostCounts.entries()].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0])),
+      kevCount,
+      vulnCount,
+    }
+  }, [all])
+
   const sel = shown.find((x) => x.key === (name || f.get("image"))) ?? shown[0]
   const check = useAction(() => api.post("/images/check").catch((e) => { if (e instanceof ApiError && e.status === 409) return "busy"; throw e }), (r) => (r === "busy" ? "A check is already running" : "Check started. Results come in image by image"), "The check did not start")
   const ic = system.data?.image_check
@@ -62,63 +162,194 @@ export function ImagesPage() {
     const t = setInterval(load, 5_000)
     return () => { clearInterval(t); load() }
   }, [checking, qc])
-  const uniq = (xs: string[]) => [...new Set(xs)].sort()
-  const pick = (k: string, any: string, options: [string, string][], label: string) => <Pick label={label} value={f.get(k) || "any"} idle="any" onChange={(v) => f.set({ [k]: v === "any" ? "" : v })} options={[["any", any], ...options]} />
-  const detail = sel && <ImageDetail key={sel.key} image={sel.i} findings={sel.fs} />
+
+  if (!images.length) {
+    return (
+      <Workspace bodyClass="grid place-items-center">
+        <h1 className="sr-only">Images</h1>
+        <Empty icon={<Layers />} title="No containers reported">Docker agents list their running containers at the end of each run.</Empty>
+      </Workspace>
+    )
+  }
+
+  const setQueue = (patch: Record<string, string>, close?: () => void) => {
+    f.set({ status: "", exploited: "", vulnerable: "", ...patch })
+    close?.()
+  }
+
+  const filterCount = FACET_KEYS.reduce((n, k) => n + csvList(f.get(k)).length, 0)
+  const buildRail = (close?: () => void) => {
+    const queues = [
+      { id: "all", label: "All images", count: all.length, active: !status && !exploited && !vulnerable, onClick: () => setQueue({}, close) },
+      { id: "outdated", label: "Newer available", count: stats.statusCounts.get("outdated") ?? 0, active: status === "outdated" && !exploited && !vulnerable, onClick: () => setQueue({ status: "outdated" }, close) },
+      { id: "kev", label: <span className="inline-flex items-center gap-1.5">Known exploited <Exploited label={null} /></span>, count: stats.kevCount, active: Boolean(exploited) && !status && !vulnerable, onClick: () => setQueue({ exploited: "1" }, close) },
+      { id: "vuln", label: "With findings", count: stats.vulnCount, active: Boolean(vulnerable) && !status && !exploited, onClick: () => setQueue({ vulnerable: "1" }, close) },
+      ...((stats.statusCounts.get("error") ?? 0) > 0 ? [{ id: "error", label: "Check failed", count: stats.statusCounts.get("error") ?? 0, active: status === "error" && !exploited && !vulnerable, onClick: () => setQueue({ status: "error" }, close) }] : []),
+    ]
+    return (
+      <Rail>
+        <RailQueues items={queues} />
+        <RailFacet
+          title="State"
+          items={ORDER.filter((s) => stats.statusCounts.has(s) || statuses.includes(s)).map((s) => ({
+            value: s,
+            label: IMAGE_STATUS[s].label,
+            count: stats.statusCounts.get(s) ?? 0,
+            checked: statuses.includes(s),
+          }))}
+          onToggle={(s) => f.toggle("status", s)}
+        />
+        <RailFacet
+          title="Severity"
+          items={SEVS.map((s) => ({
+            value: s,
+            label: SEV[s],
+            count: stats.sevCounts.get(s) ?? 0,
+            checked: sevs.includes(s),
+          }))}
+          onToggle={(s) => f.toggle("severity", s)}
+        />
+        {(stats.regs.length > 1 || registries.length > 0) && (
+          <RailFacet
+            title="Registry"
+            items={stats.regs.map(([r, c]) => ({ value: r, label: r, count: c, checked: registries.includes(r) }))}
+            onToggle={(r) => f.toggle("registry", r)}
+          />
+        )}
+        {(stats.hosts.length > 1 || hostsSel.length > 0) && (
+          <RailFacet
+            title="Host"
+            items={stats.hosts.map(([h, c]) => ({ value: h, label: h, count: c, checked: hostsSel.includes(h) }))}
+            onToggle={(h) => f.toggle("host", h)}
+          />
+        )}
+        {f.any(KEYS) && <RailReset onClick={() => { f.clear(KEYS); close?.() }} />}
+      </Rail>
+    )
+  }
+
+  const detail = sel ? <ImageDetail key={sel.key} image={sel.i} findings={sel.fs} /> : <Nothing>Nothing to show.</Nothing>
+  const containers = shown.reduce((n, x) => n + x.i.containers, 0)
+  const checkNote = ic ? (ic.enabled ? (checking ? "Checking registries" : ic.last_checked ? `Checked ${ago(ic.last_checked)}` : "Not checked yet") : "Registry checks off") : null
 
   return (
     <Workspace
+      rail={buildRail()}
+      railLabel="Image filters"
       label="Selected image"
-      panel={images.length ? (detail ?? <Nothing>Nothing to show.</Nothing>) : undefined}
+      panel={detail}
+      panelClass="border-l lg:block lg:w-[25rem] xl:w-[27rem] 2xl:w-[28.5rem] wall:w-[32%]"
       head={
-        <Head title="Images" note={`${plural(images.length, "image")} in ${plural(images.reduce((n, i) => n + i.containers, 0), "running container")}`} end={ic && (ic.enabled ? (
-          <div className="flex items-center gap-3"><span className="text-xs text-muted-foreground max-sm:hidden">{checking ? "Checking the registries" : ic.last_checked ? `Checked ${ago(ic.last_checked)}` : "Not checked yet"}</span><Button variant="outline" disabled={checking || check.isPending} onClick={() => check.mutate()}><RefreshCw className={cn(checking && "animate-spin")} /> Check registries</Button></div>
-        ) : <span className="text-xs text-muted-foreground">Registry checks are off on the server</span>)}>
-          {images.length > 0 && <>
-            <Search value={q} onChange={(v) => f.set({ q: v })} label="Image, tag, container or host" />
-            {pick("status", "Any state", ORDER.filter((s) => images.some((i) => i.status === s)).map((s) => [s, IMAGE_STATUS[s].label]), "State")}
-            {uniq(images.map((i) => i.registry)).length > 1 && pick("registry", "Any registry", uniq(images.map((i) => i.registry)).map((r) => [r, r]), "Registry")}
-            {uniq(images.flatMap((i) => i.hosts.map((h) => h.name))).length > 1 && pick("host", "Any host", uniq(images.flatMap((i) => i.hosts.map((h) => h.name))).map((h) => [h, h]), "Host")}
-            <PickSeverity value={severity} onChange={(v) => f.set({ severity: v })} />
-            <Chip on={Boolean(exploited)} onChange={(on) => f.set({ exploited: on ? "1" : "" })}><Exploited label={null} /> Exploited only</Chip>
-            <Chip on={Boolean(vulnerable)} onChange={(on) => f.set({ vulnerable: on ? "1" : "" })}>With findings</Chip>
-            {f.any(KEYS) && <Button variant="ghost" className="text-muted-foreground" onClick={() => f.clear(KEYS)}><X /> Clear</Button>}
-          </>}
-        </Head>
+        <div className="shrink-0 border-b bg-background px-4 py-2.5 lg:px-5">
+          <h1 className="sr-only">Images</h1>
+          <div className="flex flex-wrap items-center gap-2">
+            <FilterTrigger count={filterCount} onClick={() => setFiltersOpen(true)} />
+            <Search icon value={q} onChange={(v) => f.set({ q: v })} label="Image, tag, container or host" className="min-w-44 flex-1" />
+            <Pick label="Sort" value={f.get("sort")} idle="score" onChange={(v) => f.set({ sort: v, order: "" })} options={SORT_OPTIONS} />
+            {ic?.enabled && (
+              <Button variant="outline" className="shrink-0" disabled={checking || check.isPending} onClick={() => check.mutate()} title={checkNote ?? undefined}>
+                <RefreshCw className={cn(checking && "animate-spin")} aria-hidden="true" />
+                <span className="max-sm:sr-only">Check registries</span>
+              </Button>
+            )}
+          </div>
+        </div>
       }
     >
-      {!images.length ? <Empty icon={<Layers />} title="No containers reported">Docker agents list their running containers at the end of each run.</Empty> : !shown.length ? <Nothing onReset={() => f.clear(KEYS)}>No image matches.</Nothing> : (
-        <div className="max-lg:overflow-x-auto">
-          <table className="tbl min-w-[48rem]">
-            <thead><tr><th className="w-12"><span className="sr-only">Select</span></th><SortHead {...f.sort("name", "asc")}>Image</SortHead><th>Running</th><th>Newest</th><SortHead {...f.sort("hosts")}>On</SortHead><SevHeads sort={f.sort("score")} /><SortHead className="n max-2xl:hidden" {...f.sort("built")}>Built</SortHead><SortHead className="n hidden desk:table-cell" {...f.sort("seen")}>First seen</SortHead></tr></thead>
-            {ORDER.map((s) => {
-              const rows = shown.filter((x) => x.i.status === s)
-              return rows.length ? (
-                <tbody key={s}>
-                  <tr><th colSpan={11}>{IMAGE_STATUS[s].label} <span className="ml-1 font-normal text-muted-foreground">{rows.length}</span><span className="block text-xs font-normal text-muted-foreground">{IMAGE_STATUS[s].help}</span></th></tr>
-                  {rows.map(({ i, fs, key }) => {
+      {!shown.length ? <Nothing onReset={() => f.clear(KEYS)}>No image matches.</Nothing> : (
+        <div>
+          <div className="flex items-center justify-between gap-3 border-b bg-background px-4 py-2 text-xs text-muted-foreground lg:px-5">
+            <span className="truncate">
+              {plural(shown.length, "image")} in {plural(containers, "container")}
+              {checkNote && <span className="max-sm:hidden"> · {checkNote}</span>}
+            </span>
+            <div className="flex shrink-0 items-center gap-4">
+              <span className="w-14 text-right">Critical</span>
+              <span className="w-12 text-right">Open</span>
+            </div>
+          </div>
+          {ORDER.map((s) => {
+            const rows = shown.filter((x) => x.i.status === s)
+            if (!rows.length) return null
+            return (
+              <section key={s} aria-label={IMAGE_STATUS[s].label}>
+                <div className="sticky top-0 z-[2] flex items-baseline justify-between gap-3 border-b bg-muted/65 px-4 py-1.5 backdrop-blur-[2px] lg:px-5">
+                  <span className="text-xs font-semibold text-foreground">{IMAGE_STATUS[s].label} <span className="ml-1 font-normal text-muted-foreground">{rows.length}</span></span>
+                  <span className="truncate text-xs text-muted-foreground max-sm:hidden">{IMAGE_STATUS[s].help}</span>
+                </div>
+                <ul className="divide-y">
+                  {rows.map(({ i, fs, key, kev, topSev }) => {
                     const fix = fixes.find((x) => x.id === `image:${key}`)
-                    const current = wide && sel?.key === key
+                    const current = desktop && sel?.key === key
+                    const newest = imageNewest(i)
+                    const major = imageMajor(i)
+                    const scanned = imageScanned(i)
                     return (
-                      <tr key={key} data-on={current} onClick={() => { setName(key); if (!wide) setSheet(true) }} className="cursor-default">
-                        <td onClick={(e) => e.stopPropagation()}>{fix && <Checkbox checked={plan.includes(fix.id)} onCheckedChange={() => togglePlan(fix.id)} aria-label={`Select ${i.name}`} />}</td>
-                        <td><button type="button" aria-current={current || undefined} onClick={(e) => { e.stopPropagation(); setName(key); if (!wide) setSheet(true) }} className="rounded text-left font-medium [overflow-wrap:anywhere] outline-none focus-visible:ring-2 focus-visible:ring-ring/50">{i.name}</button>{fs.some((x) => x.adv.kev) && <Exploited className="ml-1.5" />}<span className="block text-xs text-muted-foreground">{plural(i.containers, "container")}</span></td>
-                        <td className="text-muted-foreground">{i.tag || "no tag"}</td>
-                        <td className={cn(imageNewest(i) && "font-medium")}>{imageNewest(i) || (i.drift ? "same tag, newer build" : "")}{imageMajor(i) && <span className="block text-xs font-normal text-muted-foreground">{imageMajor(i)} is a new major</span>}{i.check_error && <span className="block max-w-48 truncate text-xs font-normal text-critical" title={i.check_error}>{i.check_error}</span>}</td>
-                        <td>{i.hosts.map((h, n) => <span key={h.id}>{n > 0 && ", "}<Link to={`/hosts/${h.id}?tab=images`} onClick={(e) => e.stopPropagation()} className="hover:underline">{h.name}</Link></span>)}</td>
-                        {imageScanned(i) ? <SevCells c={{ critical: i.critical, high: i.high, medium: i.medium, low: i.low, negligible: i.negligible, unknown: i.unknown }} /> : <td colSpan={4} className="n text-muted-foreground">Not scanned yet</td>}
-                        <td className="n whitespace-nowrap text-muted-foreground max-2xl:hidden">{i.image_created ? <When t={i.image_created} /> : "not known"}</td>
-                        <td className="n hidden whitespace-nowrap text-muted-foreground desk:table-cell"><When t={i.first_seen} /></td>
-                      </tr>
+                      <li
+                        key={key}
+                        data-on={current}
+                        onClick={() => { setName(key); if (!desktop) setSheet(true) }}
+                        className={cn(
+                          "group flex cursor-pointer items-center gap-3 border-l-2 border-l-transparent px-4 py-2.5 transition-colors hover:bg-hover lg:px-5",
+                          current && "border-l-primary bg-chosen hover:bg-chosen",
+                        )}
+                      >
+                        <div className="flex w-4 shrink-0 items-center justify-center" onClick={(e) => e.stopPropagation()}>
+                          {fix && <Checkbox checked={plan.includes(fix.id)} onCheckedChange={() => togglePlan(fix.id)} aria-label={`Select ${i.name}`} />}
+                        </div>
+                        <div className="flex w-4 shrink-0 items-center justify-center">
+                          {topSev ? <SevBars s={topSev} /> : <span className="size-1.5 rounded-full bg-border" aria-hidden="true" />}
+                        </div>
+                        <div className="min-w-0 flex-1">
+                          <div className="flex items-center gap-1.5">
+                            <button
+                              type="button"
+                              aria-current={current || undefined}
+                              onClick={(e) => { e.stopPropagation(); setName(key); if (!desktop) setSheet(true) }}
+                              className="truncate rounded text-left font-medium text-foreground outline-none focus-visible:ring-2 focus-visible:ring-ring/50"
+                            >
+                              {i.name}
+                            </button>
+                            <span className="shrink-0 font-mono text-xs text-muted-foreground">{i.tag || "no tag"}</span>
+                            {kev && <Exploited />}
+                            {newest && <span className="shrink-0 font-mono text-xs font-medium text-primary">→ {newest}</span>}
+                            {!newest && i.drift && <span className="shrink-0 text-xs font-medium text-primary">newer build</span>}
+                          </div>
+                          <p className="mt-0.5 truncate text-xs text-muted-foreground">
+                            {plural(i.containers, "container")} on{" "}
+                            {i.hosts.map((h, n) => (
+                              <span key={h.id}>
+                                {n > 0 && ", "}
+                                <Link to={`/hosts/${h.id}?tab=images`} onClick={(e) => e.stopPropagation()} className="hover:text-foreground hover:underline">{h.name}</Link>
+                              </span>
+                            ))}
+                            {major && ` · ${major} is a new major`}
+                            {i.check_error && <span className="text-critical"> · {i.check_error}</span>}
+                          </p>
+                        </div>
+                        <div className="flex shrink-0 items-center gap-4 tabular-nums">
+                          {scanned ? (
+                            <>
+                              <span className={cn("w-14 text-right text-xs", i.critical > 0 ? "font-semibold text-critical" : "text-muted-foreground")}>{i.critical > 0 ? num(i.critical) : "—"}</span>
+                              <span className={cn("w-12 text-right font-medium", fs.length > 0 ? "text-foreground" : "text-muted-foreground")}>{num(fs.length)}</span>
+                            </>
+                          ) : (
+                            <span className="text-xs text-muted-foreground">Not scanned</span>
+                          )}
+                        </div>
+                      </li>
                     )
                   })}
-                </tbody>
-              ) : null
-            })}
-          </table>
+                </ul>
+              </section>
+            )
+          })}
         </div>
       )}
-      <SideSheet open={sheet && !wide} onOpenChange={setSheet} title="Selected image">{detail}</SideSheet>
+      <SideSheet side="left" open={filtersOpen} onOpenChange={setFiltersOpen} title="Image filters">
+        <div className="h-full overflow-y-auto pt-10">{buildRail(() => setFiltersOpen(false))}</div>
+      </SideSheet>
+      <SideSheet open={sheet && !desktop} onOpenChange={setSheet} title="Selected image">{detail}</SideSheet>
     </Workspace>
   )
 }

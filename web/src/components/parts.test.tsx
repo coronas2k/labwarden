@@ -126,8 +126,12 @@ describe("Segments, Paged, fold, and ScanSheet", () => {
     expect(input).toHaveValue("django")
     expect(onChange).toHaveBeenLastCalledWith("django")
 
-    // Delayed intermediate prop from a transition must not clobber the newer draft
+    // Delayed & repeated intermediate props from concurrent transitions must not clobber the newer draft
     rerender(<Search value="dj" onChange={onChange} label="Find" />)
+    expect(input).toHaveValue("django")
+    rerender(<Search value="d" onChange={onChange} label="Find" />)
+    expect(input).toHaveValue("django")
+    rerender(<Search value="djan" onChange={onChange} label="Find" />)
     expect(input).toHaveValue("django")
 
     // Once caught up, an external reset (like "Clear all filters") clears the input

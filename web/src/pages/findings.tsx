@@ -1,9 +1,9 @@
 import { useEffect, useMemo, useRef, useState } from "react"
 import { Link, useNavigate, useParams, useSearchParams } from "react-router"
 import { keepPreviousData, useQuery } from "@tanstack/react-query"
-import { Download, ShieldCheck, SlidersHorizontal, X } from "lucide-react"
+import { Download, ShieldCheck, X } from "lucide-react"
 import { ClosedFindingDetail, DecisionForm, FindingDetail, FIX_STATE, RemoveRule, ruleScope } from "@/components/finding"
-import { Empty, Exploited, GroupPick, Inspector, Narrowed, Nothing, Notice, Paged, Pager, Pick, Search, SEV, SevBars, SevCells, SevHeads, SevTag, SideSheet, SortHead, When, Workspace } from "@/components/parts"
+import { csvList, ECO, Empty, Exploited, FilterTrigger, GroupPick, Inspector, Narrowed, Nothing, Notice, Paged, Pager, Pick, Rail, RailFacet, RailQueues, RailReset, Search, SEV, SevBars, SevCells, SevHeads, SevTag, SideSheet, SortHead, When, Workspace } from "@/components/parts"
 import { Button } from "@/components/ui/button"
 import { Checkbox } from "@/components/ui/checkbox"
 import { useFilters, useMedia, usePaged, useSettled, type Filters } from "@/hooks"
@@ -14,14 +14,12 @@ import { countSeverity, DAY, everything, isActive, sevRank, useModel, type Findi
 import { date, epss, num, plural } from "@/lib/format"
 import { TRIAGE } from "@/lib/store"
 
-const ECO: Record<string, string> = { deb: "Debian and Ubuntu", apk: "Alpine", rpm: "RPM", python: "Python", npm: "npm", "go-module": "Go", "java-archive": "Java", gem: "Ruby", binary: "Binaries" }
 const NO_FIX = "not-fixed,wont-fix,unknown"
 // The names the server uses, so the CSV export takes the same filters.
 const KEYS = ["q", "status", "severity", "fix", "kev", "new_days", "host_id", "target_id", "pkg_type", "pkg_name", "pkg_version", "group", "location"]
 const SIZE = 100
 const DEFAULTS = { status: "active", sort: "severity" }
 
-const csvList = (s: string) => s.split(",").filter(Boolean)
 const hostSummary = (hosts: string[]) => (hosts.length <= 2 ? hosts.join(" and ") : `${num(hosts.length)} hosts`)
 const vulnCount = (fs: Finding[]) => new Set(fs.map((x) => x.adv.id)).size
 
@@ -146,100 +144,25 @@ function FindingsRail({ f, on, onClose }: { f: Filters; on: string; onClose?: ()
   const hasAny = !isExceptions && f.any(KEYS)
 
   return (
-    <div className="flex flex-col gap-5 px-2.5 py-3 text-[0.8125rem]">
-      <ul className="space-y-0.5" aria-label="Queues">
-        {queues.map((q) => (
-          <li key={q.id}>
-            <button
-              type="button"
-              aria-current={q.active ? "page" : undefined}
-              onClick={q.onClick}
-              className={cn(
-                "flex w-full items-center justify-between gap-2 rounded px-2 py-1.5 text-left transition-colors outline-none hover:bg-hover focus-visible:ring-2 focus-visible:ring-ring/50",
-                q.active ? "bg-foreground/8 font-semibold text-foreground dark:bg-foreground/10" : "text-foreground/85",
-              )}
-            >
-              <span className="truncate">{q.label}</span>
-              {q.count !== undefined && <span className="shrink-0 text-xs text-muted-foreground">{num(q.count)}</span>}
-            </button>
-          </li>
-        ))}
-      </ul>
-
-      <div className="px-2">
-        <p className="mb-2 text-xs font-semibold text-foreground">Severity</p>
-        <ul className="space-y-1.5">
-          {severities.map((s) => {
-            const checked = !isExceptions && sevs.includes(s)
-            const count = stats.sevCounts.get(s)?.size ?? 0
-            return (
-              <li key={s}>
-                <label className="flex cursor-pointer items-center justify-between gap-2 text-foreground/85 hover:text-foreground">
-                  <span className="flex min-w-0 items-center gap-2">
-                    <Checkbox checked={checked} onCheckedChange={() => toggleFacet("severity", s)} aria-label={`Filter severity ${SEV[s]}`} />
-                    <span className="truncate">{SEV[s]}</span>
-                  </span>
-                  <span className="shrink-0 text-xs text-muted-foreground">{num(count)}</span>
-                </label>
-              </li>
-            )
-          })}
-        </ul>
-      </div>
-
-      {stats.ecos.length > 0 && (
-        <div className="px-2">
-          <p className="mb-2 text-xs font-semibold text-foreground">Ecosystem</p>
-          <ul className="space-y-1.5">
-            {stats.ecos.map(([eco, set]) => {
-              const checked = !isExceptions && ecos.includes(eco)
-              return (
-                <li key={eco}>
-                  <label className="flex cursor-pointer items-center justify-between gap-2 text-foreground/85 hover:text-foreground">
-                    <span className="flex min-w-0 items-center gap-2">
-                      <Checkbox checked={checked} onCheckedChange={() => toggleFacet("pkg_type", eco)} aria-label={`Filter ecosystem ${ECO[eco] ?? eco}`} />
-                      <span className="truncate">{ECO[eco] ?? eco}</span>
-                    </span>
-                    <span className="shrink-0 text-xs text-muted-foreground">{num(set.size)}</span>
-                  </label>
-                </li>
-              )
-            })}
-          </ul>
-        </div>
-      )}
-
-      {groups.length > 0 && (
-        <div className="px-2">
-          <p className="mb-2 text-xs font-semibold text-foreground">Group</p>
-          <ul className="space-y-1.5">
-            {groups.map((g) => {
-              const checked = !isExceptions && grps.includes(g)
-              const count = stats.grps.find(([name]) => name === g)?.[1] ?? 0
-              return (
-                <li key={g}>
-                  <label className="flex cursor-pointer items-center justify-between gap-2 text-foreground/85 hover:text-foreground">
-                    <span className="flex min-w-0 items-center gap-2">
-                      <Checkbox checked={checked} onCheckedChange={() => toggleFacet("group", g)} aria-label={`Filter group ${g}`} />
-                      <span className="truncate">{g}</span>
-                    </span>
-                    <span className="shrink-0 text-xs text-muted-foreground">{num(count)}</span>
-                  </label>
-                </li>
-              )
-            })}
-          </ul>
-        </div>
-      )}
-
-      {hasAny && (
-        <div className="px-2 pt-1">
-          <button type="button" onClick={() => { f.clear(KEYS); onClose?.() }} className="text-xs font-medium text-primary hover:underline">
-            Clear all filters
-          </button>
-        </div>
-      )}
-    </div>
+    <Rail>
+      <RailQueues items={queues} />
+      <RailFacet
+        title="Severity"
+        items={severities.map((s) => ({ value: s, label: SEV[s], count: stats.sevCounts.get(s)?.size ?? 0, checked: !isExceptions && sevs.includes(s) }))}
+        onToggle={(s) => toggleFacet("severity", s)}
+      />
+      <RailFacet
+        title="Ecosystem"
+        items={stats.ecos.map(([eco, set]) => ({ value: eco, label: ECO[eco] ?? eco, count: set.size, checked: !isExceptions && ecos.includes(eco) }))}
+        onToggle={(eco) => toggleFacet("pkg_type", eco)}
+      />
+      <RailFacet
+        title="Group"
+        items={groups.map((g) => ({ value: g, label: g, count: stats.grps.find(([name]) => name === g)?.[1] ?? 0, checked: !isExceptions && grps.includes(g) }))}
+        onToggle={(g) => toggleFacet("group", g)}
+      />
+      {hasAny && <RailReset onClick={() => { f.clear(KEYS); onClose?.() }} />}
+    </Rail>
   )
 }
 
@@ -267,7 +190,10 @@ function FindingsToolbar({ f, on, onOpenFilters, sortOptions = SORT_OPTIONS }: {
   const { hosts, findings, partial } = useModel()
   const navigate = useNavigate()
   const [sp] = useSearchParams()
-  const activeCount = ["severity", "pkg_type", "group", "kev", "new_days", "fix"].filter((k) => sp.get(k)).length + (f.get("status") !== "active" ? 1 : 0)
+  const activeCount =
+    ["severity", "pkg_type", "group"].reduce((n, k) => n + csvList(sp.get(k) ?? "").length, 0) +
+    ["kev", "new_days", "fix"].filter((k) => sp.get(k)).length +
+    (f.get("status") !== "active" ? 1 : 0)
   const hostObj = f.get("host_id") ? hosts.find((h) => h.id === Number(f.get("host_id"))) : undefined
   const target = f.get("target_id") ? findings.find((x) => x.row.target_id === Number(f.get("target_id"))) : undefined
   const csv = `/api/v1/vulnerabilities/export.csv${qs(Object.fromEntries(KEYS.map((k) => [k, k === "severity" ? f.get(k).split(",").filter(Boolean).map((s) => s[0].toUpperCase() + s.slice(1)).join(",") : k === "kev" && f.get(k) ? "true" : f.get(k)])))}`
@@ -283,10 +209,7 @@ function FindingsToolbar({ f, on, onOpenFilters, sortOptions = SORT_OPTIONS }: {
     <div className="shrink-0 border-b bg-background">
       <h1 className="sr-only">Findings</h1>
       <div className="flex flex-wrap items-center gap-2 px-4 py-2.5">
-        <Button type="button" variant="outline" size="sm" className="xl:hidden" onClick={onOpenFilters}>
-          <SlidersHorizontal />
-          Filters{activeCount > 0 ? ` (${activeCount})` : ""}
-        </Button>
+        <FilterTrigger count={activeCount} onClick={onOpenFilters} />
         <Search id="finding-search" icon value={f.get("q")} onChange={(q) => f.set({ q })} label="CVE, package, host or words" className="min-w-44 flex-1 sm:w-auto" />
         <Pick label="Grouping" value={on || "none"} onChange={changeView} options={GROUPING_OPTIONS} className="w-[8.75rem]" />
         <Pick label="Sort by" value={sortOptions.some(([k]) => k === f.get("sort")) ? f.get("sort") : sortOptions[0][0]} onChange={(sort) => f.set({ sort, order: "" })} options={sortOptions} className="w-[8.5rem]" />
@@ -635,10 +558,7 @@ function Exceptions() {
         <div className="shrink-0 border-b bg-background px-4 py-2.5">
           <h1 className="sr-only">Findings</h1>
           <div className="flex flex-wrap items-center gap-2">
-            <Button type="button" variant="outline" size="sm" className="xl:hidden" onClick={() => setFiltersOpen(true)}>
-              <SlidersHorizontal />
-              Queues
-            </Button>
+            <FilterTrigger count={0} onClick={() => setFiltersOpen(true)} />
             <Search icon value={f.get("q")} onChange={(q) => f.set({ q })} label="CVE, reason or host" className="min-w-44 flex-1 sm:w-auto" />
             {pick("status", "Any decision", (["acknowledged", "ignored", "false_positive", "open"] as const).map((s) => [s, TRIAGE[s].label]), "Decision")}
             {pick("scope", "Any scope", [["global", "Everywhere"], ["group", "One group"], ["host", "One host"], ["target", "One image"]], "Scope")}

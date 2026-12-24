@@ -451,6 +451,14 @@ func TestPackageInventory(t *testing.T) {
 		len(got.Items[0].Targets) != 2 || got.Items[0].Targets[0].HostName != "west" {
 		t.Fatalf("filtered = %+v, %v", got, err)
 	}
+	multi, err := s.ListPackages(ctx, PackageFilter{PkgType: "deb,rpm", Group: "west,east"}, Page{})
+	if err != nil || multi.Total != 3 {
+		t.Fatalf("multi pkg_type+group = %+v, %v; want total 3", multi, err)
+	}
+	byHostIDs, err := s.ListPackages(ctx, PackageFilter{HostIDs: []int64{got.Items[0].Targets[0].HostID}}, Page{})
+	if err != nil || byHostIDs.Total != 3 || byHostIDs.Items[0].Hosts != 1 {
+		t.Fatalf("multi host_ids = %+v, %v", byHostIDs, err)
+	}
 }
 
 func TestPackageExactLookupPlan(t *testing.T) {

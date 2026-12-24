@@ -354,6 +354,85 @@ describe("Main console pages and Shell", () => {
     expect(screen.getByText("Denial of service in nginx")).toBeInTheDocument()
   })
 
+  it("filters ImagesPage with left rail smart queues and multi-select state/registry facets", async () => {
+    stubApi()
+    const user = userEvent.setup()
+    const img2: ImageRow = {
+      ...IMAGE,
+      name: "redis",
+      repository: "library/redis",
+      ref: "ghcr.io/org/redis:7.2",
+      registry: "ghcr.io",
+      tag: "7.2",
+      status: "current",
+      critical: 0,
+      high: 0,
+      medium: 0,
+      total: 0,
+      hosts: [{ id: 1, name: "web-01", target_id: 99, containers: ["cache"] }],
+    }
+    const qc = createTestQueryClient()
+    qc.setQueryData(["model"], build([HOST], [IMAGE, img2], FINDINGS, VULNS, new Map(), false))
+    qc.setQueryData(["system"], SYSTEM)
+    qc.setQueryData(["me"], { authenticated: true, auth_enabled: true })
+
+    renderWithProviders(<ImagesPage />, { queryClient: qc, initialEntries: ["/images"] })
+    expect(screen.getAllByText("nginx").length).toBeGreaterThanOrEqual(1)
+    expect(screen.getAllByText("redis").length).toBeGreaterThanOrEqual(1)
+
+    const queues = screen.getByRole("list", { name: "Queues" })
+    await user.click(within(queues).getByRole("button", { name: /Newer available/ }))
+    expect(screen.getAllByText("nginx").length).toBeGreaterThanOrEqual(1)
+    expect(screen.queryByText("redis")).not.toBeInTheDocument()
+
+    await user.click(within(queues).getByRole("button", { name: /All images/ }))
+    await user.click(screen.getByRole("checkbox", { name: "Filter registry ghcr.io" }))
+    expect(screen.getAllByText("redis").length).toBeGreaterThanOrEqual(1)
+    expect(screen.queryByText("nginx")).not.toBeInTheDocument()
+
+    await user.click(screen.getByRole("checkbox", { name: "Filter registry docker.io" }))
+    expect(screen.getAllByText("nginx").length).toBeGreaterThanOrEqual(1)
+    expect(screen.getAllByText("redis").length).toBeGreaterThanOrEqual(1)
+  })
+
+  it("filters PackagesPage with left rail queues and multi-select ecosystem checkboxes", async () => {
+    const requested: string[] = []
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL) => {
+        const url = String(input)
+        requested.push(url)
+        if (url.startsWith("/api/v1/packages/ecosystems")) return new Response(JSON.stringify(["deb", "apk"]), { status: 200 })
+        if (url.startsWith("/api/v1/packages")) {
+          return new Response(
+            JSON.stringify({
+              items: [{
+                name: "libssl3", version: "3.0.13-1", pkg_type: "deb", purl: "pkg:deb/debian/libssl3@3.0.13-1",
+                hosts: 1, targets: [{ id: 10, name: "/", host_id: 1, host_name: "web-01", group: "prod", location: "/var/lib/dpkg" }],
+                vulns: 1, kev: 1, critical: 1, high: 0, medium: 0, low: 0, negligible: 0, unknown: 0, total: 1, fixable: 1,
+              }],
+              total: 1, page: 1, size: 50, index_status: { indexed: 1, pending: 0, failed: 0 },
+            }),
+            { status: 200 },
+          )
+        }
+        return new Response(JSON.stringify(SYSTEM), { status: 200 })
+      }),
+    )
+
+    const user = userEvent.setup()
+    renderWithProviders(<PackagesPage />, { queryClient: seededClient(), initialEntries: ["/packages"] })
+    expect((await screen.findAllByText("libssl3")).length).toBeGreaterThanOrEqual(1)
+
+    await user.click(screen.getByRole("checkbox", { name: "Filter ecosystem Debian and Ubuntu" }))
+    await user.click(screen.getByRole("checkbox", { name: "Filter ecosystem Alpine" }))
+    await vi.waitFor(() => expect(requested.some((u) => u.includes("pkg_type=deb%2Capk"))).toBe(true))
+
+    const queues = screen.getByRole("list", { name: "Queues" })
+    await user.click(within(queues).getByRole("button", { name: "With findings" }))
+    await vi.waitFor(() => expect(requested.some((u) => u.includes("vulnerable=true"))).toBe(true))
+  })
+
   it("summarizes scanner status across ready, scanning, updating, and error states", () => {
     expect(readScanner(SYSTEM).level).toBe("ok")
     expect(readScanner({ ...SYSTEM, queue: { ...SYSTEM.queue, queued: 2, running: 1 } }).level).toBe("busy")

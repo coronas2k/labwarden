@@ -260,7 +260,7 @@ func (s *Server) listPackages(w http.ResponseWriter, r *http.Request) {
 	q := r.URL.Query()
 	out, err := s.st.ListPackages(r.Context(), store.PackageFilter{
 		Q: strings.TrimSpace(q.Get("q")), Name: q.Get("name"), Version: q.Get("version"),
-		PkgType: q.Get("pkg_type"), Group: q.Get("group"), HostID: qInt64(r, "host_id"),
+		PkgType: q.Get("pkg_type"), Group: q.Get("group"), HostIDs: qInt64List(r, "host_id"),
 		TargetID: qInt64(r, "target_id"), Vulnerable: q.Get("vulnerable") == "true",
 	}, pageFrom(r))
 	if err != nil {

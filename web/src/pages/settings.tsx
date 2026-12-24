@@ -1,7 +1,7 @@
 import { useState, type ReactNode } from "react"
 import { Link, Navigate, useParams, useSearchParams } from "react-router"
 import { useMutation, useQuery, useQueryClient, type UseQueryResult } from "@tanstack/react-query"
-import { Bell, CloudCog, KeyRound, LogOut, Play, Plus, RefreshCw, Server } from "lucide-react"
+import { Bell, CloudCog, Cpu, KeyRound, LogOut, Play, Plus, RefreshCw, Server, type LucideIcon } from "lucide-react"
 import { toast } from "sonner"
 import { Commands, CopyButton, Empty, Failed, Health, Inspector, Nothing, Notice, Rows, SideSheet, When, Workspace } from "@/components/parts"
 import { readScanner } from "@/components/scanner"
@@ -22,12 +22,12 @@ import { useSheet } from "@/lib/useSheet"
 import { Confirm } from "@/pages/host"
 import { insecure } from "@/pages/login"
 
-const SECTIONS: { id: string; label: string; note: string; wide?: boolean; body: () => ReactNode }[] = [
-  { id: "enrollment", label: "Enrollment", wide: true, note: "An agent uses a token once, then keeps its own credential. Revoking a token only stops new enrollments.", body: () => <Enrollment /> },
-  { id: "api", label: "API tokens", note: "Read-only access for scripts and dashboards. A token cannot change anything or read secrets.", body: () => <ApiTokens /> },
-  { id: "registry", label: "Registry scans", note: "Images the server pulls and scans itself. They need no agent.", body: () => <Registry /> },
-  { id: "notifications", label: "Notifications", note: "Set on the server through its environment, so they show here but do not change here.", body: () => <Notifications /> },
-  { id: "system", label: "Scanner and system", note: "One vulnerability database on the server. Each new one is matched against every stored package list.", body: () => <System /> },
+const SECTIONS: { id: string; label: string; icon: LucideIcon; note: string; wide?: boolean; body: () => ReactNode }[] = [
+  { id: "enrollment", label: "Enrollment", icon: Server, wide: true, note: "An agent uses a token once, then keeps its own credential. Revoking a token only stops new enrollments.", body: () => <Enrollment /> },
+  { id: "api", label: "API tokens", icon: KeyRound, note: "Read-only access for scripts and dashboards. A token cannot change anything or read secrets.", body: () => <ApiTokens /> },
+  { id: "registry", label: "Registry scans", icon: CloudCog, note: "Images the server pulls and scans itself. They need no agent.", body: () => <Registry /> },
+  { id: "notifications", label: "Notifications", icon: Bell, note: "Set on the server through its environment, so they show here but do not change here.", body: () => <Notifications /> },
+  { id: "system", label: "Scanner and system", icon: Cpu, note: "One vulnerability database on the server. Each new one is matched against every stored package list.", body: () => <System /> },
 ]
 
 export function SettingsPage() {
@@ -39,10 +39,24 @@ export function SettingsPage() {
   const active = section ?? "enrollment"
   const s = SECTIONS.find((x) => x.id === active)
   return (
-    <Workspace bodyClass="md:grid md:grid-cols-[12.5rem_minmax(0,1fr)]">
-      <nav aria-label="Settings" className="flex gap-4 px-6 py-4 max-md:overflow-x-auto max-md:border-b md:flex-col md:gap-2 md:pt-6">
+    <Workspace bodyClass="md:grid md:grid-cols-[14.25rem_minmax(0,1fr)]">
+      <nav aria-label="Settings" className="flex gap-1 border-b bg-muted px-2.5 py-2.5 text-[0.8125rem] max-md:overflow-x-auto md:flex-col md:gap-0.5 md:border-r md:border-b-0 md:py-3">
         <h1 className="sr-only">Settings</h1>
-        {SECTIONS.map((x) => <Link key={x.id} to={`/settings/${x.id}`} replace aria-current={x.id === active ? "page" : undefined} className="shrink-0 rounded py-0.5 whitespace-nowrap text-muted-foreground transition-colors outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/50 aria-[current=page]:font-semibold aria-[current=page]:text-foreground">{x.label}</Link>)}
+        {SECTIONS.map((x) => {
+          const Icon = x.icon
+          return (
+            <Link
+              key={x.id}
+              to={`/settings/${x.id}`}
+              replace
+              aria-current={x.id === active ? "page" : undefined}
+              className="group flex shrink-0 items-center gap-2 rounded px-2.5 py-1.5 whitespace-nowrap text-foreground/85 transition-colors outline-none hover:bg-hover hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/50 aria-[current=page]:bg-foreground/8 aria-[current=page]:font-semibold aria-[current=page]:text-foreground dark:aria-[current=page]:bg-foreground/10"
+            >
+              <Icon className="size-3.5 shrink-0 text-muted-foreground transition-colors group-hover:text-foreground group-aria-[current=page]:text-primary" aria-hidden="true" />
+              <span>{x.label}</span>
+            </Link>
+          )
+        })}
       </nav>
       <div key={active} className="min-w-0 p-6 pb-12 md:pt-6 lg:overflow-y-auto">
         {insecure && <div className="mb-6 max-w-[44rem]"><Notice title="This page is not encrypted">Your password and new tokens cross the network readable by others on it. Set LABWARDEN_TLS_CERT and LABWARDEN_TLS_KEY, or put an HTTPS proxy in front.</Notice></div>}
