@@ -69,6 +69,7 @@ const STATUS_OPTIONS: [string, string][] = [
   ["ignored", "Ignored"],
   ["false_positive", "False positive"],
 ]
+const STATUS_LABEL: Record<string, string> = Object.fromEntries(STATUS_OPTIONS)
 const FIRST_SEEN_OPTIONS: [string, string][] = [
   ["any", "Any time"],
   ["7", "New in 7 days"],
@@ -86,6 +87,7 @@ function FindingsRail({ f, on, onClose }: { f: Filters; on: string; onClose?: ()
 
   const grps = f.getAll("group")
   const groupKey = grps.join("\x1f")
+  const ecoKey = f.get("pkg_type")
   const status = f.get("status")
   const isExceptions = on === "exceptions"
   const facetStatus = isExceptions ? "active" : status
@@ -132,15 +134,17 @@ function FindingsRail({ f, on, onClose }: { f: Filters; on: string; onClose?: ()
       }
     }
     const selectedGrps = groupKey ? groupKey.split("\x1f") : []
+    const selectedEcos = csvList(ecoKey)
     const allGroups = [...new Set([...groups, ...selectedGrps])]
-    const ecos = [...ecoCounts.entries()].sort((a, b) => b[1].size - a[1].size)
+    const allEcos = [...new Set([...ecoCounts.keys(), ...selectedEcos])]
+    const ecos = allEcos.map((eco) => [eco, ecoCounts.get(eco)?.size ?? 0] as const).sort((a, b) => b[1] - a[1])
     const grps = allGroups.map((g) => [g, grpCounts.get(g)?.size ?? 0] as const).filter(([g, n]) => n > 0 || selectedGrps.includes(g))
     return { needs: needs.size, kev: kev.size, fresh: fresh.size, fixable: fixable.size, noFix: noFix.size, sevCounts, fixCounts, ecos, grps }
-  }, [findings, groups, groupKey, facetStatus])
+  }, [findings, groups, groupKey, ecoKey, facetStatus])
 
   const sevs = csvList(f.get("severity"))
   const fixesSel = csvList(f.get("fix"))
-  const ecos = csvList(f.get("pkg_type"))
+  const ecos = csvList(ecoKey)
   const newDays = f.get("new_days")
 
   const goQueue = (patch: Record<string, string>) => {
@@ -175,16 +179,17 @@ function FindingsRail({ f, on, onClose }: { f: Filters; on: string; onClose?: ()
     onClose?.()
   }
 
+  const activeQueue = !isExceptions && status === "active"
   const queues: { id: string; label: React.ReactNode; count: number | undefined; active: boolean; onClick: () => void }[] = [
-    { id: "needs", label: "Needs action", count: stats.needs, active: !isExceptions && status === "active" && !f.get("kev") && !newDays && !f.get("fix"), onClick: () => goQueue({}) },
-    { id: "kev", label: <span className="inline-flex items-center gap-1.5">Known exploited <Exploited label={null} /></span>, count: stats.kev, active: !isExceptions && f.get("kev") === "true" && !newDays && !f.get("fix"), onClick: () => goQueue({ kev: "true" }) },
-    { id: "week", label: "New this week", count: stats.fresh, active: !isExceptions && newDays === "7" && !f.get("kev") && !f.get("fix"), onClick: () => goQueue({ new_days: "7" }) },
-    { id: "fix", label: "Fix available", count: stats.fixable, active: !isExceptions && f.get("fix") === "fixed" && !f.get("kev") && !newDays, onClick: () => goQueue({ fix: "fixed" }) },
-    { id: "nofix", label: "No fix yet", count: stats.noFix, active: !isExceptions && f.get("fix") === NO_FIX && !f.get("kev") && !newDays, onClick: () => goQueue({ fix: NO_FIX }) },
+    { id: "needs", label: "Needs action", count: stats.needs, active: activeQueue && !f.get("kev") && !newDays && !f.get("fix"), onClick: () => goQueue({}) },
+    { id: "kev", label: <span className="inline-flex items-center gap-1.5">Known exploited <Exploited label={null} /></span>, count: stats.kev, active: activeQueue && f.get("kev") === "true" && !newDays && !f.get("fix"), onClick: () => goQueue({ kev: "true" }) },
+    { id: "week", label: "New this week", count: stats.fresh, active: activeQueue && newDays === "7" && !f.get("kev") && !f.get("fix"), onClick: () => goQueue({ new_days: "7" }) },
+    { id: "fix", label: "Fix available", count: stats.fixable, active: activeQueue && f.get("fix") === "fixed" && !f.get("kev") && !newDays, onClick: () => goQueue({ fix: "fixed" }) },
+    { id: "nofix", label: "No fix yet", count: stats.noFix, active: activeQueue && f.get("fix") === NO_FIX && !f.get("kev") && !newDays, onClick: () => goQueue({ fix: NO_FIX }) },
     { id: "decisions", label: "Decisions", count: rules.data?.total, active: isExceptions, onClick: () => { navigate("/findings?view=exceptions", { replace: true }); onClose?.() } },
   ]
 
-  const severities: Severity[] = ["critical", "high", "medium", "low", "negligible", ...(stats.sevCounts.get("unknown")?.size ? (["unknown"] as const) : [])]
+  const severities: Severity[] = ["critical", "high", "medium", "low", "negligible", ...(stats.sevCounts.get("unknown")?.size || sevs.includes("unknown") ? (["unknown"] as const) : [])]
   const fixStates = FIX_STATES.filter((k) => (stats.fixCounts.get(k)?.size ?? 0) > 0 || fixesSel.includes(k))
   const hasAny = !isExceptions && f.any(KEYS)
 
@@ -215,7 +220,7 @@ function FindingsRail({ f, on, onClose }: { f: Filters; on: string; onClose?: ()
       )}
       <RailFacet
         title="Ecosystem"
-        items={stats.ecos.map(([eco, set]) => ({ value: eco, label: ECO[eco] ?? eco, count: set.size, checked: !isExceptions && ecos.includes(eco) }))}
+        items={stats.ecos.map(([eco, n]) => ({ value: eco, label: ECO[eco] ?? eco, count: n, checked: !isExceptions && ecos.includes(eco) }))}
         onToggle={(eco) => toggleFacet("pkg_type", eco)}
       />
       <RailFacet
@@ -288,7 +293,7 @@ function FindingsToolbar({ f, on, onOpenFilters, sortOptions = SORT_OPTIONS }: {
           {f.get("pkg_name") && <Narrowed onClear={() => f.set({ pkg_name: "", pkg_version: "" })}>{f.get("pkg_name")} {f.get("pkg_version")}</Narrowed>}
           {target && <Narrowed onClear={() => f.set({ target_id: "" })}>{target.row.target_name === "/" ? target.host.name : target.row.target_name}</Narrowed>}
           {f.get("location") && <Narrowed onClear={() => f.set({ location: "" })}>{absolute(f.get("location"))}</Narrowed>}
-          {f.get("status") !== "active" && <Narrowed onClear={() => f.set({ status: "" })}>Status: {f.get("status") === "all" ? "Every status" : TRIAGE[f.get("status") as keyof typeof TRIAGE]?.label ?? f.get("status")}</Narrowed>}
+          {f.get("status") !== "active" && <Narrowed onClear={() => f.set({ status: "" })}>Status: {STATUS_LABEL[f.get("status")] ?? f.get("status")}</Narrowed>}
           {partial && <div className="w-full"><Notice title="Showing the first 20,000 findings">Client-side counts are capped at 20,000 rows. Use filters or Export CSV for complete results.</Notice></div>}
         </div>
       )}

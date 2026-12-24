@@ -734,6 +734,56 @@ describe("Main console pages and Shell", () => {
     expect(screen.getByText(/CVE-2026-4103/)).toBeInTheDocument()
   })
 
+  it("keeps selected zero-count ecosystems visible and uncheckable across status switches", async () => {
+    stubApi()
+    const user = userEvent.setup()
+    const activeNpm: FindingRow = {
+      ...FINDINGS[0],
+      id: 404,
+      vuln_id: "CVE-2026-4104",
+      pkg_type: "npm",
+      pkg_name: "lodash",
+      status: "open",
+    }
+    const ignoredDeb: FindingRow = {
+      ...FINDINGS[1],
+      id: 405,
+      vuln_id: "CVE-2026-4105",
+      pkg_type: "deb",
+      status: "ignored",
+    }
+    const extraVulns: VulnRow[] = [
+      { ...VULNS[0], id: "CVE-2026-4104", description: "Active npm issue" },
+      { ...VULNS[1], id: "CVE-2026-4105", status: "ignored", description: "Ignored deb issue" },
+    ]
+    const qc = createTestQueryClient()
+    qc.setQueryData(["model"], build([HOST], [IMAGE], [activeNpm, ignoredDeb], extraVulns, new Map(), false))
+    qc.setQueryData(["system"], SYSTEM)
+
+    renderWithProviders(
+      <Routes>
+        <Route path="/findings/:id?" element={<FindingsPage />} />
+      </Routes>,
+      { queryClient: qc, initialEntries: ["/findings"] },
+    )
+
+    const rail = screen.getByRole("complementary", { name: "Filters" })
+    await user.click(within(rail).getByRole("checkbox", { name: /Filter ecosystem npm/i }))
+    expect(screen.getByText(/CVE-2026-4104/)).toBeInTheDocument()
+
+    const statusTrigger = within(rail).getByRole("combobox", { name: "Status" })
+    statusTrigger.focus()
+    await user.keyboard("{ArrowDown}")
+    await user.click(await screen.findByRole("option", { name: "Ignored" }))
+
+    // Status chip matches rail label and selected npm ecosystem stays visible & checked so user can untick it
+    expect(screen.getByText("Status: Ignored")).toBeInTheDocument()
+    const npmBox = within(rail).getByRole("checkbox", { name: /Filter ecosystem npm/i })
+    expect(npmBox).toBeChecked()
+    await user.click(npmBox)
+    expect(screen.getByText(/CVE-2026-4105/)).toBeInTheDocument()
+  })
+
   it("highlights Fixes tab for legacy /hosts/:id?tab=findings and preserves Packages scope on findings links", async () => {
     stubApi()
     const rHost = renderWithProviders(
