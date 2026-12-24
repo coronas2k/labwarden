@@ -82,6 +82,7 @@ var hostSorts = map[string]string{
 type HostFilter struct {
 	Q      string
 	Group  string
+	Groups []string
 	Kind   string
 	Status string
 	EOL    string
@@ -116,7 +117,9 @@ func listHostsQ(ctx context.Context, q sqler, f HostFilter, p Page, withEOL bool
 		w.add(`(h.name LIKE ? ESCAPE '\' OR h.ip LIKE ? ESCAPE '\' OR h.os LIKE ? ESCAPE '\' OR h.grp LIKE ? ESCAPE '\')`,
 			like(f.Q), like(f.Q), like(f.Q), like(f.Q))
 	}
-	if f.Group != "" {
+	if len(f.Groups) > 0 {
+		w.in("h.grp", f.Groups)
+	} else if f.Group != "" {
 		w.add("h.grp = ?", f.Group)
 	}
 	if f.Kind != "" {

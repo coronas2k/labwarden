@@ -178,6 +178,7 @@ func (s *Store) PackageIndexStatus(ctx context.Context) (PackageIndexStats, erro
 
 type PackageFilter struct {
 	Q, Name, Version, PkgType, Group string
+	Groups                           []string
 	HostID, TargetID                 int64
 	HostIDs                          []int64
 	Vulnerable                       bool
@@ -243,8 +244,10 @@ func (f PackageFilter) inventorySQL() (string, []any) {
 	if f.TargetID > 0 {
 		w.add("ts.target_id=?", f.TargetID)
 	}
-	if f.Group != "" {
-		w.in("h.grp", splitCSV(f.Group))
+	if len(f.Groups) > 0 {
+		w.in("h.grp", f.Groups)
+	} else if f.Group != "" {
+		w.add("h.grp = ?", f.Group)
 	}
 	if f.Q != "" {
 		q := like(f.Q)

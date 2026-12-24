@@ -66,6 +66,7 @@ export function PackagesPage() {
   const types = useQuery({ queryKey: ["ecosystems"], queryFn: () => api.get<string[]>("/packages/ecosystems") })
   const sort = f.get("sort")
   const order = f.get("order") || (sort === "name" || sort === "type" ? "asc" : "desc")
+  const groupsSel = f.getAll("group")
   const q = usePaged<PackageInventoryRow>(
     "/packages",
     {
@@ -76,7 +77,7 @@ export function PackagesPage() {
       order,
       version: f.get("version"),
       pkg_type: f.get("type"),
-      group: f.get("group"),
+      group: groupsSel,
       host_id: f.get("host_id"),
       vulnerable: f.get("vulnerable") ? "true" : "",
       page: f.page,
@@ -91,11 +92,10 @@ export function PackagesPage() {
   const show = (p: PackageInventoryRow) => { setName(keyOf(p)); if (!desktop) setSheet(true) }
 
   const typesSel = csvList(f.get("type"))
-  const groupsSel = csvList(f.get("group"))
   const hostsSel = csvList(f.get("host_id"))
   const vulnerable = Boolean(f.get("vulnerable"))
   const version = f.get("version")
-  const filterCount = FACET_KEYS.reduce((n, k) => n + csvList(f.get(k)).length, 0)
+  const filterCount = FACET_KEYS.reduce((n, k) => n + (k === "group" ? groupsSel.length : csvList(f.get(k)).length), 0)
 
   const ecoList = [...new Set([...(Array.isArray(types.data) ? types.data : []), ...typesSel])].sort((a, b) => (ECO[a] ?? a).localeCompare(ECO[b] ?? b))
 
@@ -130,7 +130,7 @@ export function PackagesPage() {
         <RailFacet
           title="Group"
           items={groups.map((g) => ({ value: g, label: g, checked: groupsSel.includes(g) }))}
-          onToggle={(g) => f.toggle("group", g)}
+          onToggle={(g) => f.toggleAll("group", g)}
         />
       )}
       {(hosts.length > 1 || hostsSel.length > 0) && (

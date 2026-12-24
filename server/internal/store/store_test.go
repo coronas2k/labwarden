@@ -451,7 +451,7 @@ func TestPackageInventory(t *testing.T) {
 		len(got.Items[0].Targets) != 2 || got.Items[0].Targets[0].HostName != "west" {
 		t.Fatalf("filtered = %+v, %v", got, err)
 	}
-	multi, err := s.ListPackages(ctx, PackageFilter{PkgType: "deb,rpm", Group: "west,east"}, Page{})
+	multi, err := s.ListPackages(ctx, PackageFilter{PkgType: "deb,rpm", Groups: []string{"west", "east"}}, Page{})
 	if err != nil || multi.Total != 3 {
 		t.Fatalf("multi pkg_type+group = %+v, %v; want total 3", multi, err)
 	}
@@ -1465,9 +1465,13 @@ func TestFindingFilterMultiSelectGroupPkgTypeAndFix(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	multiGrp, err := s.ListFindings(ctx, FindingFilter{Group: "edge,core"}, Page{Size: 500})
+	if _, err := s.IngestReport(ctx, IngestMeta{Host: "h-comma", Kind: "vm", Group: "prod,east", Target: "/"}, fixture(t, "app-dir.json")); err != nil {
+		t.Fatal(err)
+	}
+
+	multiGrp, err := s.ListFindings(ctx, FindingFilter{Groups: []string{"edge", "core"}}, Page{Size: 500})
 	if err != nil || multiGrp.Total == 0 {
-		t.Fatalf("Group=edge,core: total=%d err=%v", multiGrp.Total, err)
+		t.Fatalf("Groups=[edge core]: total=%d err=%v", multiGrp.Total, err)
 	}
 	seenGrp := map[string]bool{}
 	for _, r := range multiGrp.Items {
@@ -1478,6 +1482,16 @@ func TestFindingFilterMultiSelectGroupPkgTypeAndFix(t *testing.T) {
 	}
 	if !seenGrp["edge"] || !seenGrp["core"] {
 		t.Fatalf("expected both edge and core groups, got %v", seenGrp)
+	}
+
+	commaGrp, err := s.ListFindings(ctx, FindingFilter{Groups: []string{"prod,east"}}, Page{Size: 500})
+	if err != nil || commaGrp.Total == 0 {
+		t.Fatalf("Groups=[prod,east]: total=%d err=%v", commaGrp.Total, err)
+	}
+	for _, r := range commaGrp.Items {
+		if r.Group != "prod,east" {
+			t.Fatalf("unexpected group %q for literal comma filter", r.Group)
+		}
 	}
 
 	multiPkg, err := s.ListFindings(ctx, FindingFilter{PkgType: "npm,apk"}, Page{Size: 500})

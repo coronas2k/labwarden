@@ -477,7 +477,7 @@ export function qs(params: Params = {}): string {
   for (const [k, v] of Object.entries(params)) {
     if (v === undefined || v === null || v === "" || v === false) continue
     if (Array.isArray(v)) {
-      if (v.length) u.set(k, v.join(","))
+      for (const item of v) if (item !== "") u.append(k, item)
     } else {
       u.set(k, String(v))
     }

@@ -98,8 +98,9 @@ export function HostsPage() {
   const desktop = useMedia("(min-width: 1024px)")
   const serverAgent = system.data?.agent_version
 
-  const [q, group, kind, health, eolRaw, agent, by, sortKey, sortOrder] = ["q", "group", "kind", "status", "eol", "agent", "by", "sort", "order"].map(f.get)
-  const groupsSel = csvList(group)
+  const [q, kind, health, eolRaw, agent, by, sortKey, sortOrder] = ["q", "kind", "status", "eol", "agent", "by", "sort", "order"].map(f.get)
+  const groupsSel = f.getAll("group")
+  const groupKey = groupsSel.join("\x1f")
   const kindsSel = csvList(kind)
   const healthSel = csvList(health)
   const eolSel = eolRaw === "any" ? ["eol", "approaching"] : csvList(eolRaw)
@@ -140,7 +141,7 @@ export function HostsPage() {
 
   const shown = useMemo(() => {
     const words = q.trim().toLowerCase()
-    const gSel = csvList(group)
+    const gSel = groupKey ? groupKey.split("\x1f") : []
     const kSel = csvList(kind)
     const hSel = csvList(health)
     const eSel = eolRaw === "any" ? ["eol", "approaching"] : csvList(eolRaw)
@@ -155,7 +156,7 @@ export function HostsPage() {
         (!eSel.length || (eSel.includes("eol") && ended(h)) || (eSel.includes("approaching") && ending(h))) &&
         (!outdatedOnly || agentOutdated(h.agent_version, serverAgent)))
       .sort((a, b) => dir * compare(a, b) || a.name.localeCompare(b.name))
-  }, [hosts, q, group, kind, health, eolRaw, outdatedOnly, serverAgent, sortKey, sortOrder])
+  }, [hosts, q, groupKey, kind, health, eolRaw, outdatedOnly, serverAgent, sortKey, sortOrder])
 
   if (!hosts.length) {
     return (
@@ -174,6 +175,7 @@ export function HostsPage() {
 
   const quiet = hosts.filter((h) => h.status !== "ok")
   const filterCount = FACET_KEYS.reduce((n, k) => {
+    if (k === "group") return n + groupsSel.length
     const val = f.get(k)
     if (k === "eol" && val === "any") return n + 2
     return n + csvList(val).length
@@ -226,7 +228,7 @@ export function HostsPage() {
           <RailFacet
             title="Group"
             items={stats.groups.map(([g, c]) => ({ value: g, label: g, count: c, checked: groupsSel.includes(g) }))}
-            onToggle={(g) => f.toggle("group", g)}
+            onToggle={(g) => f.toggleAll("group", g)}
           />
         )}
         {f.any(KEYS) && <RailReset onClick={() => { f.clear(KEYS); close?.() }} />}

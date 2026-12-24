@@ -555,6 +555,85 @@ describe("Main console pages and Shell", () => {
     expect(within(rail).queryByRole("checkbox", { name: /hidden-empty-grp/i })).not.toBeInTheDocument()
   })
 
+  it("deduplicates shared image findings when multiple tags of the same target are ticked in PatchPage", async () => {
+    stubApi()
+    const user = userEvent.setup()
+    const imgA: ImageRow = { ...IMAGE, name: "app", repository: "app", tag: "1.0", ref: "app:1.0", hosts: [{ id: 1, name: "web-01", target_id: 2, containers: ["app-a"] }] }
+    const imgB: ImageRow = { ...IMAGE, name: "app", repository: "app", tag: "latest", ref: "app:latest", hosts: [{ id: 1, name: "web-01", target_id: 2, containers: ["app-b"] }] }
+    const sharedFinding: FindingRow = { ...FINDINGS[0], id: 901, target_id: 2, target_name: "app:1.0" }
+    const model = build([HOST], [imgA, imgB], [sharedFinding], [VULNS[0]], new Map(), false)
+    expect(model.fixes).toHaveLength(2)
+    useStore.setState({ plan: model.fixes.map((f) => f.id), stay: [] })
+
+    const qc = createTestQueryClient()
+    qc.setQueryData(["model"], model)
+    qc.setQueryData(["system"], SYSTEM)
+
+    renderWithProviders(<PatchPage />, { queryClient: qc, initialEntries: ["/"] })
+    await user.click(screen.getByRole("tab", { name: "2 ticked" }))
+    expect(await screen.findByText(/Plus up to 1 finding in updated images/i)).toBeInTheDocument()
+  })
+
+  it("filters FindingsPage by decision status from the rail and preserves literal commas in group names", async () => {
+    stubApi()
+    const user = userEvent.setup()
+    const commaHost: HostRow = { ...HOST, id: 2, name: "east-01", group: "prod,east" }
+    const ignoredFinding: FindingRow = {
+      ...FINDINGS[1],
+      id: 301,
+      vuln_id: "CVE-2026-8888",
+      host_id: 2,
+      host_name: "east-01",
+      group: "prod,east",
+      status: "ignored",
+    }
+    const commaFinding: FindingRow = {
+      ...FINDINGS[0],
+      id: 302,
+      vuln_id: "CVE-2026-7777",
+      host_id: 2,
+      host_name: "east-01",
+      group: "prod,east",
+      status: "open",
+    }
+    const extraVulns: VulnRow[] = [
+      ...VULNS,
+      { ...VULNS[1], id: "CVE-2026-8888", status: "ignored", description: "Ignored vulnerability" },
+      { ...VULNS[0], id: "CVE-2026-7777", description: "Comma group vulnerability" },
+    ]
+    const qc = createTestQueryClient()
+    qc.setQueryData(["model"], build([HOST, commaHost], [IMAGE], [...FINDINGS, ignoredFinding, commaFinding], extraVulns, new Map(), false))
+    qc.setQueryData(["system"], SYSTEM)
+
+    renderWithProviders(
+      <Routes>
+        <Route path="/findings/:id?" element={<FindingsPage />} />
+      </Routes>,
+      { queryClient: qc, initialEntries: ["/findings"] },
+    )
+
+    const rail = screen.getByRole("complementary", { name: "Filters" })
+    // Default Active hides ignored CVE-2026-8888
+    expect(screen.queryByText(/CVE-2026-8888/)).not.toBeInTheDocument()
+
+    // Select a group containing a comma
+    await user.click(within(rail).getByRole("checkbox", { name: /Filter group prod,east/i }))
+    expect(screen.getByText(/CVE-2026-7777/)).toBeInTheDocument()
+    expect(screen.queryByText(/CVE-2026-0001/)).not.toBeInTheDocument()
+    const exportLink = screen.getByRole("link", { name: "Export as CSV" })
+    expect(exportLink.getAttribute("href")).toContain("group=prod%2Ceast")
+
+    // Switch Status to Ignored from the rail
+    const statusTrigger = within(rail).getByRole("combobox", { name: "Status" })
+    statusTrigger.focus()
+    await user.keyboard("{ArrowDown}")
+    await user.click(await screen.findByRole("option", { name: "Ignored" }))
+    expect(await screen.findByText(/CVE-2026-8888/)).toBeInTheDocument()
+    expect(screen.queryByText(/CVE-2026-7777/)).not.toBeInTheDocument()
+    expect(exportLink.getAttribute("href")).toContain("status=ignored")
+    expect(exportLink.getAttribute("href")).toContain("group=prod%2Ceast")
+  })
+
   it("summarizes scanner status across ready, scanning, updating, and error states", () => {
     expect(readScanner(SYSTEM).level).toBe("ok")
     expect(readScanner({ ...SYSTEM, queue: { ...SYSTEM.queue, queued: 2, running: 1 } }).level).toBe("busy")

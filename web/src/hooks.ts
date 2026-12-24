@@ -19,6 +19,7 @@ export function useMedia(query: string) {
 export function useFilters(defaults: Record<string, string> = {}) {
   const [sp, setSp] = useSearchParams()
   const get = (k: string) => sp.get(k) ?? defaults[k] ?? ""
+  const getAll = (k: string) => sp.getAll(k).filter(Boolean)
   /** Any change but a page change goes back to page one. */
   const set = (patch: Record<string, string>) =>
     setSp(
@@ -55,8 +56,22 @@ export function useFilters(defaults: Record<string, string> = {}) {
       },
       { replace: true },
     )
+  const toggleAll = (key: string, value: string) =>
+    setSp(
+      (prev) => {
+        const next = new URLSearchParams(prev)
+        next.delete("page")
+        const cur = new Set(next.getAll(key).filter(Boolean))
+        if (cur.has(value)) cur.delete(value)
+        else cur.add(value)
+        next.delete(key)
+        for (const v of cur) next.append(key, v)
+        return next
+      },
+      { replace: true },
+    )
   const any = (keys: string[]) => keys.some((k) => sp.get(k))
-  return { get, set, toggle, page, sort, any, clear: (keys: string[]) => set(Object.fromEntries(keys.map((k) => [k, ""]))) }
+  return { get, getAll, set, toggle, toggleAll, page, sort, any, clear: (keys: string[]) => set(Object.fromEntries(keys.map((k) => [k, ""]))) }
 }
 export type Filters = ReturnType<typeof useFilters>
 
@@ -71,7 +86,7 @@ export function useSettled<T>(value: T, ms = 200): T {
 }
 
 /** One page of a server-side list. A request goes out once typing pauses. */
-export function usePaged<T>(path: string, params: Record<string, string | number | boolean | undefined>, opts: { live?: number | false | ((data: List<T> | undefined) => number | false); enabled?: boolean } = {}) {
+export function usePaged<T>(path: string, params: Record<string, string | number | boolean | string[] | undefined>, opts: { live?: number | false | ((data: List<T> | undefined) => number | false); enabled?: boolean } = {}) {
   const deferred = useSettled(JSON.stringify(params))
   const live = opts.live
   return useQuery({

@@ -109,6 +109,7 @@ type FindingFilter struct {
 	VulnID   string
 	Location string // exact package path; "" = any
 	Group    string
+	Groups   []string
 	PkgType    string
 	PkgName    string
 	PkgVersion string
@@ -148,8 +149,10 @@ func (f FindingFilter) apply(w *where) {
 	if f.Location != "" {
 		w.add("cf.location = ?", f.Location)
 	}
-	if f.Group != "" {
-		w.in("cf.grp", splitCSV(f.Group))
+	if len(f.Groups) > 0 {
+		w.in("cf.grp", f.Groups)
+	} else if f.Group != "" {
+		w.add("cf.grp = ?", f.Group)
 	}
 	if f.PkgType != "" {
 		w.in("cf.pkg_type", splitCSV(f.PkgType))

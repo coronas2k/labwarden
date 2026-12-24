@@ -29,7 +29,7 @@ func findingFilter(r *http.Request) store.FindingFilter {
 		TargetID: qInt64(r, "target_id"),
 		VulnID:   q.Get("vuln_id"),
 		Location: q.Get("location"),
-		Group:    q.Get("group"),
+		Groups:   qExactList(r, "group"),
 		PkgType:    q.Get("pkg_type"),
 		PkgName:    strings.TrimSpace(q.Get("pkg_name")),
 		PkgVersion: strings.TrimSpace(q.Get("pkg_version")),
@@ -260,7 +260,7 @@ func (s *Server) listPackages(w http.ResponseWriter, r *http.Request) {
 	q := r.URL.Query()
 	out, err := s.st.ListPackages(r.Context(), store.PackageFilter{
 		Q: strings.TrimSpace(q.Get("q")), Name: q.Get("name"), Version: q.Get("version"),
-		PkgType: q.Get("pkg_type"), Group: q.Get("group"), HostIDs: qInt64List(r, "host_id"),
+		PkgType: q.Get("pkg_type"), Groups: qExactList(r, "group"), HostIDs: qInt64List(r, "host_id"),
 		TargetID: qInt64(r, "target_id"), Vulnerable: q.Get("vulnerable") == "true",
 	}, pageFrom(r))
 	if err != nil {
@@ -303,7 +303,7 @@ func (s *Server) listHosts(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	out, err := s.st.ListHosts(r.Context(), store.HostFilter{
-		Q: strings.TrimSpace(q.Get("q")), Group: q.Get("group"), Kind: q.Get("kind"), Status: q.Get("status"),
+		Q: strings.TrimSpace(q.Get("q")), Groups: qExactList(r, "group"), Kind: q.Get("kind"), Status: q.Get("status"),
 		EOL: filter,
 	}, pageFrom(r))
 	if err != nil {

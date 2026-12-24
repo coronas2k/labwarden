@@ -364,6 +364,16 @@ func qList(r *http.Request, key string) []string {
 	return out
 }
 
+func qExactList(r *http.Request, key string) []string {
+	var out []string
+	for _, v := range r.URL.Query()[key] {
+		if v = strings.TrimSpace(v); v != "" {
+			out = append(out, v)
+		}
+	}
+	return out
+}
+
 func pageFrom(r *http.Request) store.Page {
 	q := r.URL.Query()
 	return store.Page{Page: qInt(r, "page", 1), Size: qInt(r, "size", 25), Sort: q.Get("sort"), Order: q.Get("order")}

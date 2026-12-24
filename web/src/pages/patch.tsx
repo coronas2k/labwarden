@@ -72,7 +72,7 @@ function Fixing() {
   const shown = fixes.filter((x) => (!only || x.kev > 0) && (!group || x.hosts.some((h) => h.group === group)) && matches(q, x)).sort((SORTS[sort] ?? SORTS.urgent)[1])
   const chosen = plan.flatMap((id) => fixes.find((x) => x.id === id) ?? [])
   const cleared = chosen.filter((x) => !x.unconfirmed).flatMap((x) => x.clears)
-  const maybe = chosen.filter((x) => x.unconfirmed).flatMap((x) => x.clears)
+  const maybe = [...new Map(chosen.filter((x) => x.unconfirmed).flatMap((x) => x.clears).map((x) => [x.id, x])).values()]
   const fix = shown.find((x) => x.id === focus) ?? shown[0]
   const left = active.length - cleared.length
   const inGroup = (x: Finding) => !group || x.host.group === group

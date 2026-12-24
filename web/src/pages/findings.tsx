@@ -31,7 +31,7 @@ export function FindingsPage() {
 /** The filters every view shares, applied to single findings as the server does. */
 function useNarrowed(f: Filters) {
   const { findings } = useModel()
-  const key = KEYS.map(f.get).join("\0")
+  const key = KEYS.map((k) => (k === "group" ? f.getAll("group").join("\x1f") : f.get(k))).join("\0")
   // Full descriptions stay on the server, so it does the text search; host
   // and image names are matched here on top.
   const text = useSettled(f.get("q").trim())
@@ -43,7 +43,7 @@ function useNarrowed(f: Filters) {
     const sevs = csvList(severity)
     const fixes = csvList(fix)
     const types = csvList(type)
-    const grps = csvList(group)
+    const grps = group ? group.split("\x1f") : []
     return findings.filter((x) =>
       (status === "all" || (status === "active" ? isActive(x.status) : x.status === status)) &&
       (!sevs.length || sevs.includes(x.adv.severity)) &&
@@ -61,6 +61,15 @@ function useNarrowed(f: Filters) {
   }, [findings, key, hits])
 }
 
+const STATUS_OPTIONS: [string, string][] = [
+  ["active", "Active"],
+  ["all", "Every status"],
+  ["open", "Open only"],
+  ["acknowledged", "Acknowledged"],
+  ["ignored", "Ignored"],
+  ["false_positive", "False positive"],
+]
+
 /** Left filter rail: smart queues on top, multi-select facet checkboxes below. */
 function FindingsRail({ f, on, onClose }: { f: Filters; on: string; onClose?: () => void }) {
   const { findings, groups } = useModel()
@@ -68,7 +77,8 @@ function FindingsRail({ f, on, onClose }: { f: Filters; on: string; onClose?: ()
   const [sp] = useSearchParams()
   const rules = usePaged<TriageRule>("/triage", { size: 1 })
 
-  const groupParam = f.get("group")
+  const grps = f.getAll("group")
+  const groupKey = grps.join("\x1f")
   const stats = useMemo(() => {
     const active = findings.filter((x) => isActive(x.status))
     const weekAgo = Date.now() - 7 * DAY
@@ -103,16 +113,16 @@ function FindingsRail({ f, on, onClose }: { f: Filters; on: string; onClose?: ()
         grpCounts.set(x.host.group, g)
       }
     }
-    const selectedGrps = csvList(groupParam)
+    const selectedGrps = groupKey ? groupKey.split("\x1f") : []
     const allGroups = [...new Set([...groups, ...selectedGrps])]
     const ecos = [...ecoCounts.entries()].sort((a, b) => b[1].size - a[1].size)
     const grps = allGroups.map((g) => [g, grpCounts.get(g)?.size ?? 0] as const).filter(([g, n]) => n > 0 || selectedGrps.includes(g))
     return { needs: needs.size, kev: kev.size, fresh: fresh.size, fixable: fixable.size, noFix: noFix.size, sevCounts, ecos, grps }
-  }, [findings, groups, groupParam])
+  }, [findings, groups, groupKey])
 
   const sevs = csvList(f.get("severity"))
   const ecos = csvList(f.get("pkg_type"))
-  const grps = csvList(f.get("group"))
+  const status = f.get("status")
   const isExceptions = on === "exceptions"
 
   const goQueue = (patch: Record<string, string>) => {
@@ -127,15 +137,28 @@ function FindingsRail({ f, on, onClose }: { f: Filters; on: string; onClose?: ()
   const toggleFacet = (key: "severity" | "pkg_type" | "group", val: string) => {
     if (isExceptions) {
       const next = new URLSearchParams()
-      next.set(key, val)
+      next.append(key, val)
       navigate({ pathname: "/findings", search: next.toString() }, { replace: true })
+    } else if (key === "group") {
+      f.toggleAll("group", val)
     } else {
       f.toggle(key, val)
     }
   }
 
+  const setStatus = (val: string) => {
+    if (isExceptions) {
+      const next = new URLSearchParams()
+      if (val && val !== "active") next.set("status", val)
+      navigate({ pathname: "/findings", search: next.toString() }, { replace: true })
+    } else {
+      f.set({ status: val === "active" ? "" : val })
+    }
+    onClose?.()
+  }
+
   const queues: { id: string; label: React.ReactNode; count: number | undefined; active: boolean; onClick: () => void }[] = [
-    { id: "needs", label: "Needs action", count: stats.needs, active: !isExceptions && f.get("status") === "active" && !f.get("kev") && !f.get("new_days") && !f.get("fix"), onClick: () => goQueue({}) },
+    { id: "needs", label: "Needs action", count: stats.needs, active: !isExceptions && status === "active" && !f.get("kev") && !f.get("new_days") && !f.get("fix"), onClick: () => goQueue({}) },
     { id: "kev", label: <span className="inline-flex items-center gap-1.5">Known exploited <Exploited label={null} /></span>, count: stats.kev, active: !isExceptions && f.get("kev") === "true" && !f.get("new_days") && !f.get("fix"), onClick: () => goQueue({ kev: "true" }) },
     { id: "week", label: "New this week", count: stats.fresh, active: !isExceptions && f.get("new_days") === "7" && !f.get("kev") && !f.get("fix"), onClick: () => goQueue({ new_days: "7" }) },
     { id: "fix", label: "Fix available", count: stats.fixable, active: !isExceptions && f.get("fix") === "fixed" && !f.get("kev") && !f.get("new_days"), onClick: () => goQueue({ fix: "fixed" }) },
@@ -149,6 +172,10 @@ function FindingsRail({ f, on, onClose }: { f: Filters; on: string; onClose?: ()
   return (
     <Rail>
       <RailQueues items={queues} />
+      <div className="px-2">
+        <p className="mb-1.5 text-xs font-semibold text-foreground">Status</p>
+        <Pick label="Status" value={isExceptions ? "active" : status} idle="active" onChange={setStatus} options={STATUS_OPTIONS} className="w-full bg-background" />
+      </div>
       <RailFacet
         title="Severity"
         items={severities.map((s) => ({ value: s, label: SEV[s], count: stats.sevCounts.get(s)?.size ?? 0, checked: !isExceptions && sevs.includes(s) }))}
@@ -194,12 +221,13 @@ function FindingsToolbar({ f, on, onOpenFilters, sortOptions = SORT_OPTIONS }: {
   const navigate = useNavigate()
   const [sp] = useSearchParams()
   const activeCount =
-    ["severity", "pkg_type", "group"].reduce((n, k) => n + csvList(sp.get(k) ?? "").length, 0) +
+    ["severity", "pkg_type"].reduce((n, k) => n + csvList(sp.get(k) ?? "").length, 0) +
+    f.getAll("group").length +
     ["kev", "new_days", "fix"].filter((k) => sp.get(k)).length +
     (f.get("status") !== "active" ? 1 : 0)
   const hostObj = f.get("host_id") ? hosts.find((h) => h.id === Number(f.get("host_id"))) : undefined
   const target = f.get("target_id") ? findings.find((x) => x.row.target_id === Number(f.get("target_id"))) : undefined
-  const csv = `/api/v1/vulnerabilities/export.csv${qs(Object.fromEntries(KEYS.map((k) => [k, k === "severity" ? f.get(k).split(",").filter(Boolean).map((s) => s[0].toUpperCase() + s.slice(1)).join(",") : k === "kev" && f.get(k) ? "true" : f.get(k)])))}`
+  const csv = `/api/v1/vulnerabilities/export.csv${qs(Object.fromEntries(KEYS.map((k) => [k, k === "group" ? f.getAll("group") : k === "severity" ? f.get(k).split(",").filter(Boolean).map((s) => s[0].toUpperCase() + s.slice(1)).join(",") : k === "kev" && f.get(k) ? "true" : f.get(k)])))}`
   const hasNarrowed = Boolean(hostObj || target || f.get("pkg_name") || f.get("location") || f.get("status") !== "active" || partial)
 
   const changeView = (v: string) => {
