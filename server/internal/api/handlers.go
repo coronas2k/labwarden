@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"github.com/go-chi/chi/v5"
+	"golang.org/x/sync/errgroup"
 
 	"github.com/coronas2k/labwarden/server/internal/store"
 )
@@ -170,24 +171,35 @@ func (s *Server) getVuln(w http.ResponseWriter, r *http.Request) {
 		s.storeErr(w, r, err)
 		return
 	}
-	affected, err := s.st.ListFindings(r.Context(), store.FindingFilter{VulnID: v.ID, Status: "all"},
-		store.Page{Page: 1, Size: 500, Sort: "host", Order: "asc"})
-	if err != nil {
-		s.storeErr(w, r, err)
-		return
-	}
-	meta, err := s.st.VulnDetailMeta(r.Context(), v.ID, v.Status)
-	if err != nil {
-		s.storeErr(w, r, err)
-		return
-	}
-	rules, err := s.st.VulnTriageRules(r.Context(), v.ID)
-	if err != nil {
-		s.storeErr(w, r, err)
-		return
-	}
-	patchInfo, err := s.st.PatchVulnInfo(r.Context(), v.ID)
-	if err != nil {
+	var (
+		affected  *store.List[store.FindingRow]
+		meta      *store.VulnDetailMeta
+		rules     []store.TriageRule
+		patchInfo store.PatchVulnInfo
+	)
+	g, gctx := errgroup.WithContext(r.Context())
+	g.Go(func() error {
+		var err error
+		affected, err = s.st.ListFindings(gctx, store.FindingFilter{VulnID: v.ID, Status: "all"},
+			store.Page{Page: 1, Size: 500, Sort: "host", Order: "asc"})
+		return err
+	})
+	g.Go(func() error {
+		var err error
+		meta, err = s.st.VulnDetailMeta(gctx, v.ID, v.Status)
+		return err
+	})
+	g.Go(func() error {
+		var err error
+		rules, err = s.st.VulnTriageRules(gctx, v.ID)
+		return err
+	})
+	g.Go(func() error {
+		var err error
+		patchInfo, err = s.st.PatchVulnInfo(gctx, v.ID)
+		return err
+	})
+	if err := g.Wait(); err != nil {
 		s.storeErr(w, r, err)
 		return
 	}

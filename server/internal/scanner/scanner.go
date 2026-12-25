@@ -238,17 +238,26 @@ func (s *Scanner) grype(ctx context.Context, source string) (*grype.Report, erro
 	defer cancel()
 	s.dbLock.RLock()
 	defer s.dbLock.RUnlock()
-	var stdout, stderr bytes.Buffer
+	var stderr bytes.Buffer
 	cmd := exec.CommandContext(ctx, s.bin, source, "-o", "json", "-q")
 	cmd.Env = grypeEnv(s.dbDir)
-	cmd.Stdout, cmd.Stderr = &stdout, &stderr
-	if err := cmd.Run(); err != nil {
+	cmd.Stderr = &stderr
+	out, err := cmd.StdoutPipe()
+	if err != nil {
+		return nil, err
+	}
+	if err := cmd.Start(); err != nil {
 		if errors.Is(err, exec.ErrNotFound) {
 			return nil, fmt.Errorf("grype binary %q not found", s.bin)
 		}
+		return nil, err
+	}
+	rep, parseErr := grype.Parse(out)
+	_, _ = io.Copy(io.Discard, out) // a failed Parse must not leave grype blocked on a full pipe
+	if err := cmd.Wait(); err != nil {
 		return nil, fmt.Errorf("grype %s: %v: %s", source, err, trim(stderr.String(), 1000))
 	}
-	return grype.Parse(&stdout)
+	return rep, parseErr
 }
 
 func (s *Scanner) refreshVersion(ctx context.Context) {

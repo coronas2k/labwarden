@@ -1,7 +1,6 @@
 package api
 
 import (
-	"compress/gzip"
 	"errors"
 	"fmt"
 	"io"
@@ -11,7 +10,10 @@ import (
 	"strings"
 	"unicode/utf8"
 
+	"github.com/klauspost/compress/gzip"
+
 	"github.com/coronas2k/labwarden/server/internal/jobs"
+	"github.com/coronas2k/labwarden/server/internal/sboms"
 	"github.com/coronas2k/labwarden/server/internal/store"
 )
 
@@ -90,30 +92,9 @@ func (s *Server) body(w http.ResponseWriter, r *http.Request) (io.ReadCloser, er
 		return struct {
 			io.Reader
 			io.Closer
-		}{&capReader{r: gz, n: limit * 4}, gz}, nil
+		}{sboms.NewBoundedReader(gz, limit*4, &http.MaxBytesError{}), gz}, nil
 	}
 	return rc, nil
-}
-
-// capReader fails with *http.MaxBytesError once more than n bytes are read.
-type capReader struct {
-	r io.Reader
-	n int64
-}
-
-func (c *capReader) Read(p []byte) (int, error) {
-	if c.n < 0 {
-		return 0, &http.MaxBytesError{}
-	}
-	if int64(len(p)) > c.n+1 {
-		p = p[:c.n+1]
-	}
-	n, err := c.r.Read(p)
-	c.n -= int64(n)
-	if c.n < 0 {
-		return n, &http.MaxBytesError{}
-	}
-	return n, err
 }
 
 // ingestSBOM accepts a Syft JSON SBOM and queues it for matching, so agents

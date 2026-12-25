@@ -405,13 +405,13 @@ func TestIngestSBOMQueuesWithBackpressure(t *testing.T) {
 }
 
 func TestCapReaderFailsInsteadOfTruncating(t *testing.T) {
-	r := &capReader{r: strings.NewReader("0123456789"), n: 5}
+	r := sboms.NewBoundedReader(strings.NewReader("0123456789"), 5, &http.MaxBytesError{})
 	_, err := io.ReadAll(r)
 	var mbe *http.MaxBytesError
 	if !errors.As(err, &mbe) {
 		t.Fatalf("err = %v, want MaxBytesError", err)
 	}
-	got, err := io.ReadAll(&capReader{r: strings.NewReader("01234"), n: 5})
+	got, err := io.ReadAll(sboms.NewBoundedReader(strings.NewReader("01234"), 5, &http.MaxBytesError{}))
 	if err != nil || string(got) != "01234" {
 		t.Fatalf("at the limit: %q, %v", got, err)
 	}
@@ -1666,6 +1666,9 @@ func TestDataVersionETagGzipAndCanceledStoreErr(t *testing.T) {
 	resp.Body.Close()
 	if resp.StatusCode != http.StatusOK || etag1 == "" {
 		t.Fatalf("summary: status=%d etag=%q", resp.StatusCode, etag1)
+	}
+	if cc := resp.Header.Get("Cache-Control"); cc != "private, no-cache" {
+		t.Fatalf("summary Cache-Control = %q, want private, no-cache", cc)
 	}
 
 	req304, _ := http.NewRequest(http.MethodGet, ts.URL+"/api/v1/summary", nil)
