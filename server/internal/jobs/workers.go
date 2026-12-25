@@ -217,7 +217,8 @@ func (w *scheduleWorker) Work(ctx context.Context, _ *river.Job[ScheduleArgs]) e
 }
 
 // MatchSBOMArgs matches an uploaded SBOM, stored by sboms.Files, and ingests
-// the result; an unchanged SBOM is recorded without running grype. An agent retrying the same upload of a run is matched once.
+// the result; an unchanged SBOM is recorded without running grype. An agent
+// retrying the same upload of a run is matched once.
 type MatchSBOMArgs struct {
 	SHA256 string           `json:"sha256" river:"unique"`
 	Size   int64            `json:"size"`
