@@ -33,6 +33,42 @@ type Counts struct {
 	Fixable    int `json:"fixable"`
 }
 
+func (c *Counts) addRank(rank int) {
+	switch rank {
+	case 5:
+		c.Critical++
+	case 4:
+		c.High++
+	case 3:
+		c.Medium++
+	case 2:
+		c.Low++
+	case 1:
+		c.Negligible++
+	case 0:
+		c.Unknown++
+	}
+}
+
+func (c Counts) count(sev string) (int, bool) {
+	switch sev {
+	case "Critical":
+		return c.Critical, true
+	case "High":
+		return c.High, true
+	case "Medium":
+		return c.Medium, true
+	case "Low":
+		return c.Low, true
+	case "Negligible":
+		return c.Negligible, true
+	case "Unknown":
+		return c.Unknown, true
+	default:
+		return 0, false
+	}
+}
+
 type HostRow struct {
 	ID            int64     `json:"id"`
 	Name          string    `json:"name"`

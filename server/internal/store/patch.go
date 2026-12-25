@@ -194,7 +194,6 @@ type patchSnapshot struct {
 	blockSearch   []string
 	fixAdvs       map[string][]PatchAdvisory
 	fixStayAdvs   map[string][]PatchAdvisory
-	stayVulns     map[string][]string
 	blockAdvs     map[string][]PatchAdvisory
 	imageRemAdvs  map[string][]PatchAdvisory
 	waitingByHost map[int64][]PatchWaitingVuln
@@ -664,18 +663,9 @@ func patchFindings(ctx context.Context, tx *sql.Tx, cond string, args ...any) ([
 		return nil, err
 	}
 	defer rows.Close()
-	slabSize := 2048
-	if cond != "" {
-		slabSize = 32
-	}
-	var slab []patchRawFinding
 	var out []*patchRawFinding
 	for rows.Next() {
-		if len(slab) == 0 {
-			slab = make([]patchRawFinding, slabSize)
-		}
-		f := &slab[0]
-		slab = slab[1:]
+		f := &patchRawFinding{}
 		if err := rows.Scan(&f.id, &f.vulnID, &f.severity, &f.pkgName, &f.pkgVersion, &f.pkgType,
 			&f.purl, &f.location, &f.fixState, &f.fixVersions, &f.risk, &f.epss, &f.kev, &f.cvss, &f.firstSeen,
 			&f.targetID, &f.targetName, &f.hostID, &f.hostName, &f.hostGroup, &f.hostKind); err != nil {
@@ -1026,7 +1016,6 @@ func (s *Store) computePatchSnapshot(ctx context.Context) (*patchSnapshot, error
 	builtFixes := make([]fixWithMeta, 0, len(fixOrder))
 	fixAdvs := make(map[string][]PatchAdvisory, len(fixOrder))
 	fixStayAdvs := make(map[string][]PatchAdvisory)
-	stayVulns := map[string][]string{}
 	fixClearedIDs := make(map[string]map[int64]struct{})
 
 	for _, id := range fixOrder {
@@ -1157,9 +1146,6 @@ func (s *Store) computePatchSnapshot(ctx context.Context) (*patchSnapshot, error
 			sAdvs := buildAdvs(stayFs)
 			fixStayAdvs[id] = sAdvs
 			stayVulnCount = len(sAdvs)
-			for _, a := range sAdvs {
-				stayVulns[a.ID] = append(stayVulns[a.ID], id)
-			}
 		}
 		if im != nil {
 			cm := make(map[int64]struct{}, len(fs))
@@ -1403,7 +1389,6 @@ func (s *Store) computePatchSnapshot(ctx context.Context) (*patchSnapshot, error
 		blockSearch:   blockSearch,
 		fixAdvs:       fixAdvs,
 		fixStayAdvs:   fixStayAdvs,
-		stayVulns:     stayVulns,
 		blockAdvs:     blockAdvs,
 		imageRemAdvs:  imageRemAdvs,
 		waitingByHost: waitingByHost,
@@ -1446,15 +1431,11 @@ func (s *Store) PatchVulnInfo(ctx context.Context, vulnID string) (PatchVulnInfo
 	tx.Rollback() // hold one read connection at a time
 
 	if hasApp {
-		if snap, ok := s.patchCache.peek(ctx, s); ok {
-			info.StayFixIDs = append(info.StayFixIDs, snap.stayVulns[vulnID]...)
-		} else {
-			stays, _, err := s.appStayCache.get(ctx, s, "", 5*time.Minute, s.computeAppStays)
-			if err != nil {
-				return info, err
-			}
-			info.StayFixIDs = append(info.StayFixIDs, stays[vulnID]...)
+		stays, _, err := s.appStayCache.get(ctx, s, "", 5*time.Minute, s.computeAppStays)
+		if err != nil {
+			return info, err
 		}
+		info.StayFixIDs = append(info.StayFixIDs, stays[vulnID]...)
 	}
 	for _, list := range []*[]string{&info.FixIDs, &info.StayFixIDs, &info.StuckPackages} {
 		slices.Sort(*list)
@@ -1490,16 +1471,9 @@ func (s *Store) computeAppStays(ctx context.Context) (map[string][]string, error
 		return nil, err
 	}
 	defer rows.Close()
-	const slabSize = 512
-	var slab []patchRawFinding
 	apps := map[string][]*patchRawFinding{}
 	for rows.Next() {
-		if len(slab) == 0 {
-			slab = make([]patchRawFinding, slabSize)
-		}
-		f := &slab[0]
-		slab = slab[1:]
-		f.fixState = "fixed"
+		f := &patchRawFinding{fixState: "fixed"}
 		if err := rows.Scan(&f.vulnID, &f.pkgName, &f.pkgVersion, &f.pkgType,
 			&f.location, &f.fixVersions, &f.targetID, &f.hostID, &f.hostGroup, &f.hostKind); err != nil {
 			return nil, err

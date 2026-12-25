@@ -444,6 +444,32 @@ func TestImageTargetLinkingAndCounts(t *testing.T) {
 	if v.Items[0].Score == 0 {
 		t.Errorf("severity sort put a score-0 image first")
 	}
+	// Default order (no sort) must remain descending and honor Order=asc
+	// even when vulnerability filters (Vulnerable, KEV, Severity) are active.
+	for _, f := range []ImageFilter{
+		{Vulnerable: true},
+		{KEV: true},
+		{Severity: []string{"Critical"}},
+	} {
+		desc, err := s.ListImages(ctx, f, Page{Size: 100})
+		if err != nil || len(desc.Items) < 2 {
+			t.Fatalf("desc filter %+v: %v (len=%d)", f, err, len(desc.Items))
+		}
+		for i := 1; i < len(desc.Items); i++ {
+			if desc.Items[i].Repository > desc.Items[i-1].Repository {
+				t.Errorf("filter %+v default order not descending: %s after %s", f, desc.Items[i].Repository, desc.Items[i-1].Repository)
+			}
+		}
+		asc, err := s.ListImages(ctx, f, Page{Order: "asc", Size: 100})
+		if err != nil || len(asc.Items) != len(desc.Items) {
+			t.Fatalf("asc filter %+v: %v", f, err)
+		}
+		for i := 1; i < len(asc.Items); i++ {
+			if asc.Items[i].Repository < asc.Items[i-1].Repository {
+				t.Errorf("filter %+v Order=asc not ascending: %s after %s", f, asc.Items[i].Repository, asc.Items[i-1].Repository)
+			}
+		}
+	}
 }
 
 func TestReplaceHostImagesUnknownHost(t *testing.T) {

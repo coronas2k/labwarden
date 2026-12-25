@@ -46,19 +46,6 @@ func (c *cached[T]) get(ctx context.Context, s *Store, prefix string, maxTTL tim
 	return val, formatCacheETag(prefix, c.gen, c.epoch), nil
 }
 
-// peek returns the cached value if it is currently valid and unexpired, without
-// triggering a rebuild.
-func (c *cached[T]) peek(ctx context.Context, s *Store) (T, bool) {
-	curGen := s.SyncDataVersion(ctx)
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	if c.valid && c.gen == curGen && time.Now().UTC().Before(c.expiresAt) {
-		return c.val, true
-	}
-	var zero T
-	return zero, false
-}
-
 // etag returns a weak ETag if the cached entry is currently valid and unexpired,
 // or "" when the entry is cold or expired (so callers must not return 304).
 func (c *cached[T]) etag(ctx context.Context, s *Store, prefix string) string {

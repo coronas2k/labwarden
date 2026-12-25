@@ -326,6 +326,29 @@ func TestHostAndImageCountsMatchReference(t *testing.T) {
 				t.Errorf("%s, images%s:\n got %q\nwant %q", rules.name, cond, got, want)
 			}
 		}
+		// Verify ListImages's Go-side aggregation (loadImageVulnsTx) matches refImageVulnSQL.
+		imgList, err := s.ListImages(ctx, ImageFilter{}, Page{Size: 500})
+		if err != nil {
+			t.Fatal(err)
+		}
+		var gotList []string
+		for _, r := range imgList.Items {
+			if r.Total == 0 {
+				continue
+			}
+			gkey := r.Digest
+			if gkey == "" {
+				gkey = r.ImageID
+			}
+			gotList = append(gotList, fmt.Sprint(r.Repository, r.Tag, r.PinnedDigest, gkey,
+				r.Critical, r.High, r.Medium, r.Low, r.Negligible, r.Unknown,
+				r.Total, r.Fixable, r.Vulns, r.KEV))
+		}
+		slices.Sort(gotList)
+		wantList := read(strings.Replace(refImageVulnSQL, "%s", "", 1))
+		if len(wantList) == 0 || !slices.Equal(gotList, wantList) {
+			t.Errorf("%s, ListImages vs refImageVulnSQL:\n got %q\nwant %q", rules.name, gotList, wantList)
+		}
 	}
 
 	// With everything triaged away, both pages show zeros.
