@@ -224,18 +224,26 @@ const imageGroupSQL = `SELECT ci.repository, ci.registry, ci.tag, ci.pinned_dige
 // image group, deduplicated by (vuln, package, type, location). Single-target
 // image groups read the pre-aggregated dedup_* totals stored on scans minus
 // any triaged-away vulnerabilities (like activeTotalsSQL for hosts) plus a
-// small KEV seek; only groups running on multiple live targets fall back to
-// cross-target finding deduplication. The %s takes the same WHERE clause as
-// imageGroupSQL. Column letters match the Counts field order.
+// small KEV seek; groups running on multiple live targets (or scans whose
+// dedup_* totals were not populated, e.g. after a rollback) fall back to
+// cross-target finding deduplication. INDEXED BY findings_scan_key keeps the
+// fallback off a full-table automatic index over all current findings when
+// full ANALYZE statistics exist; findings_scan_key and triage_rules_vuln must
+// therefore stay. The %s takes the same WHERE clause as imageGroupSQL. Column
+// letters match the Counts field order.
 const imageVulnSQL = `WITH gt AS MATERIALIZED (
-	SELECT repository, tag, pinned_digest, gkey, target_id,
+	SELECT repository, tag, pinned_digest, gkey, target_id, scan_id, host_id, grp,
 		DENSE_RANK() OVER (ORDER BY repository, tag, pinned_digest, gkey) gid,
-		COUNT(*) OVER (PARTITION BY repository, tag, pinned_digest, gkey) ntargets
+		COUNT(*) OVER (PARTITION BY repository, tag, pinned_digest, gkey) = 1
+		  AND (raw_total = 0 OR dedup_total > 0) AS use_rollup
 	FROM (SELECT DISTINCT ci.repository, ci.tag, ci.pinned_digest,
-		CASE WHEN ci.repo_digest = '' THEN ci.image_id ELSE ci.repo_digest END AS gkey, t.id AS target_id
+		CASE WHEN ci.repo_digest = '' THEN ci.image_id ELSE ci.repo_digest END AS gkey,
+		t.id AS target_id, t.latest_scan_id AS scan_id, t.host_id, h.grp,
+		COALESCE(s.total, 0) AS raw_total, COALESCE(s.dedup_total, 0) AS dedup_total
 		FROM container_images ci
 		JOIN hosts h ON h.id = ci.host_id
-		JOIN targets t ON t.id = ci.target_id AND t.retired_at IS NULL%s)
+		JOIN targets t ON t.id = ci.target_id AND t.retired_at IS NULL
+		LEFT JOIN scans s ON s.id = t.latest_scan_id%s)
 )
 SELECT repository, tag, pinned_digest, gkey,
 	SUM(c) c, SUM(h) h, SUM(m) m, SUM(l) l, SUM(n) n, SUM(u) u,
@@ -246,9 +254,8 @@ FROM (
 		s.dedup_negligible n, s.dedup_unknown u, s.dedup_total t, s.dedup_fixable f,
 		s.dedup_vulns vulns, 0 kev
 	FROM gt
-	JOIN targets tg ON tg.id = gt.target_id
-	JOIN scans s ON s.id = tg.latest_scan_id
-	WHERE gt.ntargets = 1
+	JOIN scans s ON s.id = gt.scan_id
+	WHERE gt.use_rollup
 	UNION ALL
 	SELECT gid, repository, tag, pinned_digest, gkey,
 		-SUM(sev_rank=5), -SUM(sev_rank=4), -SUM(sev_rank=3), -SUM(sev_rank=2),
@@ -259,7 +266,7 @@ FROM (
 			cf.vuln_id, MAX(cf.sev_rank) sev_rank, MAX(cf.fix_state='fixed') fixable
 		FROM gt
 		JOIN current_findings cf ON cf.target_id = gt.target_id
-		WHERE gt.ntargets = 1
+		WHERE gt.use_rollup
 		  AND cf.vuln_id IN (SELECT vuln_id FROM triage_rules WHERE ` + activeNow + `)
 		  AND cf.status NOT IN ('open','acknowledged')
 		GROUP BY gt.gid, cf.vuln_id, cf.pkg_name, cf.pkg_type, cf.location
@@ -270,7 +277,7 @@ FROM (
 		0, 0, 0, 0, 0, 0, 0, 0, 0, COUNT(DISTINCT cf.vuln_id)
 	FROM gt
 	JOIN current_findings cf ON cf.target_id = gt.target_id
-	WHERE gt.ntargets = 1
+	WHERE gt.use_rollup
 	  AND cf.kev = 1 AND cf.status IN ('open','acknowledged')
 	GROUP BY gt.gid
 )
@@ -283,11 +290,21 @@ SELECT repository, tag, pinned_digest, gkey,
 	COUNT(DISTINCT vuln_id) vulns, COUNT(DISTINCT CASE WHEN kev=1 THEN vuln_id END) kev
 FROM (
 	SELECT gt.gid, gt.repository, gt.tag, gt.pinned_digest, gt.gkey,
-		cf.vuln_id, MAX(cf.sev_rank) sev_rank, MAX(cf.kev) kev, MAX(cf.fix_state='fixed') fixable
+		f.vuln_id, MAX(f.sev_rank) sev_rank, MAX(f.kev) kev, MAX(f.fix_state='fixed') fixable
 	FROM gt
-	CROSS JOIN current_findings cf ON cf.target_id = gt.target_id AND cf.status IN ('open','acknowledged')
-	WHERE gt.ntargets > 1
-	GROUP BY gt.gid, cf.vuln_id, cf.pkg_name, cf.pkg_type, cf.location
+	CROSS JOIN findings f INDEXED BY findings_scan_key ON f.scan_id = gt.scan_id AND f.is_current = 1
+	WHERE NOT gt.use_rollup
+	  AND (f.vuln_id NOT IN (SELECT a.vuln_id FROM triage_rules a WHERE ` + activeNow + `)
+	    OR COALESCE((
+	      SELECT r.status FROM triage_rules r INDEXED BY triage_rules_vuln
+	      WHERE r.vuln_id = f.vuln_id AND ` + activeNow + ` AND (
+	           (r.scope = 'target' AND r.target_id = gt.target_id AND r.host_id = 0          AND r.grp = '')
+	        OR (r.scope = 'host'   AND r.target_id = 0            AND r.host_id = gt.host_id AND r.grp = '')
+	        OR (r.scope = 'group'  AND r.target_id = 0            AND r.host_id = 0          AND r.grp = gt.grp)
+	        OR (r.scope = 'global' AND r.target_id = 0            AND r.host_id = 0          AND r.grp = ''))
+	      ORDER BY CASE r.scope WHEN 'target' THEN 0 WHEN 'host' THEN 1 WHEN 'group' THEN 2 ELSE 3 END
+	      LIMIT 1), 'open') IN ('open','acknowledged'))
+	GROUP BY gt.gid, f.vuln_id, f.pkg_name, f.pkg_type, f.location
 )
 GROUP BY gid`
 

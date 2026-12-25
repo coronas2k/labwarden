@@ -418,6 +418,30 @@ func BenchmarkStore(b *testing.B) {
 			}
 		}
 	})
+	// Shared images: pair 5 image targets with 5 others across hosts so the
+	// multi-target branch of imageVulnSQL runs with full ANALYZE statistics.
+	b.Run("images/shared", func(b *testing.B) {
+		b.ReportAllocs()
+		ctx := b.Context()
+		for i := range 5 {
+			a, dst := benchFull.hosts+i, benchFull.hosts+5+i
+			if _, err := s.w.ExecContext(ctx, `UPDATE container_images
+				SET repository = ?, tag = ?, repo_digest = ?
+				WHERE repository = ?`,
+				fmt.Sprintf("registry.example.com/demo/app-%d", a), fmt.Sprintf("1.%d", a%5), fmt.Sprintf("sha256:%064x", 1000+a),
+				fmt.Sprintf("registry.example.com/demo/app-%d", dst)); err != nil {
+				b.Fatal(err)
+			}
+		}
+		if _, err := s.ListImages(ctx, ImageFilter{}, Page{Size: 500}); err != nil {
+			b.Fatal(err)
+		}
+		for b.Loop() {
+			if _, err := s.ListImages(ctx, ImageFilter{}, Page{Size: 500}); err != nil {
+				b.Fatal(err)
+			}
+		}
+	})
 }
 
 // TestBenchFleet keeps the benchmarks working: go test compiles them but does

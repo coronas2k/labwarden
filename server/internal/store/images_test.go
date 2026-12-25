@@ -771,4 +771,19 @@ func TestMigrationV18BackfillsScanDedupCounts(t *testing.T) {
 	if r.Critical != 1 || r.High != 0 || r.Total != 1 || r.Fixable != 0 || r.Vulns != 1 {
 		t.Fatalf("post-triage dedup counts = %+v, want Critical=1 High=0 Total=1 Fixable=0 Vulns=1", r)
 	}
+
+	// Simulate a rollback to a pre-v18 binary that inserts a scan leaving
+	// dedup_* at 0 while total > 0: imageVulnSQL must fall back to findings
+	// instead of silently reporting 0 findings.
+	if _, err := s.w.ExecContext(ctx, `UPDATE scans SET dedup_critical=0, dedup_high=0, dedup_medium=0, dedup_low=0, dedup_negligible=0, dedup_unknown=0, dedup_total=0, dedup_fixable=0, dedup_vulns=0 WHERE id=100`); err != nil {
+		t.Fatal(err)
+	}
+	got, err = s.ListImages(ctx, ImageFilter{}, Page{Size: 10})
+	if err != nil || len(got.Items) != 1 {
+		t.Fatalf("ListImages rollback fallback = %+v, %v", got, err)
+	}
+	r = got.Items[0]
+	if r.Critical != 1 || r.High != 0 || r.Total != 1 || r.Fixable != 0 || r.Vulns != 1 {
+		t.Fatalf("rollback fallback counts = %+v, want Critical=1 High=0 Total=1 Fixable=0 Vulns=1", r)
+	}
 }
