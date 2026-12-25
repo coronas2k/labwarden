@@ -10,10 +10,10 @@ import { Sheet, SheetContent, SheetDescription, SheetHeader, SheetTitle } from "
 import { toast } from "sonner"
 import { cn } from "@/lib/utils"
 import type { UseQueryResult } from "@tanstack/react-query"
-import type { HostStatus, List } from "@/lib/api"
+import type { EOLInfo, HostStatus, List } from "@/lib/api"
 import type { Advisory, Counts, Severity } from "@/lib/model"
 import { useHosts } from "@/lib/queries"
-import { ago, copy, epss, exact, num } from "@/lib/format"
+import { ago, copy, date, epss, exact, num } from "@/lib/format"
 
 /** Edge-to-edge architectural planes: crisp main canvas beside a warm-stone inspector (and optional filter rail). */
 export function Workspace({ head, children, panel, label, panelClass, bodyClass, rail, railLabel, railClass }: { head?: ReactNode; children: ReactNode; panel?: ReactNode; label?: string; panelClass?: string; bodyClass?: string; rail?: ReactNode; railLabel?: string; railClass?: string }) {
@@ -175,6 +175,16 @@ export const Health = ({ health, children }: { health: HostStatus; children?: Re
 export const KIND: Record<string, string> = { vm: "Linux machine", docker: "Docker host", central: "Registry scan", host: "Host" }
 const KIND_ICON: Record<string, typeof Server> = { vm: Server, docker: Container, central: CloudCog }
 export const KindIcon = ({ kind, className }: { kind: string; className?: string }) => { const I = KIND_ICON[kind] ?? Server; return <I role="img" aria-label={KIND[kind] ?? kind} className={cn("size-3.5 shrink-0 text-muted-foreground", className)} /> }
+
+const eolMonth = (d: string) => date(d, { month: "short", year: "numeric" })
+export const EolText = ({ eol }: { eol?: EOLInfo }) =>
+  !eol?.eol_from ? (
+    <span className="text-muted-foreground">Not known</span>
+  ) : eol.state === "eol" ? (
+    <span className="font-medium text-critical">Ended {eolMonth(eol.eol_from)}</span>
+  ) : (
+    <span className={eol.state === "approaching" ? "font-medium text-foreground" : "text-muted-foreground"}>{eolMonth(eol.eol_from)}</span>
+  )
 
 export function CopyButton({ text, label, variant = "default", size = "default" }: { text: string; label: string; variant?: "default" | "outline"; size?: "default" | "sm" }) {
   const [done, setDone] = useState(false)
