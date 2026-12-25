@@ -110,19 +110,19 @@ func (s *Store) computeSummary(ctx context.Context) (*Summary, error) {
 	out.EOLApproachingHosts = len(lifecycle.Hosts) - out.EOLHosts
 	out.EOLApproachingTargets = len(lifecycle.Targets) - out.EOLTargets
 
-	if out.ByFixState, err = nameCountsQ(ctx, tx, `SELECT fix_state, COUNT(*) FROM `+activeCF+` GROUP BY fix_state ORDER BY 2 DESC`); err != nil {
+	if out.ByFixState, err = nameCountsQ(ctx, tx, `SELECT fix_state, COUNT(*) FROM `+activeCF+` GROUP BY fix_state ORDER BY 2 DESC, 1`); err != nil {
 		return nil, err
 	}
-	if out.ByPkgType, err = nameCountsQ(ctx, tx, `SELECT pkg_type, COUNT(*) FROM `+activeCF+` GROUP BY pkg_type ORDER BY 2 DESC LIMIT 10`); err != nil {
+	if out.ByPkgType, err = nameCountsQ(ctx, tx, `SELECT pkg_type, COUNT(*) FROM `+activeCF+` GROUP BY pkg_type ORDER BY 2 DESC, 1 LIMIT 10`); err != nil {
 		return nil, err
 	}
-	if out.ByGroup, err = nameCountsQ(ctx, tx, `SELECT grp, COUNT(*) FROM `+activeCF+` GROUP BY grp ORDER BY 2 DESC LIMIT 10`); err != nil {
+	if out.ByGroup, err = nameCountsQ(ctx, tx, `SELECT grp, COUNT(*) FROM `+activeCF+` GROUP BY grp ORDER BY 2 DESC, 1 LIMIT 10`); err != nil {
 		return nil, err
 	}
-	if out.ByStatus, err = nameCountsQ(ctx, tx, `SELECT status, COUNT(*) FROM current_findings GROUP BY status ORDER BY 2 DESC`); err != nil {
+	if out.ByStatus, err = nameCountsQ(ctx, tx, `SELECT status, COUNT(*) FROM current_findings GROUP BY status ORDER BY 2 DESC, 1`); err != nil {
 		return nil, err
 	}
-	if out.TopPackages, err = nameCountsQ(ctx, tx, `SELECT pkg_name, COUNT(DISTINCT vuln_id) FROM `+activeCF+` GROUP BY pkg_name ORDER BY 2 DESC LIMIT 10`); err != nil {
+	if out.TopPackages, err = nameCountsQ(ctx, tx, `SELECT pkg_name, COUNT(DISTINCT vuln_id) FROM `+activeCF+` GROUP BY pkg_name ORDER BY 2 DESC, 1 LIMIT 10`); err != nil {
 		return nil, err
 	}
 
