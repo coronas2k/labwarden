@@ -10,15 +10,8 @@ export const DAY = 86_400_000
 
 export const insecure = typeof window !== "undefined" && window.location.protocol === "http:" && !["localhost", "127.0.0.1", "[::1]"].includes(window.location.hostname)
 
-export const topSeverity = (c: Counts): Severity | null => {
-  if (c.critical > 0) return "critical"
-  if (c.high > 0) return "high"
-  if (c.medium > 0) return "medium"
-  if (c.low > 0) return "low"
-  if (c.negligible > 0) return "negligible"
-  if (c.unknown > 0) return "unknown"
-  return null
-}
+const SEVERITIES: readonly Severity[] = ["critical", "high", "medium", "low", "negligible", "unknown"]
+export const topSeverity = (c: Counts): Severity | null => SEVERITIES.find((s) => c[s] > 0) ?? null
 
 export const IMAGE_STATUS: Record<ImageStatus, { label: string; help: string }> = {
   outdated: { label: "Newer image available", help: "The tag points at a newer build, or a newer version exists" },

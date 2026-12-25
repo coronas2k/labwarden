@@ -196,6 +196,56 @@ check "docker_inventory fails without docker or jq" 1 sh -c "PATH=/nonexistent; 
 docker_inventory"
 rm -rf "$WORK"
 
+# docker_inventory over the jq/API branch: records images.raw, caches
+# /images/<id>/json across containers sharing an image, and falls back to {}
+# when an image was removed while its container still runs.
+WORK=$(mktemp -d)
+mkdir -p "$WORK/jqbin"
+cat >"$WORK/jqbin/jq" <<'EOT'
+#!/bin/sh
+case "$*" in
+*'.[].Id'*) printf 'c1\nc2\nc3\n' ;;
+*'join(" ")'*) cat "$3" ;;
+*'--slurpfile'*)
+	read -r id cid ref <"$6"
+	img=$(cat "$4")
+	printf '{"container":"/%s","ref":"%s","image_id":"%s","img":%s}\n' "$cid" "$ref" "$id" "$img" ;;
+*'-s -c .'*)
+	printf '['
+	sep=""
+	while IFS= read -r line; do
+		printf '%s%s' "$sep" "$line"
+		sep=","
+	done <"$4"
+	printf ']\n' ;;
+*) exit 2 ;;
+esac
+EOT
+chmod +x "$WORK/jqbin/jq"
+: >"$WORK/img-calls"
+docker_api() {
+	case "$1" in
+	/containers/json*) printf '[]' ;;
+	/containers/c1/json) printf 'sha256:shared c1 nginx:1.27\n' ;;
+	/containers/c2/json) printf 'sha256:shared c2 nginx:1.27\n' ;;
+	/containers/c3/json) printf 'sha256:gone c3 old:1\n' ;;
+	/images/sha256:shared/json)
+		printf '%s\n' "$1" >>"$WORK/img-calls"
+		printf '{"RepoDigests":["nginx@sha256:d"],"Created":"2026-03-01T10:00:00Z"}' ;;
+	/images/sha256:gone/json)
+		printf '%s\n' "$1" >>"$WORK/img-calls"
+		return 1 ;;
+	*) return 1 ;;
+	esac
+}
+jq_got=$(PATH="$WORK/jqbin:$PATH" docker_inventory)
+jq_want='[{"container":"/c1","ref":"nginx:1.27","image_id":"sha256:shared","img":{"RepoDigests":["nginx@sha256:d"],"Created":"2026-03-01T10:00:00Z"}},{"container":"/c2","ref":"nginx:1.27","image_id":"sha256:shared","img":{"RepoDigests":["nginx@sha256:d"],"Created":"2026-03-01T10:00:00Z"}},{"container":"/c3","ref":"old:1","image_id":"sha256:gone","img":{}}]'
+check "docker_inventory (jq) lists containers with cached image metadata and removed-image fallback" 0 test "$jq_got" = "$jq_want"
+want_jq_raw="$(printf 'sha256:shared c1 nginx:1.27\nsha256:shared c2 nginx:1.27\nsha256:gone c3 old:1\n')"
+check "docker_inventory (jq) records image rows for scanning" 0 test "$(cat "$WORK/images.raw")" = "$want_jq_raw"
+check "docker_inventory (jq) fetches shared image metadata once" 0 test "$(grep -c '^/images/sha256:shared/json$' "$WORK/img-calls")" -eq 1
+rm -rf "$WORK"
+
 # run_status against a dashboard older than the agent: the run with the
 # container list gets 400, so it is sent once more without the list.
 eval "$(sed -n '/^run_status()/,/^}/p' agent/labwarden-agent.sh)"
