@@ -194,6 +194,15 @@ const refHostCountsSQL = `
 	  COUNT(DISTINCT CASE WHEN kev=1 THEN vuln_id END) k
 	FROM current_findings WHERE status IN ('open','acknowledged') GROUP BY host_id`
 
+// refHostTargetsSQL is the count of HostTargets before the same change, printed
+// like a TargetRow's name, whether it is retired, and Counts.
+const refHostTargetsSQL = `SELECT printf('%s%s {%d %d %d %d %d %d %d %d}', t.name, iif(t.retired_at IS NULL,'false','true'),
+	COALESCE(SUM(cf.severity='Critical'),0), COALESCE(SUM(cf.severity='High'),0), COALESCE(SUM(cf.severity='Medium'),0),
+	COALESCE(SUM(cf.severity='Low'),0), COALESCE(SUM(cf.severity='Negligible'),0), COALESCE(SUM(cf.severity='Unknown'),0),
+	COUNT(cf.id), COALESCE(SUM(cf.fix_state='fixed'),0))
+	FROM targets t LEFT JOIN current_findings cf ON cf.target_id = t.id AND cf.status IN ('open','acknowledged')
+	WHERE t.host_id=? GROUP BY t.id`
+
 const refImageVulnSQL = `SELECT repository, tag, pinned_digest, gkey,
 	SUM(sev_rank=5) c, SUM(sev_rank=4) h, SUM(sev_rank=3) m, SUM(sev_rank=2) l,
 	SUM(sev_rank=1) n, SUM(sev_rank=0) u, COUNT(*) t, SUM(fixable) f,
@@ -295,6 +304,21 @@ func TestHostAndImageCountsMatchReference(t *testing.T) {
 		got, want := read(`SELECT * FROM (`+hostCountsSQL+`) WHERE t > 0`), read(refHostCountsSQL)
 		if len(want) != benchSmall.hosts || !slices.Equal(got, want) {
 			t.Errorf("%s, hosts:\n got %q\nwant %q", rules.name, got, want)
+		}
+		for id := range int64(benchSmall.hosts) {
+			targets, err := s.HostTargets(ctx, id+1)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var got []string
+			for _, r := range targets {
+				got = append(got, fmt.Sprint(r.Name, r.RetiredAt != "", r.Counts))
+			}
+			slices.Sort(got)
+			want := read(refHostTargetsSQL, id+1)
+			if len(want) == 0 || !slices.Equal(got, want) {
+				t.Errorf("%s, targets of host %d:\n got %q\nwant %q", rules.name, id+1, got, want)
+			}
 		}
 		for cond, args := range images {
 			got, want := read(strings.Replace(imageVulnSQL, "%s", cond, 1), args...), read(strings.Replace(refImageVulnSQL, "%s", cond, 1), args...)

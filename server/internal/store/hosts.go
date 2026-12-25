@@ -57,20 +57,24 @@ type HostRow struct {
 	Counts
 }
 
-// hostCountsSQL counts the active findings per host. It adds up the totals that
-// each target's latest scan was stored with, takes off the findings that triage
-// hides, and counts known-exploited vulnerabilities from the findings
-// themselves. Whatever deletes findings of a live target's latest scan must
-// therefore store a new scan as well.
+// activeTotalsSQL gives rows that add up to each live target's active findings:
+// the totals that its latest scan was stored with, less one row for every
+// finding that triage hides. Whatever deletes findings of a live target's latest
+// scan must therefore store a new scan as well.
+const activeTotalsSQL = `
+	SELECT t.id target_id, t.host_id, s.critical c, s.high h, s.medium m, s.low l, s.negligible n, s.unknown u, s.total t, s.fixable f
+	  FROM targets t JOIN scans s ON s.id = t.latest_scan_id WHERE t.retired_at IS NULL
+	UNION ALL
+	SELECT target_id, host_id, -(severity='Critical'), -(severity='High'), -(severity='Medium'), -(severity='Low'),
+	  -(severity='Negligible'), -(severity='Unknown'), -1, -(fix_state='fixed')
+	  FROM current_findings
+	  WHERE vuln_id IN (SELECT vuln_id FROM triage_rules WHERE ` + activeNow + `) AND status NOT IN ('open','acknowledged')`
+
+// hostCountsSQL counts the active findings per host, and the distinct
+// known-exploited vulnerabilities among them (k).
 const hostCountsSQL = `
 	SELECT host_id, SUM(c) c, SUM(h) h, SUM(m) m, SUM(l) l, SUM(n) n, SUM(u) u, SUM(t) t, SUM(f) f, SUM(k) k FROM (
-	  SELECT t.host_id, s.critical c, s.high h, s.medium m, s.low l, s.negligible n, s.unknown u, s.total t, s.fixable f, 0 k
-	    FROM targets t JOIN scans s ON s.id = t.latest_scan_id WHERE t.retired_at IS NULL
-	  UNION ALL
-	  SELECT host_id, -(severity='Critical'), -(severity='High'), -(severity='Medium'), -(severity='Low'),
-	    -(severity='Negligible'), -(severity='Unknown'), -1, -(fix_state='fixed'), 0
-	    FROM current_findings
-	    WHERE vuln_id IN (SELECT vuln_id FROM triage_rules WHERE ` + activeNow + `) AND status NOT IN ('open','acknowledged')
+	  SELECT host_id, c, h, m, l, n, u, t, f, 0 k FROM (` + activeTotalsSQL + `)
 	  UNION ALL
 	  SELECT host_id, 0, 0, 0, 0, 0, 0, 0, 0, COUNT(DISTINCT vuln_id)
 	    FROM current_findings WHERE kev = 1 AND status IN ('open','acknowledged') GROUP BY host_id
@@ -302,12 +306,13 @@ func (s *Store) HostTargets(ctx context.Context, hostID int64) ([]TargetRow, err
 		return nil, err
 	}
 	rows, err := s.r.QueryContext(ctx, `SELECT t.id, t.name, t.type, t.distro, t.first_seen, t.last_scanned, COALESCE(t.retired_at,''),
-		COALESCE(SUM(cf.severity='Critical'),0), COALESCE(SUM(cf.severity='High'),0), COALESCE(SUM(cf.severity='Medium'),0),
-		COALESCE(SUM(cf.severity='Low'),0), COALESCE(SUM(cf.severity='Negligible'),0), COALESCE(SUM(cf.severity='Unknown'),0),
-		COUNT(cf.id), COALESCE(SUM(cf.fix_state='fixed'),0), ts.target_id IS NOT NULL
-		FROM targets t LEFT JOIN current_findings cf ON cf.target_id = t.id AND cf.status IN ('open','acknowledged')
+		COALESCE(c.c,0), COALESCE(c.h,0), COALESCE(c.m,0), COALESCE(c.l,0), COALESCE(c.n,0), COALESCE(c.u,0), COALESCE(c.t,0), COALESCE(c.f,0),
+		ts.target_id IS NOT NULL
+		FROM targets t LEFT JOIN (
+		  SELECT target_id, SUM(c) c, SUM(h) h, SUM(m) m, SUM(l) l, SUM(n) n, SUM(u) u, SUM(t) t, SUM(f) f
+		  FROM (`+activeTotalsSQL+`) GROUP BY target_id) c ON c.target_id = t.id
 		LEFT JOIN target_sboms ts ON ts.target_id = t.id
-		WHERE t.host_id=? GROUP BY t.id ORDER BY t.retired_at IS NOT NULL, t.name`, hostID)
+		WHERE t.host_id=? ORDER BY t.retired_at IS NOT NULL, t.name`, hostID)
 	if err != nil {
 		return nil, err
 	}
