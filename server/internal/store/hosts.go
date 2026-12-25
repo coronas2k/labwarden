@@ -57,25 +57,28 @@ type HostRow struct {
 	Counts
 }
 
-// active counts per host from current findings.
-const hostCountsSQL = `
-	SELECT host_id,
-	  SUM(severity='Critical') c, SUM(severity='High') h, SUM(severity='Medium') m, SUM(severity='Low') l,
-	  SUM(severity='Negligible') n, SUM(severity='Unknown') u, COUNT(*) t, SUM(fix_state='fixed') f,
-	  COUNT(DISTINCT CASE WHEN kev=1 THEN vuln_id END) k
-	FROM current_findings WHERE status IN ('open','acknowledged') GROUP BY host_id`
+// activeTotalsSQL gives rows that add up to each live target's active findings:
+// the totals that its latest scan was stored with, less one row for every
+// finding that triage hides. Whatever deletes findings of a live target's latest
+// scan must therefore store a new scan as well.
+const activeTotalsSQL = `
+	SELECT t.id target_id, t.host_id, s.critical c, s.high h, s.medium m, s.low l, s.negligible n, s.unknown u, s.total t, s.fixable f
+	  FROM targets t JOIN scans s ON s.id = t.latest_scan_id WHERE t.retired_at IS NULL
+	UNION ALL
+	SELECT target_id, host_id, -(severity='Critical'), -(severity='High'), -(severity='Medium'), -(severity='Low'),
+	  -(severity='Negligible'), -(severity='Unknown'), -1, -(fix_state='fixed')
+	  FROM current_findings
+	  WHERE vuln_id IN (SELECT vuln_id FROM triage_rules WHERE ` + activeNow + `) AND status NOT IN ('open','acknowledged')`
 
-func hostCountsSQLFor(triaged bool) string {
-	if triaged {
-		return hostCountsSQL
-	}
-	return `
-	SELECT host_id,
-	  SUM(severity='Critical') c, SUM(severity='High') h, SUM(severity='Medium') m, SUM(severity='Low') l,
-	  SUM(severity='Negligible') n, SUM(severity='Unknown') u, COUNT(*) t, SUM(fix_state='fixed') f,
-	  COUNT(DISTINCT CASE WHEN kev=1 THEN vuln_id END) k
-	FROM current_findings_raw GROUP BY host_id`
-}
+// hostCountsSQL counts the active findings per host, and the distinct
+// known-exploited vulnerabilities among them (k).
+const hostCountsSQL = `
+	SELECT host_id, SUM(c) c, SUM(h) h, SUM(m) m, SUM(l) l, SUM(n) n, SUM(u) u, SUM(t) t, SUM(f) f, SUM(k) k FROM (
+	  SELECT host_id, c, h, m, l, n, u, t, f, 0 k FROM (` + activeTotalsSQL + `)
+	  UNION ALL
+	  SELECT host_id, 0, 0, 0, 0, 0, 0, 0, 0, COUNT(DISTINCT vuln_id)
+	    FROM current_findings WHERE kev = 1 AND status IN ('open','acknowledged') GROUP BY host_id
+	) GROUP BY host_id`
 
 // score weights severities so the "most exposed" sort is meaningful.
 const scoreSQL = `(COALESCE(c.c,0)*100 + COALESCE(c.h,0)*20 + COALESCE(c.m,0)*5 + COALESCE(c.l,0))`
@@ -142,11 +145,7 @@ func listHostsQ(ctx context.Context, q sqler, f HostFilter, p Page, withEOL bool
 	if f.Status != "" {
 		w.add(hostStatusSQL+" = ?", f.Status)
 	}
-	triaged, err := hasActiveTriage(ctx, q)
-	if err != nil {
-		return nil, err
-	}
-	from := ` FROM hosts h LEFT JOIN (` + hostCountsSQLFor(triaged) + `) c ON c.host_id = h.id` + w.sql()
+	from := ` FROM hosts h LEFT JOIN (` + hostCountsSQL + `) c ON c.host_id = h.id` + w.sql()
 	out := &List[HostRow]{Items: []HostRow{}, Page: p.Page, Size: p.Size}
 	limit := ""
 	if f.EOL == "" {
@@ -202,15 +201,11 @@ func scanHost(sc scanner) (*HostRow, error) {
 }
 
 func (s *Store) GetHost(ctx context.Context, id int64) (*HostRow, error) {
-	triaged, err := hasActiveTriage(ctx, s.r)
-	if err != nil {
-		return nil, err
-	}
 	row := s.r.QueryRowContext(ctx, `SELECT h.id, h.name, h.kind, h.grp, h.os, h.arch, h.ip, h.agent_version, h.notes, h.interval_sec,
 		h.first_seen, h.last_seen, h.last_run_status, `+hostStatusSQL+`,
 		(SELECT COUNT(*) FROM targets t WHERE t.host_id=h.id AND t.retired_at IS NULL), `+scoreSQL+`, COALESCE(c.k,0),
 		COALESCE(c.c,0), COALESCE(c.h,0), COALESCE(c.m,0), COALESCE(c.l,0), COALESCE(c.n,0), COALESCE(c.u,0), COALESCE(c.t,0), COALESCE(c.f,0)
-		FROM hosts h LEFT JOIN (`+hostCountsSQLFor(triaged)+`) c ON c.host_id = h.id WHERE h.id=?`, id)
+		FROM hosts h LEFT JOIN (`+hostCountsSQL+`) c ON c.host_id = h.id WHERE h.id=?`, id)
 	h, err := scanHost(row)
 	if err != nil {
 		return nil, err
@@ -311,12 +306,13 @@ func (s *Store) HostTargets(ctx context.Context, hostID int64) ([]TargetRow, err
 		return nil, err
 	}
 	rows, err := s.r.QueryContext(ctx, `SELECT t.id, t.name, t.type, t.distro, t.first_seen, t.last_scanned, COALESCE(t.retired_at,''),
-		COALESCE(SUM(cf.severity='Critical'),0), COALESCE(SUM(cf.severity='High'),0), COALESCE(SUM(cf.severity='Medium'),0),
-		COALESCE(SUM(cf.severity='Low'),0), COALESCE(SUM(cf.severity='Negligible'),0), COALESCE(SUM(cf.severity='Unknown'),0),
-		COUNT(cf.id), COALESCE(SUM(cf.fix_state='fixed'),0), ts.target_id IS NOT NULL
-		FROM targets t LEFT JOIN current_findings cf ON cf.target_id = t.id AND cf.status IN ('open','acknowledged')
+		COALESCE(c.c,0), COALESCE(c.h,0), COALESCE(c.m,0), COALESCE(c.l,0), COALESCE(c.n,0), COALESCE(c.u,0), COALESCE(c.t,0), COALESCE(c.f,0),
+		ts.target_id IS NOT NULL
+		FROM targets t LEFT JOIN (
+		  SELECT target_id, SUM(c) c, SUM(h) h, SUM(m) m, SUM(l) l, SUM(n) n, SUM(u) u, SUM(t) t, SUM(f) f
+		  FROM (`+activeTotalsSQL+`) GROUP BY target_id) c ON c.target_id = t.id
 		LEFT JOIN target_sboms ts ON ts.target_id = t.id
-		WHERE t.host_id=? GROUP BY t.id ORDER BY t.retired_at IS NOT NULL, t.name`, hostID)
+		WHERE t.host_id=? ORDER BY t.retired_at IS NOT NULL, t.name`, hostID)
 	if err != nil {
 		return nil, err
 	}

@@ -341,6 +341,14 @@ var benchOps = []struct {
 		}
 		return len(l.Items), nil
 	}},
+	{"host", func(ctx context.Context, s *Store) (int, error) {
+		h, err := s.GetHost(ctx, 1)
+		if err != nil {
+			return 0, err
+		}
+		l, err := s.HostTargets(ctx, h.ID)
+		return len(l), err
+	}},
 	{"images", func(ctx context.Context, s *Store) (int, error) {
 		l, err := s.ListImages(ctx, ImageFilter{}, Page{Size: 500})
 		if err != nil {
