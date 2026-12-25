@@ -98,28 +98,38 @@ func (s *Scanner) ScanCentral(ctx context.Context, id int64) error {
 	}()
 	s.event(ctx, "info", c.HostName, "central scan started: "+c.Ref)
 	start := time.Now()
-	rep, sha, size, err := s.scanImage(ctx, c.Ref)
 	meta := store.IngestMeta{Host: c.HostName, Kind: "central", Group: c.Group, Target: c.Ref, Source: "server",
-		IntervalSec: c.IntervalMin * 60, DurationMS: time.Since(start).Milliseconds(), AgentVersion: "server",
-		SBOMSHA: sha, SBOMSize: size}
-	var res *store.IngestResult
-	if err == nil {
-		res, err = s.st.IngestReport(ctx, meta, rep)
-	}
+		IntervalSec: c.IntervalMin * 60, AgentVersion: "server"}
+	res, unchanged, err := s.scanImage(ctx, c.Ref, &meta)
+	meta.DurationMS = time.Since(start).Milliseconds()
 	if err == nil {
 		if res.NeedsPackageIndex && s.onSBOMStored != nil {
-			s.onSBOMStored(ctx, res.TargetID, sha)
+			s.onSBOMStored(ctx, res.TargetID, meta.SBOMSHA)
 		}
 		_ = s.st.MarkCentralRun(ctx, id, "ok")
 		_, _ = s.st.CompleteRun(ctx, meta, "ok", nil)
-		s.event(ctx, "info", c.HostName, fmt.Sprintf("central scan of %s finished in %s: %d findings (%d new, %d fixed)",
-			c.Ref, time.Since(start).Round(time.Second), res.Findings, res.New, res.Fixed))
+		result := fmt.Sprintf("%d findings (%d new, %d fixed)", res.Findings, res.New, res.Fixed)
+		if unchanged {
+			result = fmt.Sprintf("nothing changed, %d findings kept", res.Findings)
+		}
+		s.event(ctx, "info", c.HostName, fmt.Sprintf("central scan of %s finished in %s: %s",
+			c.Ref, time.Since(start).Round(time.Second), result))
 		return nil
 	}
 	_ = s.st.MarkCentralRun(ctx, id, "error: "+trim(err.Error(), 300))
 	_, _ = s.st.CompleteRun(ctx, meta, "error", nil)
 	s.event(ctx, "error", c.HostName, "central scan of "+c.Ref+" failed: "+trim(err.Error(), 1500))
 	return err
+}
+
+// RecordUnchanged records a scan without running Grype when the target's SBOM,
+// the Grype version and the DB are those of its latest scan. It returns nil
+// when m's SBOM has to be matched. Re-matches never come here, so "Match
+// again" always runs Grype, and so does the first match after a DB update.
+func (s *Scanner) RecordUnchanged(ctx context.Context, m store.IngestMeta) (*store.IngestResult, error) {
+	st := s.Status()
+	m.Source = "server"
+	return s.st.RecordUnchanged(ctx, m, st.GrypeVersion, st.DBBuilt)
 }
 
 // MatchSBOM matches a Syft SBOM file against the DB and stores the result.
@@ -139,21 +149,32 @@ func (s *Scanner) MatchSBOM(ctx context.Context, m store.IngestMeta, path string
 	return s.st.IngestReport(ctx, m, rep)
 }
 
-// scanImage catalogs a registry image with syft, stores the SBOM and matches it.
-func (s *Scanner) scanImage(ctx context.Context, ref string) (rep *grype.Report, sha string, size int64, err error) {
+// scanImage catalogs a registry image with syft, stores the SBOM in m and
+// matches it, unless nothing changed since the target's latest scan.
+func (s *Scanner) scanImage(ctx context.Context, ref string, m *store.IngestMeta) (res *store.IngestResult, unchanged bool, err error) {
+	start := time.Now()
 	if !s.HasDB() {
-		return nil, "", 0, errors.New("the vulnerability DB has not been downloaded yet; try again later")
+		return nil, false, errors.New("the vulnerability DB has not been downloaded yet; try again later")
 	}
-	if sha, size, err = s.catalog(ctx, "registry:"+ref); err != nil {
-		return nil, "", 0, err
+	if m.SBOMSHA, m.SBOMSize, err = s.catalog(ctx, "registry:"+ref); err != nil {
+		return nil, false, err
 	}
-	path, err := s.sboms.Extract(sha)
+	m.DurationMS = time.Since(start).Milliseconds()
+	if res, err = s.RecordUnchanged(ctx, *m); err != nil || res != nil {
+		return res, err == nil, err
+	}
+	path, err := s.sboms.Extract(m.SBOMSHA)
 	if err != nil {
-		return nil, "", 0, err
+		return nil, false, err
 	}
 	defer os.Remove(path)
-	rep, err = s.grype(ctx, "sbom:"+path)
-	return rep, sha, size, err
+	rep, err := s.grype(ctx, "sbom:"+path)
+	if err != nil {
+		return nil, false, err
+	}
+	m.DurationMS = time.Since(start).Milliseconds()
+	res, err = s.st.IngestReport(ctx, *m, rep)
+	return res, false, err
 }
 
 // catalog runs syft on source and streams its SBOM into the SBOM files.

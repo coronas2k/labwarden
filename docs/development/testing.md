@@ -27,7 +27,7 @@ LABWARDEN_COVERAGE=1 scripts/test.sh go web
 
 ## Store benchmarks (`BenchmarkStore`)
 
-`server/internal/store/bench_test.go` builds a synthetic fleet (about 52,000 current findings of 19,000 vulnerabilities on 40 targets, two triage rules) and times the reads behind the dashboard's pages, plus storing one unchanged scan. Run it before and after a performance change, on the same otherwise idle machine, and compare the two with [benchstat](https://pkg.go.dev/golang.org/x/perf/cmd/benchstat):
+`server/internal/store/bench_test.go` builds a synthetic fleet (about 52,000 current findings of 19,000 vulnerabilities on 40 targets, two triage rules) and times the reads behind the dashboard's pages, plus storing one unchanged scan, with and without matching it again. Run it before and after a performance change, on the same otherwise idle machine, and compare the two with [benchstat](https://pkg.go.dev/golang.org/x/perf/cmd/benchstat):
 
 ```bash
 mkdir -p bench   # gitignored

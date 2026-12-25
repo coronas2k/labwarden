@@ -217,7 +217,7 @@ func (w *scheduleWorker) Work(ctx context.Context, _ *river.Job[ScheduleArgs]) e
 }
 
 // MatchSBOMArgs matches an uploaded SBOM, stored by sboms.Files, and ingests
-// the result. An agent retrying the same upload of a run is matched once.
+// the result; an unchanged SBOM is recorded without running grype. An agent retrying the same upload of a run is matched once.
 type MatchSBOMArgs struct {
 	SHA256 string           `json:"sha256" river:"unique"`
 	Size   int64            `json:"size"`
@@ -247,13 +247,25 @@ func (w *matchSBOMWorker) Work(ctx context.Context, job *river.Job[MatchSBOMArgs
 		return river.JobSnooze(noDBSnooze)
 	}
 	a := job.Args
+	meta := a.Meta
+	meta.SBOMSHA, meta.SBOMSize = a.SHA256, a.Size
+	same, err := w.q.sc.RecordUnchanged(ctx, meta)
+	if err != nil {
+		return fmt.Errorf("record %s/%s: %w", a.Host, a.Target, err)
+	}
+	if same != nil {
+		if same.NeedsPackageIndex {
+			w.q.EnqueueIndexPackages(ctx, same.TargetID, a.SHA256)
+		}
+		w.q.event(ctx, "info", a.Meta, fmt.Sprintf("SBOM for %s and the vulnerability DB are unchanged: %d findings kept",
+			same.Target, same.Findings))
+		return nil
+	}
 	path, err := w.q.sboms.Extract(a.SHA256)
 	if err != nil {
 		return fmt.Errorf("sbom of %s/%s: %w", a.Host, a.Target, err)
 	}
 	defer os.Remove(path)
-	meta := a.Meta
-	meta.SBOMSHA, meta.SBOMSize = a.SHA256, a.Size
 	res, err := w.q.sc.MatchSBOM(ctx, meta, path)
 	if err != nil { // the error handler records the final failure
 		return fmt.Errorf("match %s/%s: %w", a.Host, a.Target, err)

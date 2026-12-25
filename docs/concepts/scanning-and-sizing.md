@@ -13,6 +13,12 @@ This page explains when scans run and what hardware they need. Agents list packa
 
 **Settings → Scanner and system** shows the database build date, the next update and the last re-match, and has **Update database** and **Match again** buttons. Agents need no vulnerability database.
 
+### When nothing changed
+
+An agent often uploads the same package list as last time. When the SBOM, the Grype version and the Grype database are all the same as in the target's latest scan, the result cannot differ, so the server keeps the findings and does not run Grype. The same goes for registry scans.
+
+The run still counts: the host stays fresh, and the scan appears under **Activity → All scans** with no new or fixed findings. **Activity → Log** says that the SBOM and the database are unchanged. **Match again** and a new database always match every SBOM. If you changed a Grype setting on the server, use **Match again** to apply it right away.
+
 ## Server sizing
 
 Measured on a 6-CPU, 8 GB RAM host:

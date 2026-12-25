@@ -28,6 +28,8 @@ Docker host (agent container) ───────────┘              
 
 The server keeps the latest SBOM of every target. Each day at `LABWARDEN_DB_UPDATE_AT` (default `03:00` in `TZ`), it checks for a new Grype database. When there is one, it downloads it, switches to it and matches every stored SBOM again. Your hosts do no extra work.
 
+Between database updates, an SBOM that is the same as the target's last one is [not matched again](../concepts/scanning-and-sizing.md#when-nothing-changed): its findings stay as they are.
+
 ## Host status
 
 - **Silent (`stale`):** the host has not reported for more than 2.5 times its scan interval.
