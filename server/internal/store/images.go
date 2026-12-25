@@ -224,20 +224,25 @@ const imageGroupSQL = `SELECT ci.repository, ci.registry, ci.tag, ci.pinned_dige
 // image group. The inner SELECT deduplicates findings across the group's
 // distinct targets by (vuln, package, type, location) so several containers
 // or hosts running the same digest do not multiply counts; the severity
-// bucket comes from the highest sev_rank seen. The %s takes the same WHERE
-// clause as imageGroupSQL. Column letters match the Counts field order.
+// bucket comes from the highest sev_rank seen. Containers are reduced to one row
+// per image and target first (gt), and images numbered (gid), so that each
+// target's findings are read once and grouped by a number instead of the image's
+// names. The %s takes the same WHERE clause as imageGroupSQL. Column letters
+// match the Counts field order.
 const imageVulnSQL = `SELECT repository, tag, pinned_digest, gkey,
 	SUM(sev_rank=5) c, SUM(sev_rank=4) h, SUM(sev_rank=3) m, SUM(sev_rank=2) l,
 	SUM(sev_rank=1) n, SUM(sev_rank=0) u, COUNT(*) t, SUM(fixable) f,
 	COUNT(DISTINCT vuln_id) vulns, COUNT(DISTINCT CASE WHEN kev=1 THEN vuln_id END) kev
-	FROM (SELECT ci.repository, ci.tag, ci.pinned_digest,
-	    CASE WHEN ci.repo_digest = '' THEN ci.image_id ELSE ci.repo_digest END AS gkey,
-	    cf.vuln_id, cf.pkg_name, cf.pkg_type, cf.location,
-	    MAX(cf.sev_rank) sev_rank, MAX(cf.kev) kev, MAX(cf.fix_state='fixed') fixable
-	  FROM container_images ci JOIN hosts h ON h.id = ci.host_id
-	  JOIN current_findings cf ON cf.target_id = ci.target_id AND cf.status IN ('open','acknowledged')%s
-	  GROUP BY ci.repository, ci.tag, ci.pinned_digest, gkey, cf.vuln_id, cf.pkg_name, cf.pkg_type, cf.location)
-	GROUP BY repository, tag, pinned_digest, gkey`
+	FROM (SELECT gt.gid, gt.repository, gt.tag, gt.pinned_digest, gt.gkey,
+	    cf.vuln_id, MAX(cf.sev_rank) sev_rank, MAX(cf.kev) kev, MAX(cf.fix_state='fixed') fixable
+	  FROM (SELECT repository, tag, pinned_digest, gkey, target_id,
+	      DENSE_RANK() OVER (ORDER BY repository, tag, pinned_digest, gkey) gid
+	    FROM (SELECT DISTINCT ci.repository, ci.tag, ci.pinned_digest,
+	        CASE WHEN ci.repo_digest = '' THEN ci.image_id ELSE ci.repo_digest END AS gkey, ci.target_id
+	      FROM container_images ci JOIN hosts h ON h.id = ci.host_id%s)) gt
+	  JOIN current_findings cf ON cf.target_id = gt.target_id AND cf.status IN ('open','acknowledged')
+	  GROUP BY gt.gid, cf.vuln_id, cf.pkg_name, cf.pkg_type, cf.location)
+	GROUP BY gid`
 
 // imageScoreSQL weights deduplicated severities like scoreSQL does for hosts,
 // plus a bonus per distinct KEV vulnerability.

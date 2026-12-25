@@ -57,6 +57,71 @@ func sortedCSV(s string) string {
 	return strings.Join(l, ",")
 }
 
+// triageRuleSets are how many places get a triage rule: one in every so many.
+var triageRuleSets = []struct {
+	name  string
+	every int
+}{{"no rules", 0}, {"few rules", 40}, {"many rules", 2}}
+
+// findingPlace is a vulnerability on a target.
+type findingPlace struct {
+	vuln         string
+	host, target int64
+	grp          string
+}
+
+func findingPlaces(t *testing.T, s *Store) []findingPlace {
+	t.Helper()
+	ctx := t.Context()
+	var places []findingPlace
+	rows, err := s.r.QueryContext(ctx, `SELECT DISTINCT vuln_id, host_id, target_id, grp FROM current_findings ORDER BY 1,2,3`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for rows.Next() {
+		var p findingPlace
+		if err := rows.Scan(&p.vuln, &p.host, &p.target, &p.grp); err != nil {
+			t.Fatal(err)
+		}
+		places = append(places, p)
+	}
+	rows.Close()
+	return places
+}
+
+// setTriageRules replaces all triage rules with a mix of scopes, statuses and
+// expiry times.
+func setTriageRules(t *testing.T, s *Store, places []findingPlace, name string, every int) {
+	t.Helper()
+	ctx := t.Context()
+	if _, err := s.w.ExecContext(ctx, `DELETE FROM triage_rules`); err != nil {
+		t.Fatal(err)
+	}
+	if every == 0 {
+		return
+	}
+	statuses := []string{"ignored", "acknowledged", "false_positive", "open"}
+	expiries := []any{nil, time.Now().Add(-time.Hour).UTC().Format(time.RFC3339), time.Now().Add(time.Hour).UTC().Format(time.RFC3339), nil, nil}
+	n := 0
+	for i := 0; i < len(places); i += every {
+		p := places[i]
+		for scope, key := range map[string][3]any{"global": {0, 0, ""}, "group": {0, 0, p.grp}, "host": {0, p.host, ""}, "target": {p.target, 0, ""}} {
+			// Leave some scopes out, so that every one of them wins somewhere.
+			if h := i/every + len(scope); h%3 == 0 {
+				continue
+			}
+			n++
+			if _, err := s.w.ExecContext(ctx, `INSERT OR IGNORE INTO triage_rules(vuln_id,scope,target_id,host_id,grp,status,expires_at,created_at,updated_at) VALUES(?,?,?,?,?,?,?,'','')`,
+				p.vuln, scope, key[0], key[1], key[2], statuses[(i/every+2*len(scope))%4], expiries[(i/every+len(scope))%5]); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	if n < 4 {
+		t.Fatalf("%s: only %d rules", name, n)
+	}
+}
+
 // TestListVulnsMatchesReference compares the triage view and ListVulns with
 // what they replaced, under no, a few and very many rules of every scope.
 func TestListVulnsMatchesReference(t *testing.T) {
@@ -71,54 +136,7 @@ func TestListVulnsMatchesReference(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	type place struct {
-		vuln         string
-		host, target int64
-		grp          string
-	}
-	var places []place
-	rows, err := s.r.QueryContext(ctx, `SELECT DISTINCT vuln_id, host_id, target_id, grp FROM current_findings ORDER BY 1,2,3`)
-	if err != nil {
-		t.Fatal(err)
-	}
-	for rows.Next() {
-		var p place
-		if err := rows.Scan(&p.vuln, &p.host, &p.target, &p.grp); err != nil {
-			t.Fatal(err)
-		}
-		places = append(places, p)
-	}
-	rows.Close()
-
-	setRules := func(name string, every int) {
-		if _, err := s.w.ExecContext(ctx, `DELETE FROM triage_rules`); err != nil {
-			t.Fatal(err)
-		}
-		if every == 0 {
-			return
-		}
-		statuses := []string{"ignored", "acknowledged", "false_positive", "open"}
-		expiries := []any{nil, time.Now().Add(-time.Hour).UTC().Format(time.RFC3339), time.Now().Add(time.Hour).UTC().Format(time.RFC3339), nil, nil}
-		n := 0
-		for i := 0; i < len(places); i += every {
-			p := places[i]
-			for scope, key := range map[string][3]any{"global": {0, 0, ""}, "group": {0, 0, p.grp}, "host": {0, p.host, ""}, "target": {p.target, 0, ""}} {
-				// Leave some scopes out, so that every one of them wins somewhere.
-				if h := i/every + len(scope); h%3 == 0 {
-					continue
-				}
-				n++
-				if _, err := s.w.ExecContext(ctx, `INSERT OR IGNORE INTO triage_rules(vuln_id,scope,target_id,host_id,grp,status,expires_at,created_at,updated_at) VALUES(?,?,?,?,?,?,?,'','')`,
-					p.vuln, scope, key[0], key[1], key[2], statuses[(i/every+2*len(scope))%4], expiries[(i/every+len(scope))%5]); err != nil {
-					t.Fatal(err)
-				}
-			}
-		}
-		if n < 4 {
-			t.Fatalf("%s: only %d rules", name, n)
-		}
-	}
-
+	places := findingPlaces(t, s)
 	filters := map[string]FindingFilter{
 		"active": {}, "all": {Status: "all"}, "open": {Status: "open"}, "ignored": {Status: "ignored"}, "false positive": {Status: "false_positive"},
 		"severities": {Severity: []string{"critical", "High"}}, "no such severity": {Severity: []string{"nope"}},
@@ -129,11 +147,8 @@ func TestListVulnsMatchesReference(t *testing.T) {
 		"vulnerability": {VulnID: places[0].vuln, Status: "all"},
 	}
 	compared, found := 0, 0
-	for _, rules := range []struct {
-		name  string
-		every int
-	}{{"no rules", 0}, {"few rules", 40}, {"many rules", 2}} {
-		setRules(rules.name, rules.every)
+	for _, rules := range triageRuleSets {
+		setTriageRules(t, s, places, rules.name, rules.every)
 		// Read the old view once: with many rules it takes seconds each time.
 		if _, err := s.w.ExecContext(ctx, `DELETE FROM ref_findings; INSERT INTO ref_findings SELECT * FROM ref_view`); err != nil {
 			t.Fatal(err)
@@ -168,4 +183,137 @@ func TestListVulnsMatchesReference(t *testing.T) {
 		t.Fatal("no filter matched anything")
 	}
 	t.Logf("%d lists, %d rows", compared, found)
+}
+
+// refHostCountsSQL and refImageVulnSQL are hostCountsSQL and imageVulnSQL as
+// they were before they read stored scan totals, and each target only once.
+const refHostCountsSQL = `
+	SELECT host_id,
+	  SUM(severity='Critical') c, SUM(severity='High') h, SUM(severity='Medium') m, SUM(severity='Low') l,
+	  SUM(severity='Negligible') n, SUM(severity='Unknown') u, COUNT(*) t, SUM(fix_state='fixed') f,
+	  COUNT(DISTINCT CASE WHEN kev=1 THEN vuln_id END) k
+	FROM current_findings WHERE status IN ('open','acknowledged') GROUP BY host_id`
+
+const refImageVulnSQL = `SELECT repository, tag, pinned_digest, gkey,
+	SUM(sev_rank=5) c, SUM(sev_rank=4) h, SUM(sev_rank=3) m, SUM(sev_rank=2) l,
+	SUM(sev_rank=1) n, SUM(sev_rank=0) u, COUNT(*) t, SUM(fixable) f,
+	COUNT(DISTINCT vuln_id) vulns, COUNT(DISTINCT CASE WHEN kev=1 THEN vuln_id END) kev
+	FROM (SELECT ci.repository, ci.tag, ci.pinned_digest,
+	    CASE WHEN ci.repo_digest = '' THEN ci.image_id ELSE ci.repo_digest END AS gkey,
+	    cf.vuln_id, cf.pkg_name, cf.pkg_type, cf.location,
+	    MAX(cf.sev_rank) sev_rank, MAX(cf.kev) kev, MAX(cf.fix_state='fixed') fixable
+	  FROM container_images ci JOIN hosts h ON h.id = ci.host_id
+	  JOIN current_findings cf ON cf.target_id = ci.target_id AND cf.status IN ('open','acknowledged')%s
+	  GROUP BY ci.repository, ci.tag, ci.pinned_digest, gkey, cf.vuln_id, cf.pkg_name, cf.pkg_type, cf.location)
+	GROUP BY repository, tag, pinned_digest, gkey`
+
+func TestHostAndImageCountsMatchReference(t *testing.T) {
+	ctx := t.Context()
+	s, scans := benchSmall.open(t)
+	exec := func(q string, args ...any) {
+		t.Helper()
+		if _, err := s.w.ExecContext(ctx, q, args...); err != nil {
+			t.Fatalf("%s: %v", q, err)
+		}
+	}
+	host := func(m IngestMeta) IngestMeta { m.Target = ""; return m }
+	last, other := scans[len(scans)-1], scans[len(scans)-2]
+
+	// A target that is retired, one that came back after that, and one whose
+	// latest scan was recorded without a match.
+	gone, back, kept := other, other, last
+	gone.meta.Target, back.meta.Target, kept.meta.Target = "gone:1", "back:1", "kept:1"
+	kept.meta.SBOMSHA = strings.Repeat("a", 64)
+	for _, scan := range []benchScan{gone, back, kept} {
+		if _, err := s.IngestReport(ctx, scan.meta, scan.rep); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var names []string
+	rows, err := s.r.QueryContext(ctx, `SELECT t.name FROM targets t JOIN hosts h ON h.id=t.host_id WHERE h.name=? AND t.name NOT IN ('gone:1','back:1')`, back.meta.Host)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for rows.Next() {
+		var n string
+		if err := rows.Scan(&n); err != nil {
+			t.Fatal(err)
+		}
+		names = append(names, n)
+	}
+	rows.Close()
+	if n, err := s.CompleteRun(ctx, host(back.meta), "ok", names); err != nil || n != 2 {
+		t.Fatalf("retired %d targets, want 2 (%v)", n, err)
+	}
+	if _, err := s.IngestReport(ctx, back.meta, back.rep); err != nil {
+		t.Fatal(err)
+	}
+	exec(`UPDATE scans SET grype_version='1', db_built='2026-12-01T00:00:00Z' WHERE id=(SELECT latest_scan_id FROM targets WHERE name='kept:1')`)
+	if res, err := s.RecordUnchanged(ctx, kept.meta, "1", "2026-12-01T00:00:00Z"); err != nil || res == nil {
+		t.Fatalf("not recorded as unchanged: %+v, %v", res, err)
+	}
+
+	// Beside the fleet's own containers: one image on several targets and
+	// hosts, a local build, a container without a target and one per odd target.
+	exec(`INSERT INTO container_images(host_id, container, ref, registry, repository, tag, image_id, repo_digest, target_id, first_seen, last_seen)
+		SELECT host_id, 'shared-'||id, 'r/shared:1', 'r', 'r/shared', '1', 'sha256:s', 'sha256:d', id, '', '' FROM targets WHERE retired_at IS NULL
+		UNION ALL SELECT host_id, 'local-'||id, 'local:1', 'r', 'r/local', '1', 'sha256:l'||(id%2), '', id, '', '' FROM targets WHERE retired_at IS NULL
+		UNION ALL SELECT host_id, 'none-'||id, 'none:1', 'r', 'r/none', '1', 'sha256:n', 'sha256:n', NULL, '', '' FROM targets`)
+
+	read := func(q string, args ...any) []string {
+		t.Helper()
+		rows, err := s.r.QueryContext(ctx, q, args...)
+		if err != nil {
+			t.Fatalf("%s: %v", q, err)
+		}
+		defer rows.Close()
+		cols, _ := rows.Columns()
+		var out []string
+		for rows.Next() {
+			row, dest := make([]any, len(cols)), make([]any, len(cols))
+			for i := range row {
+				dest[i] = &row[i]
+			}
+			if err := rows.Scan(dest...); err != nil {
+				t.Fatal(err)
+			}
+			out = append(out, fmt.Sprint(row...))
+		}
+		if err := rows.Err(); err != nil {
+			t.Fatal(err)
+		}
+		slices.Sort(out)
+		return out
+	}
+	images := map[string][]any{
+		"": nil, " WHERE ci.host_id = ?": {1}, " WHERE ci.registry = ?": {"r"}, " WHERE (ci.repository LIKE ? OR h.name LIKE ?)": {"%shared%", "host-1"},
+	}
+	places := findingPlaces(t, s)
+	for _, rules := range triageRuleSets {
+		setTriageRules(t, s, places, rules.name, rules.every)
+		// A host without active findings may have a row of zeros now.
+		got, want := read(`SELECT * FROM (`+hostCountsSQL+`) WHERE t > 0`), read(refHostCountsSQL)
+		if len(want) != benchSmall.hosts || !slices.Equal(got, want) {
+			t.Errorf("%s, hosts:\n got %q\nwant %q", rules.name, got, want)
+		}
+		for cond, args := range images {
+			got, want := read(strings.Replace(imageVulnSQL, "%s", cond, 1), args...), read(strings.Replace(refImageVulnSQL, "%s", cond, 1), args...)
+			if len(want) == 0 || !slices.Equal(got, want) {
+				t.Errorf("%s, images%s:\n got %q\nwant %q", rules.name, cond, got, want)
+			}
+		}
+	}
+
+	// With everything triaged away, both pages show zeros.
+	exec(`DELETE FROM triage_rules`)
+	exec(`INSERT INTO triage_rules(vuln_id,scope,status,created_at,updated_at) SELECT id,'global','ignored','','' FROM vulns`)
+	hosts, err := s.ListHosts(ctx, HostFilter{}, Page{})
+	if err != nil || len(hosts.Items) != benchSmall.hosts {
+		t.Fatalf("hosts = %+v, %v", hosts, err)
+	}
+	for _, h := range hosts.Items {
+		if h.Counts != (Counts{}) || h.Score != 0 || h.KEV != 0 {
+			t.Errorf("%s has %+v, score %d, kev %d with every finding ignored", h.Name, h.Counts, h.Score, h.KEV)
+		}
+	}
 }
