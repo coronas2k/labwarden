@@ -2,7 +2,9 @@ package store
 
 import (
 	"context"
+	"database/sql"
 	"math"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -701,5 +703,72 @@ func TestCompleteRunWithImagesAtomicSemantics(t *testing.T) {
 	}
 	if err := s.r.QueryRowContext(ctx, `SELECT COUNT(*) FROM container_images`).Scan(&imgCount); err != nil || imgCount != 0 {
 		t.Fatalf("images after empty slice = %d, want 0", imgCount)
+	}
+}
+
+func TestMigrationV18BackfillsScanDedupCounts(t *testing.T) {
+	ctx := t.Context()
+	path := filepath.Join(t.TempDir(), "v17.db")
+	raw, err := sql.Open("sqlite", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := raw.Exec(`CREATE TABLE schema_migrations (version INTEGER PRIMARY KEY)`); err != nil {
+		t.Fatal(err)
+	}
+	for i := 0; i < 17; i++ {
+		if _, err := raw.Exec(migrations[i]); err != nil {
+			t.Fatalf("apply v%d: %v", i+1, err)
+		}
+		if _, err := raw.Exec(`INSERT INTO schema_migrations(version) VALUES (?)`, i+1); err != nil {
+			t.Fatalf("record v%d: %v", i+1, err)
+		}
+	}
+	ts := "2026-04-01T00:00:00Z"
+	// Two findings share (vuln_id, pkg_name, pkg_type, location) with different versions/severities/fix states;
+	// migration v18 must deduplicate them using MAX(sev_rank) and MAX(fix_state='fixed').
+	for _, stmt := range []string{
+		`INSERT INTO hosts(id, name, kind, first_seen, last_seen) VALUES (1, 'h1', 'docker', '` + ts + `', '` + ts + `')`,
+		`INSERT INTO targets(id, host_id, name, type, latest_scan_id, first_seen, last_scanned) VALUES (10, 1, 'app:1', 'image', 100, '` + ts + `', '` + ts + `')`,
+		`INSERT INTO scans(id, target_id, host_id, scanned_at, received_at, high, critical, total, fixable) VALUES (100, 10, 1, '` + ts + `', '` + ts + `', 1, 2, 3, 1)`,
+		`INSERT INTO vulns(id, severity, first_seen, updated_at) VALUES ('CVE-DUP', 'Critical', '` + ts + `', '` + ts + `'), ('CVE-OTHER', 'Critical', '` + ts + `', '` + ts + `')`,
+		`INSERT INTO findings(scan_id, vuln_id, severity, sev_rank, pkg_name, pkg_version, pkg_type, location, fix_state, first_seen, is_current) VALUES
+			(100, 'CVE-DUP', 'High', 4, 'openssl', '1.0', 'deb', '/usr/lib', 'not-fixed', '` + ts + `', 1),
+			(100, 'CVE-DUP', 'Critical', 5, 'openssl', '1.1', 'deb', '/usr/lib', 'fixed', '` + ts + `', 1),
+			(100, 'CVE-OTHER', 'Critical', 5, 'curl', '7.0', 'deb', '/usr/bin', 'not-fixed', '` + ts + `', 1)`,
+		`INSERT INTO container_images(host_id, container, ref, registry, repository, tag, image_id, repo_digest, target_id, first_seen, last_seen)
+			VALUES (1, 'c1', 'app:1', 'docker.io', 'docker.io/library/app', '1', 'sha256:aaa', 'sha256:bbb', 10, '` + ts + `', '` + ts + `')`,
+	} {
+		if _, err := raw.Exec(stmt); err != nil {
+			t.Fatalf("seed %s: %v", stmt, err)
+		}
+	}
+	raw.Close()
+
+	s, err := Open(path)
+	if err != nil {
+		t.Fatalf("Open(migrate v17->v18): %v", err)
+	}
+	defer s.Close()
+
+	got, err := s.ListImages(ctx, ImageFilter{}, Page{Size: 10})
+	if err != nil || len(got.Items) != 1 {
+		t.Fatalf("ListImages = %+v, %v", got, err)
+	}
+	r := got.Items[0]
+	if r.Critical != 2 || r.High != 0 || r.Total != 2 || r.Fixable != 1 || r.Vulns != 2 {
+		t.Fatalf("backfilled dedup counts = %+v, want Critical=2 High=0 Total=2 Fixable=1 Vulns=2", r)
+	}
+	// Ignoring CVE-DUP subtracts its deduplicated finding (Critical=1, Fixable=1, Vulns=1).
+	if err := s.SetTriageRule(ctx, "CVE-DUP", TriageScope{Scope: "global"}, "ignored", "test", ""); err != nil {
+		t.Fatal(err)
+	}
+	got, err = s.ListImages(ctx, ImageFilter{}, Page{Size: 10})
+	if err != nil || len(got.Items) != 1 {
+		t.Fatalf("ListImages after triage = %+v, %v", got, err)
+	}
+	r = got.Items[0]
+	if r.Critical != 1 || r.High != 0 || r.Total != 1 || r.Fixable != 0 || r.Vulns != 1 {
+		t.Fatalf("post-triage dedup counts = %+v, want Critical=1 High=0 Total=1 Fixable=0 Vulns=1", r)
 	}
 }

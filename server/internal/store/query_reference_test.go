@@ -326,7 +326,7 @@ func TestHostAndImageCountsMatchReference(t *testing.T) {
 				t.Errorf("%s, images%s:\n got %q\nwant %q", rules.name, cond, got, want)
 			}
 		}
-		// Verify ListImages's Go-side aggregation (loadImageVulnsTx) matches refImageVulnSQL.
+		// Verify ListImages matches refImageVulnSQL end-to-end.
 		imgList, err := s.ListImages(ctx, ImageFilter{}, Page{Size: 500})
 		if err != nil {
 			t.Fatal(err)

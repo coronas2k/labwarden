@@ -50,25 +50,6 @@ func (c *Counts) addRank(rank int) {
 	}
 }
 
-func (c Counts) count(sev string) (int, bool) {
-	switch sev {
-	case "Critical":
-		return c.Critical, true
-	case "High":
-		return c.High, true
-	case "Medium":
-		return c.Medium, true
-	case "Low":
-		return c.Low, true
-	case "Negligible":
-		return c.Negligible, true
-	case "Unknown":
-		return c.Unknown, true
-	default:
-		return 0, false
-	}
-}
-
 type HostRow struct {
 	ID            int64     `json:"id"`
 	Name          string    `json:"name"`

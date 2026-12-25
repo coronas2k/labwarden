@@ -157,17 +157,28 @@ func (s *Store) IngestReport(ctx context.Context, m IngestMeta, rep *grype.Repor
 		rows.Close()
 	}
 
+	type dedupVal struct {
+		maxRank int
+		fixable bool
+	}
 	counts := map[string]int{}
 	fixable, newCount := 0, 0
-	current := make(map[findingKey]struct{}, len(findings))
+	current := make(map[findingKey]dedupVal, len(findings))
 	var fresh []NewFinding
 	for _, f := range findings {
 		counts[f.Severity]++
-		if f.FixState == "fixed" {
+		fixed := f.FixState == "fixed"
+		if fixed {
 			fixable++
 		}
 		k := findingKey{f.VulnID, f.PkgName, f.PkgType, f.Location}
-		current[k] = struct{}{}
+		rank := grype.SeverityRank(f.Severity)
+		v, seen := current[k]
+		if !seen || rank > v.maxRank {
+			v.maxRank = rank
+		}
+		v.fixable = v.fixable || fixed
+		current[k] = v
 		if _, ok := prev[k]; !ok {
 			if prevScan.Valid {
 				newCount++
@@ -175,6 +186,16 @@ func (s *Store) IngestReport(ctx context.Context, m IngestMeta, rep *grype.Repor
 			fresh = append(fresh, NewFinding{VulnID: f.VulnID, Severity: f.Severity, KEV: f.KEV,
 				PkgName: f.PkgName, PkgVersion: f.PkgVersion, FixVersion: f.FixVersions, FixState: f.FixState})
 		}
+	}
+	var dedup Counts
+	dedupVulns := make(map[string]struct{}, len(vulns))
+	for k, v := range current {
+		dedup.Total++
+		dedup.addRank(v.maxRank)
+		if v.fixable {
+			dedup.Fixable++
+		}
+		dedupVulns[k.vulnID] = struct{}{}
 	}
 	fixedCount := 0
 	for k := range prev {
@@ -192,11 +213,13 @@ func (s *Store) IngestReport(ctx context.Context, m IngestMeta, rep *grype.Repor
 	var scanID int64
 	err = tx.QueryRowContext(ctx, `
 		INSERT INTO scans(target_id, host_id, source, run_id, grype_version, db_built, scanned_at, received_at, duration_ms,
-		  critical, high, medium, low, negligible, unknown, total, fixable, new_count, fixed_count)
-		VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) RETURNING id`,
+		  critical, high, medium, low, negligible, unknown, total, fixable, new_count, fixed_count,
+		  dedup_critical, dedup_high, dedup_medium, dedup_low, dedup_negligible, dedup_unknown, dedup_total, dedup_fixable, dedup_vulns)
+		VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) RETURNING id`,
 		targetID, hostID, m.Source, m.RunID, rep.Descriptor.Version, rep.DBBuilt(), scannedAt, ts, m.DurationMS,
 		counts["Critical"], counts["High"], counts["Medium"], counts["Low"], counts["Negligible"], counts["Unknown"],
-		len(findings), fixable, newCount, fixedCount).Scan(&scanID)
+		len(findings), fixable, newCount, fixedCount,
+		dedup.Critical, dedup.High, dedup.Medium, dedup.Low, dedup.Negligible, dedup.Unknown, dedup.Total, dedup.Fixable, len(dedupVulns)).Scan(&scanID)
 	if err != nil {
 		return nil, fmt.Errorf("insert scan: %w", err)
 	}
