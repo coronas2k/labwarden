@@ -3,7 +3,6 @@
 package version
 
 import (
-	"regexp"
 	"sort"
 	"strconv"
 	"strings"
@@ -18,25 +17,81 @@ func IsOSPackage(pkgType string) bool {
 	return false
 }
 
-var (
-	reLeadPrefix  = regexp.MustCompile(`^(?:v|go)(\d)`)
-	rePlusBuild   = regexp.MustCompile(`\+.*$`)
-	rePreRelease  = regexp.MustCompile(`(\d)\.?(a|b|rc|dev)(\d)`)
-	reSemver      = regexp.MustCompile(`^v?(\d+)\.(\d+)\.(\d+)(?:-([0-9A-Za-z.-]+))?(?:\+.*)?$`)
-	reEpoch       = regexp.MustCompile(`^(?:(\d+):)?([\s\S]*)$`)
-	reSeriesSplit = regexp.MustCompile(`[.~+-]`)
-	reAllDigits   = regexp.MustCompile(`^\d+$`)
-)
-
-func normal(v, pkgType string) string {
+// normal strips a v or go prefix, and outside OS packages also the build
+// metadata, and marks a pre-release with "~" so that it sorts first.
+func normal(v string, osPkg bool) string {
 	s := strings.TrimSpace(v)
-	s = reLeadPrefix.ReplaceAllString(s, "$1")
-	if !IsOSPackage(pkgType) {
-		s = rePlusBuild.ReplaceAllString(s, "")
-		s = strings.Replace(s, "-", "~", 1)
-		s = rePreRelease.ReplaceAllString(s, "$1~$2$3")
+	for _, prefix := range []string{"v", "go"} {
+		if rest, ok := strings.CutPrefix(s, prefix); ok && rest != "" && isDigit(rest[0]) {
+			s = rest
+			break
+		}
 	}
-	return s
+	if osPkg {
+		return s
+	}
+	line := strings.LastIndexByte(s, '\n') + 1
+	if i := strings.IndexByte(s[line:], '+'); i >= 0 {
+		s = s[:line+i]
+	}
+	return markPreReleases(strings.Replace(s, "-", "~", 1))
+}
+
+// markPreReleases rewrites a, b, rc or dev between two digits, with an optional
+// dot before it, to "~" and the word: "1.0rc1" and "1.0.rc1" become "1.0~rc1".
+func markPreReleases(s string) string {
+	var out strings.Builder
+	done := 0 // s[:done] is in out
+	for i := 0; i < len(s); i++ {
+		if !isDigit(s[i]) {
+			continue
+		}
+		word := i + 1
+		if word < len(s) && s[word] == '.' {
+			word++
+		}
+		end := word + preReleaseWord(s[word:])
+		if end == word || end == len(s) || !isDigit(s[end]) {
+			continue
+		}
+		out.WriteString(s[done : i+1])
+		out.WriteByte('~')
+		out.WriteString(s[word : end+1])
+		done = end + 1
+		i = end // the digit after the word does not start another one
+	}
+	if done == 0 {
+		return s
+	}
+	out.WriteString(s[done:])
+	return out.String()
+}
+
+// preReleaseWord returns the length of the pre-release word s starts with.
+func preReleaseWord(s string) int {
+	for _, w := range []string{"a", "b", "rc", "dev"} {
+		if strings.HasPrefix(s, w) {
+			return len(w)
+		}
+	}
+	return 0
+}
+
+// SplitEpoch splits "2:1.0" into "2" and "1.0". The epoch is "" if v has none.
+func SplitEpoch(v string) (epoch, rest string) {
+	if n := digits(v); n > 0 && n < len(v) && v[n] == ':' {
+		return v[:n], v[n+1:]
+	}
+	return "", v
+}
+
+// digits returns the length of the run of digits s starts with.
+func digits(s string) int {
+	n := 0
+	for n < len(s) && isDigit(s[n]) {
+		n++
+	}
+	return n
 }
 
 func isDigit(b byte) bool { return b >= '0' && b <= '9' }
@@ -58,6 +113,9 @@ func charRank(s string, i int) int {
 
 // part implements dpkg version ordering: runs of digits as numbers, the rest by rank.
 func part(a, b string) int {
+	if a == b {
+		return 0
+	}
 	i, j := 0, 0
 	for i < len(a) || j < len(b) {
 		for (i < len(a) && !isDigit(a[i])) || (j < len(b) && !isDigit(b[j])) {
@@ -90,115 +148,169 @@ func part(a, b string) int {
 	return 0
 }
 
-func compareSemver(a, b string) (int, bool) {
-	ma := reSemver.FindStringSubmatch(strings.TrimSpace(a))
-	mb := reSemver.FindStringSubmatch(strings.TrimSpace(b))
-	if ma == nil || mb == nil {
-		return 0, false
+// semver is a semantic version; ok is false if the text is not one.
+type semver struct {
+	num [3]int
+	pre string
+	ok  bool
+}
+
+func parseSemver(v string) semver {
+	var sv semver
+	s := strings.TrimPrefix(strings.TrimSpace(v), "v")
+	for i := range sv.num {
+		if i > 0 {
+			var dot bool
+			if s, dot = strings.CutPrefix(s, "."); !dot {
+				return semver{}
+			}
+		}
+		n := digits(s)
+		if n == 0 {
+			return semver{}
+		}
+		sv.num[i], _ = strconv.Atoi(s[:n]) // too large a number becomes the largest int
+		s = s[n:]
 	}
-	for i := 1; i <= 3; i++ {
-		na, _ := strconv.Atoi(ma[i])
-		nb, _ := strconv.Atoi(mb[i])
-		if na != nb {
-			return na - nb, true
+	if rest, ok := strings.CutPrefix(s, "-"); ok {
+		n := 0
+		for n < len(rest) && (isDigit(rest[n]) || isAlpha(rest[n]) || rest[n] == '.' || rest[n] == '-') {
+			n++
+		}
+		if n == 0 {
+			return semver{}
+		}
+		sv.pre, s = rest[:n], rest[n:]
+	}
+	sv.ok = s == "" || s[0] == '+' && !strings.Contains(s, "\n")
+	return sv
+}
+
+func compareSemver(a, b semver) int {
+	for i := range a.num {
+		if a.num[i] != b.num[i] {
+			return a.num[i] - b.num[i]
 		}
 	}
-	pa, pb := ma[4], mb[4]
+	pa, pb := a.pre, b.pre
 	if pa == "" && pb == "" {
-		return 0, true
+		return 0
 	}
 	if pa == "" {
-		return 1, true
+		return 1
 	}
 	if pb == "" {
-		return -1, true
+		return -1
 	}
 	ia := strings.Split(pa, ".")
 	ib := strings.Split(pb, ".")
-	maxLen := len(ia)
-	if len(ib) > maxLen {
-		maxLen = len(ib)
-	}
-	for i := 0; i < maxLen; i++ {
+	for i := range max(len(ia), len(ib)) {
 		if i >= len(ia) {
-			return -1, true
+			return -1
 		}
 		if i >= len(ib) {
-			return 1, true
+			return 1
 		}
 		xa, xb := ia[i], ib[i]
 		if xa == xb {
 			continue
 		}
-		na := reAllDigits.MatchString(xa)
-		nb := reAllDigits.MatchString(xb)
+		na := xa != "" && digits(xa) == len(xa)
+		nb := xb != "" && digits(xb) == len(xb)
 		if na && nb {
 			va, _ := strconv.Atoi(xa)
 			vb, _ := strconv.Atoi(xb)
-			return va - vb, true
+			return va - vb
 		}
 		if na != nb {
 			if na {
-				return -1, true
+				return -1
 			}
-			return 1, true
+			return 1
 		}
 		if xa < xb {
-			return -1, true
+			return -1
 		}
-		return 1, true
+		return 1
 	}
-	return 0, true
+	return 0
 }
 
-func splitVersion(v, pkgType string) (epoch, upstream, rev string) {
-	m := reEpoch.FindStringSubmatch(normal(v, pkgType))
-	epoch = "0"
-	if m[1] != "" {
-		epoch = m[1]
-	}
-	rest := m[2]
-	cut := -1
-	if IsOSPackage(pkgType) {
-		cut = strings.LastIndexByte(rest, '-')
-	}
-	if cut < 0 {
-		return epoch, rest, ""
-	}
-	return epoch, rest[:cut], rest[cut+1:]
+// parsed is a version read once, so that comparing it many times is cheap.
+type parsed struct {
+	raw      string
+	body     string // normalised, without the epoch
+	epoch    string
+	upstream string
+	rev      string // OS packages only
+	branch   string // the first two parts, see series
+	semver   semver // npm only
 }
+
+func parse(v, pkgType string) *parsed {
+	osPkg := IsOSPackage(pkgType)
+	p := &parsed{raw: v}
+	p.epoch, p.body = SplitEpoch(normal(v, osPkg))
+	if p.epoch == "" {
+		p.epoch = "0"
+	}
+	p.upstream = p.body
+	if osPkg {
+		if cut := strings.LastIndexByte(p.body, '-'); cut >= 0 {
+			p.upstream, p.rev = p.body[:cut], p.body[cut+1:]
+		}
+	}
+	p.branch = p.series(2)
+	if pkgType == "npm" {
+		p.semver = parseSemver(v)
+	}
+	return p
+}
+
+// compare orders two versions parsed for the same package type.
+func (p *parsed) compare(q *parsed) int {
+	if p.semver.ok && q.semver.ok {
+		return compareSemver(p.semver, q.semver)
+	}
+	if d := part(p.epoch, q.epoch); d != 0 {
+		return d
+	}
+	if d := part(p.upstream, q.upstream); d != 0 {
+		return d
+	}
+	return part(p.rev, q.rev)
+}
+
+// series returns the first depth parts of the version, joined with dots.
+func (p *parsed) series(depth int) string {
+	var out strings.Builder
+	rest := p.body
+	for i := range depth {
+		n := strings.IndexAny(rest, ".~+-")
+		if n < 0 {
+			if i == 0 {
+				return rest
+			}
+			out.WriteString(rest)
+			break
+		}
+		if i == depth-1 {
+			out.WriteString(rest[:n])
+			break
+		}
+		out.WriteString(rest[:n])
+		out.WriteByte('.')
+		rest = rest[n+1:]
+	}
+	return out.String()
+}
+
+func (p *parsed) major() string { return p.series(1) }
 
 // Compare orders two versions for pkgType (<0 if a<b, 0 if equal, >0 if a>b).
 func Compare(a, b, pkgType string) int {
-	if pkgType == "npm" {
-		if sv, ok := compareSemver(a, b); ok {
-			return sv
-		}
-	}
-	e1, u1, r1 := splitVersion(a, pkgType)
-	e2, u2, r2 := splitVersion(b, pkgType)
-	if d := part(e1, e2); d != 0 {
-		return d
-	}
-	if d := part(u1, u2); d != 0 {
-		return d
-	}
-	return part(r1, r2)
+	return parse(a, pkgType).compare(parse(b, pkgType))
 }
-
-func series(v, pkgType string, depth int) string {
-	s := normal(v, pkgType)
-	if m := reEpoch.FindStringSubmatch(s); m != nil {
-		s = m[2]
-	}
-	parts := reSeriesSplit.Split(s, -1)
-	if len(parts) > depth {
-		parts = parts[:depth]
-	}
-	return strings.Join(parts, ".")
-}
-
-func major(v, pkgType string) string { return series(v, pkgType, 1) }
 
 // Alternatives splits a comma-separated fix version list ("4.2.24, 5.1.12").
 func Alternatives(fixVersions string) []string {
@@ -217,30 +329,20 @@ func Clears(ver, fixVersions, pkgType string) bool {
 	if len(alts) == 0 {
 		return false
 	}
-	if len(alts) > 1 {
-		vSeries := series(ver, pkgType, 2)
-		var same []string
-		for _, a := range alts {
-			if series(a, pkgType, 2) == vSeries {
-				same = append(same, a)
+	v := parse(ver, pkgType)
+	sameBranch, newerThanAll := false, true
+	for _, alt := range alts {
+		a := parse(alt, pkgType)
+		reached := v.compare(a) >= 0
+		if a.branch == v.branch {
+			if reached {
+				return true
 			}
+			sameBranch = true
 		}
-		if len(same) > 0 {
-			for _, a := range same {
-				if Compare(ver, a, pkgType) >= 0 {
-					return true
-				}
-			}
-			return false
-		}
-		for _, a := range alts {
-			if Compare(ver, a, pkgType) < 0 {
-				return false
-			}
-		}
-		return true
+		newerThanAll = newerThanAll && reached
 	}
-	return Compare(ver, alts[0], pkgType) >= 0
+	return !sameBranch && newerThanAll
 }
 
 // Upgrade describes the recommended full upgrade and optional same-major stay.
@@ -249,28 +351,32 @@ type Upgrade struct {
 	Stay string
 }
 
+// fixList is a distinct list of fix versions and how many findings carry it.
+type fixList struct {
+	alts     []*parsed
+	findings int
+}
+
 // clearCounts returns, for each of the ascending candidates, how many findings
-// it clears as Clears defines it. findings maps a fix list to the number of
-// findings carrying it.
+// it clears as Clears defines it.
 //
 // Testing every candidate against every finding takes minutes for a kernel.
 // Instead, note that a finding is cleared by a candidate from the lowest fix on
 // the candidate's own series onwards, or, if it has no fix there, from its
 // highest fix onwards. Binary searching for those two starting points and
 // summing along the candidates gives every count at once.
-func clearCounts(candidates []string, findings map[string]int, pkgType string) []int {
+func clearCounts(candidates []*parsed, lists []*fixList) []int {
 	all := make([]int, len(candidates))
 	bySeries := make(map[string][]int)
 	for i, c := range candidates {
 		all[i] = i
-		s := series(c, pkgType, 2)
-		bySeries[s] = append(bySeries[s], i)
+		bySeries[c.branch] = append(bySeries[c.branch], i)
 	}
 
 	// add changes delta by n at the first of the candidates at idx (ascending)
 	// that is not older than from.
-	add := func(delta, idx []int, from string, n int) {
-		at := sort.Search(len(idx), func(i int) bool { return Compare(candidates[idx[i]], from, pkgType) >= 0 })
+	add := func(delta, idx []int, from *parsed, n int) {
+		at := sort.Search(len(idx), func(i int) bool { return candidates[idx[i]].compare(from) >= 0 })
 		if at < len(idx) {
 			delta[idx[at]] += n
 		}
@@ -278,25 +384,28 @@ func clearCounts(candidates []string, findings map[string]int, pkgType string) [
 
 	byHighest := make([]int, len(candidates))    // counted along all candidates
 	bySameSeries := make([]int, len(candidates)) // correction, counted along one series
-	for fixVersions, n := range findings {
-		var highest string
-		lowest := make(map[string]string)
-		for i, a := range Alternatives(fixVersions) {
-			if i == 0 || Compare(a, highest, pkgType) > 0 {
+	lowest := make(map[string]*parsed)
+	for _, list := range lists {
+		var highest *parsed
+		clear(lowest)
+		for _, a := range list.alts {
+			if highest == nil || a.compare(highest) > 0 {
 				highest = a
 			}
-			s := series(a, pkgType, 2)
-			if l, ok := lowest[s]; !ok || Compare(a, l, pkgType) < 0 {
-				lowest[s] = a
+			if l, ok := lowest[a.branch]; !ok || a.compare(l) < 0 {
+				lowest[a.branch] = a
 			}
 		}
-		if len(lowest) == 0 {
+		if highest == nil {
 			continue
 		}
-		add(byHighest, all, highest, n)
-		for s, l := range lowest {
-			add(bySameSeries, bySeries[s], l, n)
-			add(bySameSeries, bySeries[s], highest, -n)
+		add(byHighest, all, highest, list.findings)
+		for branch, l := range lowest {
+			if l == highest {
+				continue // nothing to correct
+			}
+			add(bySameSeries, bySeries[branch], l, list.findings)
+			add(bySameSeries, bySeries[branch], highest, -list.findings)
 		}
 	}
 
@@ -320,53 +429,60 @@ func clearCounts(candidates []string, findings map[string]int, pkgType string) [
 // findings, and offers a same-major Stay option for non-OS packages when Full
 // crosses a major boundary.
 func ResolveUpgrade(installed string, fixes []string, pkgType string) *Upgrade {
+	inst := parse(installed, pkgType)
 	// Many findings share one fix list (a kernel has thousands), so each distinct
-	// list is read once and weighted by the number of findings carrying it.
-	findings := make(map[string]int)
-	seen := make(map[string]struct{})
-	var candidates []string
+	// list, and each distinct version in them, is read once.
+	byText := make(map[string]*fixList)
+	versions := make(map[string]*parsed)
+	var lists []*fixList
+	var candidates []*parsed
 	for _, f := range fixes {
-		findings[f]++
-		if findings[f] > 1 {
+		if list, ok := byText[f]; ok {
+			list.findings++
 			continue
 		}
-		for _, c := range Alternatives(f) {
-			if _, ok := seen[c]; ok {
-				continue
+		list := &fixList{findings: 1}
+		byText[f] = list
+		lists = append(lists, list)
+		for _, alt := range Alternatives(f) {
+			v, ok := versions[alt]
+			if !ok {
+				v = parse(alt, pkgType)
+				versions[alt] = v
+				if installed == "" || v.compare(inst) > 0 {
+					candidates = append(candidates, v)
+				}
 			}
-			seen[c] = struct{}{}
-			if installed == "" || Compare(c, installed, pkgType) > 0 {
-				candidates = append(candidates, c)
-			}
+			list.alts = append(list.alts, v)
 		}
 	}
-	sort.Slice(candidates, func(i, j int) bool {
-		return Compare(candidates[i], candidates[j], pkgType) < 0
-	})
+	sort.Slice(candidates, func(i, j int) bool { return candidates[i].compare(candidates[j]) < 0 })
 
-	counts := clearCounts(candidates, findings, pkgType)
+	counts := clearCounts(candidates, lists)
 
 	// best returns the first of the candidates accepted by keep that clears the
-	// most findings.
-	best := func(keep func(string) bool) (string, bool) {
-		var topV string
+	// most findings, or nil.
+	best := func(keep func(*parsed) bool) *parsed {
+		var top *parsed
 		topN := 0
 		for i, v := range candidates {
 			if counts[i] > topN && keep(v) {
-				topV, topN = v, counts[i]
+				top, topN = v, counts[i]
 			}
 		}
-		return topV, topN > 0
+		return top
 	}
 
-	full, ok := best(func(string) bool { return true })
-	if !ok {
+	full := best(func(*parsed) bool { return true })
+	if full == nil {
 		return nil
 	}
-	if IsOSPackage(pkgType) || major(full, pkgType) == major(installed, pkgType) {
-		return &Upgrade{Full: full}
+	up := &Upgrade{Full: full.raw}
+	if IsOSPackage(pkgType) || full.major() == inst.major() {
+		return up
 	}
-	instMaj := major(installed, pkgType)
-	stay, _ := best(func(v string) bool { return major(v, pkgType) == instMaj })
-	return &Upgrade{Full: full, Stay: stay}
+	if stay := best(func(v *parsed) bool { return v.major() == inst.major() }); stay != nil {
+		up.Stay = stay.raw
+	}
+	return up
 }

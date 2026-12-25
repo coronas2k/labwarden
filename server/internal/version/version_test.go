@@ -3,7 +3,6 @@ package version
 import (
 	"fmt"
 	"math/rand/v2"
-	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -112,36 +111,68 @@ func randomVersion(r *rand.Rand) string {
 	return []string{"", "", "", "", "", "v", "go", "1:"}[r.IntN(8)] + v
 }
 
-// clearCounts is a shortcut for calling Clears on every pair; it must agree.
-func TestClearCountsMatchesClears(t *testing.T) {
+var testTypes = []string{"deb", "apk", "rpm", "linux-kernel", "python", "npm", "go-module"}
+
+func sign(n int) int { return max(-1, min(1, n)) }
+
+func checkAgainstReference(t *testing.T, a, b, typ string) {
+	t.Helper()
+	if got, want := Compare(a, b, typ), refCompare(a, b, typ); sign(got) != sign(want) {
+		t.Errorf("Compare(%q, %q, %s) = %d, want %d", a, b, typ, got, want)
+	}
+	if got, want := Clears(a, b, typ), refClears(a, b, typ); got != want {
+		t.Errorf("Clears(%q, %q, %s) = %v, want %v", a, b, typ, got, want)
+	}
+	for depth := 1; depth <= 3; depth++ {
+		if got, want := parse(a, typ).series(depth), refSeries(a, typ, depth); got != want {
+			t.Errorf("series(%q, %s, %d) = %q, want %q", a, typ, depth, got, want)
+		}
+	}
+}
+
+// Versions are read by hand for speed; the result must stay that of the
+// regular expressions, also for text that is hardly a version.
+func TestMatchesReference(t *testing.T) {
+	const chars = "00112.....--~~++::abcdevgorc_ \n\xff"
 	r := rand.New(rand.NewPCG(1, 2))
-	for _, typ := range []string{"deb", "apk", "rpm", "linux-kernel", "python", "npm", "go-module"} {
+	version := func() string {
+		if r.IntN(2) == 0 {
+			return randomVersion(r)
+		}
+		b := make([]byte, r.IntN(12))
+		for i := range b {
+			b[i] = chars[r.IntN(len(chars))]
+		}
+		return string(b)
+	}
+	for _, typ := range testTypes {
+		for range 5000 {
+			checkAgainstReference(t, version(), version()+[]string{"", ", " + version()}[r.IntN(2)], typ)
+		}
 		for range 600 {
-			findings := map[string]int{}
-			var candidates []string
-			for range 1 + r.IntN(8) {
-				alts := []string{randomVersion(r)}
+			fixes := make([]string, 1+r.IntN(8))
+			for i := range fixes {
+				fixes[i] = randomVersion(r)
 				for r.IntN(2) == 0 {
-					alts = append(alts, randomVersion(r))
+					fixes[i] += ", " + randomVersion(r)
 				}
-				findings[strings.Join(alts, ", ")] += 1 + r.IntN(3)
-				candidates = append(candidates, alts...)
 			}
-			slices.SortStableFunc(candidates, func(a, b string) int { return Compare(a, b, typ) })
-			got := clearCounts(candidates, findings, typ)
-			for i, c := range candidates {
-				want := 0
-				for f, n := range findings {
-					if Clears(c, f, typ) {
-						want += n
-					}
-				}
-				if got[i] != want {
-					t.Fatalf("%s: %q clears %d of %v, want %d", typ, c, got[i], findings, want)
-				}
+			installed := []string{"", randomVersion(r), randomVersion(r)}[r.IntN(3)]
+			got, want := ResolveUpgrade(installed, fixes, typ), refResolveUpgrade(installed, fixes, typ)
+			if (got == nil) != (want == nil) || got != nil && *got != *want {
+				t.Fatalf("ResolveUpgrade(%q, %q, %s) = %+v, want %+v", installed, fixes, typ, got, want)
 			}
 		}
 	}
+}
+
+func FuzzMatchesReference(f *testing.F) {
+	for i, v := range []string{"1:2.36-9+deb12u10", "v1.0.0-rc.1+build", "go1.2.dev3", "1.0a1b2", "99999999999999999999.0.0", "1.\n+2"} {
+		f.Add(v, "1.0.0-beta.2, 2.0", uint8(i))
+	}
+	f.Fuzz(func(t *testing.T, a, b string, typ uint8) {
+		checkAgainstReference(t, a, b, testTypes[int(typ)%len(testTypes)])
+	})
 }
 
 // A kernel image carries thousands of findings with mostly different fix lists.
