@@ -1,6 +1,13 @@
 package version
 
-import "testing"
+import (
+	"fmt"
+	"math/rand/v2"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+)
 
 func TestCompareDebian(t *testing.T) {
 	cases := []struct {
@@ -90,5 +97,72 @@ func TestIsOSPackage(t *testing.T) {
 		if IsOSPackage(typ) {
 			t.Errorf("IsOSPackage(%q) = true, want false", typ)
 		}
+	}
+}
+
+// randomVersion covers the shapes Compare treats differently: two to four
+// parts, pre-releases, builds, epochs, revisions and v/go prefixes.
+func randomVersion(r *rand.Rand) string {
+	v := fmt.Sprintf("%d.%d", r.IntN(3), r.IntN(3))
+	for range r.IntN(3) {
+		v += fmt.Sprintf(".%d", r.IntN(4))
+	}
+	v += []string{"", "", "", "", "-rc1", "-rc.2", "-alpha", "-alpha.1", "-beta", "rc1", ".post1", "+build.1",
+		"-1", "-2", "-1~deb12u1", "+deb12u2", "~beta1", "a", "-r3", "_p1"}[r.IntN(20)]
+	return []string{"", "", "", "", "", "v", "go", "1:"}[r.IntN(8)] + v
+}
+
+// clearCounts is a shortcut for calling Clears on every pair; it must agree.
+func TestClearCountsMatchesClears(t *testing.T) {
+	r := rand.New(rand.NewPCG(1, 2))
+	for _, typ := range []string{"deb", "apk", "rpm", "linux-kernel", "python", "npm", "go-module"} {
+		for range 600 {
+			findings := map[string]int{}
+			var candidates []string
+			for range 1 + r.IntN(8) {
+				alts := []string{randomVersion(r)}
+				for r.IntN(2) == 0 {
+					alts = append(alts, randomVersion(r))
+				}
+				findings[strings.Join(alts, ", ")] += 1 + r.IntN(3)
+				candidates = append(candidates, alts...)
+			}
+			slices.SortStableFunc(candidates, func(a, b string) int { return Compare(a, b, typ) })
+			got := clearCounts(candidates, findings, typ)
+			for i, c := range candidates {
+				want := 0
+				for f, n := range findings {
+					if Clears(c, f, typ) {
+						want += n
+					}
+				}
+				if got[i] != want {
+					t.Fatalf("%s: %q clears %d of %v, want %d", typ, c, got[i], findings, want)
+				}
+			}
+		}
+	}
+}
+
+// A kernel image carries thousands of findings with mostly different fix lists.
+// Testing every candidate against every finding took minutes and left the Patch
+// page loading; the bound is far above what the current code needs.
+func TestResolveUpgradeKernelSizedPackage(t *testing.T) {
+	branches := []string{"5.10", "5.15", "6.1", "6.6", "6.12", "6.18"}
+	fixes := make([]string, 12000)
+	for i := range fixes {
+		var alts []string
+		for j, b := range branches {
+			alts = append(alts, fmt.Sprintf("%s.%d", b, 1+(i%3000)/(j+1)))
+		}
+		fixes[i] = strings.Join(alts, ", ")
+	}
+	start := time.Now()
+	up := ResolveUpgrade("6.8.0-generic", fixes, "linux-kernel")
+	if took := time.Since(start); took > 20*time.Second {
+		t.Errorf("resolving %d findings took %v", len(fixes), took)
+	}
+	if up == nil || up.Full != "6.12.600" || up.Stay != "" {
+		t.Errorf("ResolveUpgrade = %+v", up)
 	}
 }

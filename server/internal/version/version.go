@@ -249,13 +249,87 @@ type Upgrade struct {
 	Stay string
 }
 
+// clearCounts returns, for each of the ascending candidates, how many findings
+// it clears as Clears defines it. findings maps a fix list to the number of
+// findings carrying it.
+//
+// Testing every candidate against every finding takes minutes for a kernel.
+// Instead, note that a finding is cleared by a candidate from the lowest fix on
+// the candidate's own series onwards, or, if it has no fix there, from its
+// highest fix onwards. Binary searching for those two starting points and
+// summing along the candidates gives every count at once.
+func clearCounts(candidates []string, findings map[string]int, pkgType string) []int {
+	all := make([]int, len(candidates))
+	bySeries := make(map[string][]int)
+	for i, c := range candidates {
+		all[i] = i
+		s := series(c, pkgType, 2)
+		bySeries[s] = append(bySeries[s], i)
+	}
+
+	// add changes delta by n at the first of the candidates at idx (ascending)
+	// that is not older than from.
+	add := func(delta, idx []int, from string, n int) {
+		at := sort.Search(len(idx), func(i int) bool { return Compare(candidates[idx[i]], from, pkgType) >= 0 })
+		if at < len(idx) {
+			delta[idx[at]] += n
+		}
+	}
+
+	byHighest := make([]int, len(candidates))    // counted along all candidates
+	bySameSeries := make([]int, len(candidates)) // correction, counted along one series
+	for fixVersions, n := range findings {
+		var highest string
+		lowest := make(map[string]string)
+		for i, a := range Alternatives(fixVersions) {
+			if i == 0 || Compare(a, highest, pkgType) > 0 {
+				highest = a
+			}
+			s := series(a, pkgType, 2)
+			if l, ok := lowest[s]; !ok || Compare(a, l, pkgType) < 0 {
+				lowest[s] = a
+			}
+		}
+		if len(lowest) == 0 {
+			continue
+		}
+		add(byHighest, all, highest, n)
+		for s, l := range lowest {
+			add(bySameSeries, bySeries[s], l, n)
+			add(bySameSeries, bySeries[s], highest, -n)
+		}
+	}
+
+	counts := make([]int, len(candidates))
+	sum := 0
+	for i := range counts {
+		sum += byHighest[i]
+		counts[i] = sum
+	}
+	for _, idx := range bySeries {
+		sum = 0
+		for _, i := range idx {
+			sum += bySameSeries[i]
+			counts[i] += sum
+		}
+	}
+	return counts
+}
+
 // ResolveUpgrade picks the smallest candidate version that clears the most
 // findings, and offers a same-major Stay option for non-OS packages when Full
 // crosses a major boundary.
 func ResolveUpgrade(installed string, fixes []string, pkgType string) *Upgrade {
+	// Many findings share one fix list (a kernel has thousands), so each distinct
+	// list is read once and weighted by the number of findings carrying it.
+	findings := make(map[string]int)
 	seen := make(map[string]struct{})
 	var candidates []string
 	for _, f := range fixes {
+		findings[f]++
+		if findings[f] > 1 {
+			continue
+		}
 		for _, c := range Alternatives(f) {
 			if _, ok := seen[c]; ok {
 				continue
@@ -270,24 +344,22 @@ func ResolveUpgrade(installed string, fixes []string, pkgType string) *Upgrade {
 		return Compare(candidates[i], candidates[j], pkgType) < 0
 	})
 
-	best := func(from []string) (string, bool) {
+	counts := clearCounts(candidates, findings, pkgType)
+
+	// best returns the first of the candidates accepted by keep that clears the
+	// most findings.
+	best := func(keep func(string) bool) (string, bool) {
 		var topV string
 		topN := 0
-		for _, v := range from {
-			n := 0
-			for _, f := range fixes {
-				if Clears(v, f, pkgType) {
-					n++
-				}
-			}
-			if n > topN {
-				topV, topN = v, n
+		for i, v := range candidates {
+			if counts[i] > topN && keep(v) {
+				topV, topN = v, counts[i]
 			}
 		}
 		return topV, topN > 0
 	}
 
-	full, ok := best(candidates)
+	full, ok := best(func(string) bool { return true })
 	if !ok {
 		return nil
 	}
@@ -295,12 +367,6 @@ func ResolveUpgrade(installed string, fixes []string, pkgType string) *Upgrade {
 		return &Upgrade{Full: full}
 	}
 	instMaj := major(installed, pkgType)
-	var sameMajor []string
-	for _, c := range candidates {
-		if major(c, pkgType) == instMaj {
-			sameMajor = append(sameMajor, c)
-		}
-	}
-	stay, _ := best(sameMajor)
+	stay, _ := best(func(v string) bool { return major(v, pkgType) == instMaj })
 	return &Upgrade{Full: full, Stay: stay}
 }
