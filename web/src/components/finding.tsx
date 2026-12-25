@@ -13,9 +13,10 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@
 import { Skeleton } from "@/components/ui/skeleton"
 import { Textarea } from "@/components/ui/textarea"
 import { cn } from "@/lib/utils"
-import { api, ApiError, type TriageRule, type TriageStatus, type VulnDetail } from "@/lib/api"
+import { api, ApiError, type TriageRule, type TriageStatus, type VulnRow } from "@/lib/api"
 import { absolute } from "@/lib/shell"
-import { splitList, titleOf, useChosen, useModel, type Severity, type Vuln } from "@/lib/model"
+import { splitList, titleOf, type Severity } from "@/lib/model"
+import { patchQuery, useChosenPatchFixes, useHosts, vulnDetailQuery, vulnLabel } from "@/lib/queries"
 import { date, epss, num, plural } from "@/lib/format"
 import { TRIAGE, useStore } from "@/lib/store"
 
@@ -37,113 +38,121 @@ const linkLabel = (u: string) => {
 export const FIX_STATE: Record<string, string> = { fixed: "Fix released", "not-fixed": "No fix released yet", "wont-fix": "Will not be fixed", unknown: "No fix information" }
 
 export function ClosedFindingDetail({ id }: { id: string }) {
-  const q = useQuery({
-    queryKey: ["vuln", id],
-    queryFn: () => api.get<{ vulnerability: VulnDetail; triage_rules: TriageRule[] | null }>(`/vulnerabilities/${encodeURIComponent(id)}`),
-    retry: (n, err) => !(err instanceof ApiError && err.status === 404) && n < 2,
-  })
-  if (q.isPending) {
+  return <FindingDetail id={id} />
+}
+
+export function FindingDetail({ id, preview }: { id: string; preview?: VulnRow }) {
+  const { hosts: fleetHosts, hostById } = useHosts()
+  const patch = useQuery(patchQuery()).data
+  const fixes = useChosenPatchFixes(patch?.fixes ?? [])
+  const { plan, togglePlan } = useStore()
+  const [allHosts, setAllHosts] = useState(false)
+  const q = useQuery(vulnDetailQuery(id))
+
+  if (q.isPending && !preview) {
     return (
       <Inspector className="bg-background" title={id}>
         <div className="mt-4 space-y-2">{["w-2/3", "w-full", "w-5/6", "w-3/4"].map((w) => <Skeleton key={w} className={`h-3.5 ${w}`} />)}</div>
       </Inspector>
     )
   }
-  if (q.error) {
+  if (q.error && !preview) {
     if (q.error instanceof ApiError && q.error.status === 404) return <Nothing>{id} is not on any host.</Nothing>
     return <Failed what={`Details for ${id}`} error={q.error} onRetry={() => void q.refetch()} />
   }
-  const d = q.data.vulnerability
-  const cve = /CVE-\d{4}-\d+/.exec(d.aliases)?.[0]
-  const vuln: Vuln = {
-    adv: {
-      id: d.id,
-      label: d.id.startsWith("CVE-") ? d.id : (cve ?? d.id),
-      title: titleOf(d.description, d.id),
-      severity: d.severity.toLowerCase() as Severity,
-      cvss: d.cvss,
-      epss: d.epss,
-      epssPct: d.epss_pct,
-      risk: d.risk,
-      kev: d.kev,
-      aliases: splitList(d.aliases).filter((x) => x !== d.id),
-    },
-    findings: [],
-    hosts: [],
-    packages: [],
-    fixable: false,
-    firstSeen: d.first_seen ? Date.parse(d.first_seen) : 0,
-    status: d.status,
-    open: 0,
-  }
-  return <FindingDetail key={vuln.adv.id} vuln={vuln} />
-}
 
-export function FindingDetail({ vuln: v }: { vuln: Vuln }) {
-  const { hosts: fleetHosts } = useModel()
-  const fixes = useChosen()
-  const { plan, togglePlan } = useStore()
-  const [allHosts, setAllHosts] = useState(false)
-  const a = v.adv
-  const q = useQuery({ queryKey: ["vuln", a.id], queryFn: () => api.get<{ vulnerability: VulnDetail; triage_rules: TriageRule[] | null }>(`/vulnerabilities/${encodeURIComponent(a.id)}`) })
   const d = q.data?.vulnerability
   const rules = q.data?.triage_rules ?? []
+  const affected = q.data?.affected ?? []
+  const affectedTotal = q.data?.affected_total ?? affected.length
+  const vulnId = d?.id ?? preview!.id
+  const rawAliases = d?.aliases ?? preview?.aliases ?? ""
+  const label = vulnLabel(vulnId, rawAliases)
+  const title = titleOf(d?.description ?? preview?.description ?? "", vulnId)
+  const severity = (d?.severity ?? preview!.severity).toLowerCase() as Severity
+  const cvss = d?.cvss ?? preview!.cvss
+  const epssVal = d?.epss ?? preview!.epss
+  const epssPctVal = d?.epss_pct ?? preview!.epss_pct
+  const risk = d?.risk ?? preview!.risk
+  const kev = d?.kev ?? preview!.kev
+  const status = d?.status ?? preview!.status
+  const firstSeenRaw = d?.first_seen || preview?.first_seen || ""
+  const firstSeen = firstSeenRaw ? Date.parse(firstSeenRaw) : 0
+
   const urls = splitList(d?.urls ?? "").filter(web)
   const cwes = splitList(d?.cwes ?? "")
-  const aliases = (a.aliases.length ? [a.id, ...a.aliases] : []).filter((x) => x !== a.label)
-  const mine = fixes.filter((f) => f.findings.some((x) => x.adv.id === a.id))
-  const stuck = v.findings.filter((f) => f.stuck)
+  const parsedAliases = splitList(rawAliases).filter((x) => x !== vulnId)
+  const aliases = (parsedAliases.length ? [vulnId, ...parsedAliases] : []).filter((x) => x !== label)
+  const fixIds = new Set(q.data?.fix_ids ?? [])
+  const stayFixIds = new Set(q.data?.stay_fix_ids ?? [])
+  const mine = fixes.filter((f) => fixIds.has(f.id))
+  const stuckCount = q.data?.stuck_count ?? 0
+  const stuckPackages = q.data?.stuck_packages ?? []
+  const openCount = affected.length ? affected.filter((f) => f.status === "open").length : (preview?.open ?? 0)
   const source = d && web(d.data_source) ? d.data_source : urls[0]
-  const exposure = fleetHosts.length > 0 ? v.hosts.length / fleetHosts.length : 0
+  const affectedHostIds = [...new Set(affected.map((f) => f.host_id))]
+  const affectedHostCount = affected.length ? affectedHostIds.length : (preview?.hosts ?? 0)
+  const exposure = fleetHosts.length > 0 ? affectedHostCount / fleetHosts.length : 0
   const rulesKey = rules.map((r) => `${r.id}:${r.status}:${r.updated_at}`).join("|")
+
+  const decisionVuln: DecisionVuln = {
+    adv: { id: vulnId, label },
+    hosts: affectedHostIds.map((hid) => {
+      const h = hostById.get(hid)
+      const row = affected.find((f) => f.host_id === hid)
+      return { id: hid, name: h?.name ?? row?.host_name ?? `Host #${hid}`, group: h?.group ?? row?.group ?? "" }
+    }),
+    targets: [...new Map(affected.filter((f) => f.target_name !== "/").map((f) => [f.target_id, { id: f.target_id, name: f.target_name, host_name: f.host_name }])).values()],
+  }
 
   return (
     <Inspector className="bg-background">
       <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1 text-xs max-[1179px]:pr-9">
         <span className="inline-flex items-center gap-1.5 font-medium text-foreground">
-          <SevBars s={a.severity} label={null} />
-          {SEV[a.severity]}
+          <SevBars s={severity} label={null} />
+          {SEV[severity]}
         </span>
-        {a.kev && (
+        {kev && (
           <span className="inline-flex items-center gap-1 font-medium text-foreground">
             <Exploited label={null} />
             Known exploited
           </span>
         )}
         <span className="rounded border bg-background px-1.5 py-0.5 text-[0.6875rem] leading-tight font-medium text-foreground">
-          {TRIAGE[v.status].label}
+          {TRIAGE[status].label}
         </span>
       </div>
 
-      <h2 className="mt-2 text-[1.0625rem] leading-snug font-semibold [overflow-wrap:anywhere] max-[1179px]:pr-9">{a.title}</h2>
+      <h2 className="mt-2 text-[1.0625rem] leading-snug font-semibold [overflow-wrap:anywhere] max-[1179px]:pr-9">{title}</h2>
       <p className="mt-1 text-xs text-muted-foreground">
-        {source ? <a className="hover:text-foreground hover:underline" href={source} target="_blank" rel="noopener noreferrer">{a.label}</a> : a.label}
+        {source ? <a className="hover:text-foreground hover:underline" href={source} target="_blank" rel="noopener noreferrer">{label}</a> : label}
         {cwes.length > 0 && <>, {cwes.slice(0, 3).join(", ")}</>}
-        {v.firstSeen > 0 ? <>, first seen <When t={v.firstSeen} /></> : " · Not on any host"}
+        {firstSeen > 0 ? <>, first seen <When t={firstSeen} /></> : " · Not on any host"}
       </p>
 
       <div className="mt-4 grid grid-cols-3 gap-3 border-b pb-4">
-        <MetricBar label="CVSS" value={a.cvss ? a.cvss.toFixed(1) : "—"} fraction={a.cvss / 10} title={d?.cvss_vector || undefined} />
+        <MetricBar label="CVSS" value={cvss ? cvss.toFixed(1) : "—"} fraction={cvss / 10} title={d?.cvss_vector || undefined} />
         <MetricBar
           label="Exploit chance"
-          value={epss(a.epss)}
-          fraction={a.epss}
-          title={a.epssPct > 0 ? `EPSS: higher than ${Math.min(99, Math.floor(a.epssPct * 100))}% of all known vulnerabilities` : "30-day exploitation probability (EPSS)"}
+          value={epss(epssVal)}
+          fraction={epssVal}
+          title={epssPctVal > 0 ? `EPSS: higher than ${Math.min(99, Math.floor(epssPctVal * 100))}% of all known vulnerabilities` : "30-day exploitation probability (EPSS)"}
         />
         <MetricBar
           label="Your exposure"
           value={`${Math.round(exposure * 100)}%`}
           fraction={exposure}
-          title={`${v.hosts.length} of ${fleetHosts.length} ${fleetHosts.length === 1 ? "host" : "hosts"} affected${a.risk ? ` · Grype risk ${a.risk.toFixed(1)}` : ""}`}
+          title={`${affectedHostCount} of ${fleetHosts.length} ${fleetHosts.length === 1 ? "host" : "hosts"} affected${risk ? ` · Grype risk ${risk.toFixed(1)}` : ""}`}
         />
       </div>
 
-      {(mine.length > 0 || (stuck.length > 0 && v.open > 0)) && (
+      {(mine.length > 0 || (stuckCount > 0 && openCount > 0)) && (
         <Section title="How to fix it">
           {mine.length > 0 && (
             <ul className="space-y-2">
               {mine.map((f) => {
                 const on = plan.includes(f.id)
+                const hostNames = f.host_ids.map((hid) => hostById.get(hid)?.name ?? `Host #${hid}`)
                 return (
                   <li key={f.id} className="flex items-center justify-between gap-3 rounded border bg-background px-3.5 py-2.5">
                     <div className="min-w-0 flex-1">
@@ -153,9 +162,9 @@ export function FindingDetail({ vuln: v }: { vuln: Vuln }) {
                         <span className="font-medium text-primary">{f.target}</span>
                       </p>
                       <p className="mt-0.5 text-xs text-muted-foreground">
-                        {f.staying && !f.clears.some((x) => x.adv.id === a.id)
+                        {f.staying && !stayFixIds.has(f.id)
                           ? "The version you chose does not clear this one"
-                          : `${f.hosts.map((h) => h.name).join(", ")}. Clears ${plural(f.clears.length, "finding")}`}
+                          : `${hostNames.join(", ")}. Clears ${plural(f.staying ? f.stay_count : f.count, "finding")}`}
                       </p>
                     </div>
                     <Button
@@ -172,46 +181,56 @@ export function FindingDetail({ vuln: v }: { vuln: Vuln }) {
               })}
             </ul>
           )}
-          {stuck.length > 0 && v.open > 0 && (
+          {stuckCount > 0 && openCount > 0 && (
             <p className={cn("text-muted-foreground", mine.length > 0 && "mt-2")}>
               {mine.length
-                ? `${plural(stuck.length, "finding")} in ${[...new Set(stuck.map((f) => f.row.pkg_name))].slice(0, 3).join(", ")} ${stuck.length === 1 ? "has" : "have"} no fix to install.`
+                ? `${plural(stuckCount, "finding")} in ${stuckPackages.slice(0, 3).join(", ")} ${stuckCount === 1 ? "has" : "have"} no fix to install.`
                 : "There is no fix to install yet."}{" "}
-              <Link className="font-medium text-primary hover:underline" to={`/?view=wait&q=${encodeURIComponent(a.label)}`}>See why</Link>
+              <Link className="font-medium text-primary hover:underline" to={`/?view=wait&q=${encodeURIComponent(label)}`}>See why</Link>
             </p>
           )}
         </Section>
       )}
 
       <Section title="Where it runs">
-        {v.findings.length > 0 ? (
+        {q.isPending ? (
+          <div className="space-y-2">{["w-3/4", "w-2/3"].map((w) => <Skeleton key={w} className={`h-4 ${w}`} />)}</div>
+        ) : affected.length > 0 ? (
           <>
             <ul className="divide-y">
-              {(allHosts ? v.findings : v.findings.slice(0, 8)).map((f) => (
+              {(allHosts ? affected : affected.slice(0, 8)).map((f) => (
                 <li key={f.id} className="grid grid-cols-[6.5rem_minmax(0,1fr)] gap-x-3 py-1.5">
-                  <Link to={`/hosts/${f.host.id}`} className="truncate font-medium text-primary hover:underline" title={f.host.name}>
-                    {f.host.name}
+                  <Link to={`/hosts/${f.host_id}`} className="truncate font-medium text-primary hover:underline" title={f.host_name}>
+                    {f.host_name}
                   </Link>
                   <div className="min-w-0">
                     <p className="[overflow-wrap:anywhere]">
-                      <span className="font-medium">{f.row.pkg_name}</span>{" "}
-                      <span className="text-muted-foreground">{f.row.pkg_version}</span>
+                      <span className="font-medium">{f.pkg_name}</span>{" "}
+                      <span className="text-muted-foreground">{f.pkg_version}</span>
                       {f.status !== "open" && <span className="text-xs text-muted-foreground"> · {TRIAGE[f.status].label}</span>}
                     </p>
-                    {(f.row.location || f.row.target_name !== "/") && (
+                    {(f.location || f.target_name !== "/") && (
                       <p className="text-xs text-muted-foreground [overflow-wrap:anywhere]">
-                        {f.row.location ? absolute(f.row.location) : f.row.target_name}
-                        {f.row.location && f.row.target_name !== "/" ? ` (${f.row.target_name})` : ""}
+                        {f.location ? absolute(f.location) : f.target_name}
+                        {f.location && f.target_name !== "/" ? ` (${f.target_name})` : ""}
                       </p>
                     )}
                   </div>
                 </li>
               ))}
             </ul>
-            {!allHosts && v.findings.length > 8 && (
+            {!allHosts && affected.length > 8 && (
               <Button variant="outline" size="sm" className="mt-2" onClick={() => setAllHosts(true)}>
-                Show {v.findings.length - 8} more
+                Show {affected.length - 8} more
               </Button>
+            )}
+            {affectedTotal > affected.length && (
+              <p className="mt-2 text-xs text-muted-foreground">
+                Showing {num(affected.length)} of {num(affectedTotal)} places.{" "}
+                <Link className="font-medium text-primary hover:underline" to={`/findings?view=places&q=${encodeURIComponent(vulnId)}&status=all`}>
+                  View all places
+                </Link>
+              </p>
             )}
           </>
         ) : (
@@ -235,7 +254,7 @@ export function FindingDetail({ vuln: v }: { vuln: Vuln }) {
                 ))}
               </ul>
             )}
-            <DecisionForm key={`${a.id}:${rulesKey}`} vulns={[v]} rules={rules} suggest={v.status} />
+            <DecisionForm key={`${vulnId}:${rulesKey}`} vulns={[decisionVuln]} rules={rules} suggest={status} />
           </>
         )}
       </Section>

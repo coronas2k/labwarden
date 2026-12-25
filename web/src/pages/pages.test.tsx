@@ -4,9 +4,9 @@ import userEvent from "@testing-library/user-event"
 import { Route, Routes } from "react-router"
 import { readScanner } from "@/components/scanner"
 import { Shell } from "@/components/shell"
-import { build, countSeverity, imageKey, type Model } from "@/lib/model"
+import { DAY, imageKey, imageNewest } from "@/lib/model"
 import { useStore } from "@/lib/store"
-import type { FindingRow, HostRow, ImageRow, PatchHostCell, PatchResponse, SystemInfo, VulnRow } from "@/lib/api"
+import type { FindingsFacets, FindingRow, HostRow, ImageRow, PatchCounts, PatchFix, PatchHostCell, PatchResponse, SystemInfo, VulnRow } from "@/lib/api"
 import { ActivityPage } from "@/pages/activity"
 import { FindingsPage } from "@/pages/findings"
 import { HostPage } from "@/pages/host"
@@ -93,12 +93,13 @@ const VULNS: VulnRow[] = [
     aliases: "[]",
     packages: "openssl",
     hosts: 1,
-    targets: 1,
+    host_names: "web-01",
     instances: 1,
+    open: 1,
     fixable: true,
     first_seen: "2026-01-01T00:00:00Z",
     status: "open",
-  } as VulnRow,
+  },
   {
     id: "CVE-2026-0002",
     severity: "High",
@@ -111,12 +112,13 @@ const VULNS: VulnRow[] = [
     aliases: "",
     packages: "nginx",
     hosts: 1,
-    targets: 1,
+    host_names: "web-01",
     instances: 1,
+    open: 1,
     fixable: true,
     first_seen: "2026-01-01T00:00:00Z",
     status: "open",
-  } as VulnRow,
+  },
 ]
 
 const FINDINGS: FindingRow[] = [
@@ -142,7 +144,7 @@ const FINDINGS: FindingRow[] = [
     group: "prod",
     target_id: 10,
     target_name: "/",
-  } as FindingRow,
+  },
   {
     id: 102,
     vuln_id: "CVE-2026-0002",
@@ -165,7 +167,7 @@ const FINDINGS: FindingRow[] = [
     group: "prod",
     target_id: 20,
     target_name: "nginx:1.25",
-  } as FindingRow,
+  },
 ]
 
 const SYSTEM = {
@@ -173,92 +175,135 @@ const SYSTEM = {
   agent_version: "0.6.0",
   auth_enabled: true,
   install_sha256: "deadbeef",
+  data_version: 1,
   scanner: { available: true, grype_version: "0.90.0", db_built: new Date().toISOString() },
   queue: { queued: 0, running: 0, failed_24h: 0, rematching: 0, next_db_update: "", image_checks: 0 },
 } as unknown as SystemInfo
 
-function patchFromModel(m: Model, hostId = 0): PatchResponse {
+const zeroCounts = (): PatchCounts => ({ critical: 0, high: 0, medium: 0, low: 0, negligible: 0, unknown: 0 })
+const isActiveStatus = (s: string) => s === "open" || s === "acknowledged"
+
+function countFindings(fs: FindingRow[]): PatchCounts {
+  const c = zeroCounts()
+  for (const f of fs) {
+    const k = f.severity.toLowerCase() as keyof PatchCounts
+    if (k in c) c[k]++
+  }
+  return c
+}
+
+function buildTestPatch(images: ImageRow[], findings: FindingRow[], hostId = 0): PatchResponse {
+  const active = findings.filter((f) => isActiveStatus(f.status) && (!hostId || f.host_id === hostId))
   const byHostSummary: Record<number, number> = {}
   const fixableByHost: Record<number, number> = {}
   const waitingByHost: Record<number, number> = {}
   const kevTotals: Record<string, number> = {}
-  for (const f of m.active) {
-    byHostSummary[f.host.id] = (byHostSummary[f.host.id] ?? 0) + 1
-    if (f.fixId) fixableByHost[f.host.id] = (fixableByHost[f.host.id] ?? 0) + 1
-    if (f.stuck) waitingByHost[f.host.id] = (waitingByHost[f.host.id] ?? 0) + 1
-    if (f.adv.kev) kevTotals[f.adv.id] = (kevTotals[f.adv.id] ?? 0) + 1
-  }
-  const cells = (fs: typeof m.active) => {
+  const fixes: PatchFix[] = []
+
+  const cells = (fs: FindingRow[]) => {
     const out: Record<number, PatchHostCell> = {}
-    for (const [hid, list] of Map.groupBy(fs, (x) => x.host.id)) {
-      const c = countSeverity(list)
-      out[hid] = { count: list.length, critical: c.critical, kev: list.some((x) => x.adv.kev), counts: c }
+    for (const [hid, list] of Map.groupBy(fs, (x) => x.host_id)) {
+      const c = countFindings(list)
+      out[hid] = { count: list.length, critical: c.critical, kev: list.some((x) => x.kev), counts: c }
     }
     return out
   }
-  const kevClears = (fs: typeof m.active) => {
+  const kevClears = (fs: FindingRow[]) => {
     const out: Record<string, number> = {}
-    for (const f of fs) if (f.adv.kev) out[f.adv.id] = (out[f.adv.id] ?? 0) + 1
+    for (const f of fs) if (f.kev) out[f.vuln_id] = (out[f.vuln_id] ?? 0) + 1
     return out
   }
-  const fixes = m.fixes
-    .filter((fx) => !hostId || fx.hosts.some((h) => h.id === hostId))
-    .map((fx) => ({
-      id: fx.id,
-      kind: fx.kind,
-      name: fx.name,
-      type: fx.type,
-      from: fx.from,
-      to: fx.to,
-      stay: fx.stay,
-      unconfirmed: Boolean(fx.image),
-      image_key: fx.image ? imageKey(fx.image) : undefined,
-      host_ids: fx.hosts.map((h) => h.id),
-      packages: fx.packages,
-      count: fx.findings.length,
-      stay_count: fx.stayFindings.length,
-      kev: fx.kev,
-      vuln_count: new Set(fx.findings.map((f) => f.adv.id)).size,
-      stay_vuln_count: new Set(fx.stayFindings.map((f) => f.adv.id)).size,
-      counts: fx.counts,
-      stay_counts: countSeverity(fx.stayFindings),
-      by_host: cells(fx.findings),
-      stay_by_host: fx.stay ? cells(fx.stayFindings) : undefined,
-      kev_clears: kevClears(fx.findings),
-      stay_kev_clears: fx.stay ? kevClears(fx.stayFindings) : undefined,
-      items: fx.items.map((it) => {
-        const fs = fx.findings.filter((f) => f.host.id === it.host.id && f.row.target_name === it.target)
-        return {
-          host_id: it.host.id,
-          target_id: fs[0]?.row.target_id ?? 0,
-          target: it.target,
-          count: fs.length,
-          pieces: it.pieces,
-        }
-      }),
-    }))
-  const blocks = m.blocks
-    .filter((bl) => !hostId || bl.hosts.some((h) => h.id === hostId))
-    .map((bl) => ({
-      id: bl.id,
-      reason: bl.reason,
-      name: bl.name,
-      detail: bl.detail,
-      host_ids: bl.hosts.map((h) => h.id),
-      packages: bl.packages,
-      count: bl.findings.length,
-      kev: bl.kev,
-      vuln_count: new Set(bl.findings.map((f) => f.adv.id)).size,
-      counts: bl.counts,
-      by_host: cells(bl.findings),
-      eol: bl.eol,
-    }))
+
+  const imageTargets = new Map<number, ImageRow[]>()
+  for (const img of images) {
+    for (const h of img.hosts) {
+      if (h.target_id == null) continue
+      const list = imageTargets.get(h.target_id) ?? []
+      list.push(img)
+      imageTargets.set(h.target_id, list)
+    }
+  }
+
+  const claimed = new Set<number>()
+  for (const img of images) {
+    const tids = new Set(img.hosts.filter((h) => !hostId || h.id === hostId).map((h) => h.target_id))
+    const fs = active.filter((f) => tids.has(f.target_id))
+    if (!fs.length) continue
+    for (const f of fs) claimed.add(f.id)
+    const c = countFindings(fs)
+    const byTarget = Map.groupBy(fs, (x) => `${x.host_id}:${x.target_id}`)
+    fixes.push({
+      id: `image:${imageKey(img)}`,
+      kind: "image",
+      name: img.name,
+      type: "image",
+      from: img.tag,
+      to: imageNewest(img) || img.tag,
+      unconfirmed: true,
+      image_key: imageKey(img),
+      host_ids: [...new Set(fs.map((f) => f.host_id))],
+      packages: [...new Set(fs.map((f) => f.pkg_name))],
+      count: fs.length,
+      stay_count: fs.length,
+      kev: new Set(fs.filter((f) => f.kev).map((f) => f.vuln_id)).size,
+      vuln_count: new Set(fs.map((f) => f.vuln_id)).size,
+      stay_vuln_count: new Set(fs.map((f) => f.vuln_id)).size,
+      counts: c,
+      stay_counts: c,
+      by_host: cells(fs),
+      kev_clears: kevClears(fs),
+      items: [...byTarget.values()].map((list) => ({
+        host_id: list[0].host_id,
+        target_id: list[0].target_id,
+        target: list[0].target_name,
+        count: list.length,
+        pieces: [{ name: img.name, installed: img.tag, to: imageNewest(img) || img.tag, path: "" }],
+      })),
+    })
+  }
+
+  for (const f of active) {
+    if (claimed.has(f.id) || f.fix_state !== "fixed") continue
+    const upstream = /upstream=([^&]+)/.exec(f.purl)?.[1]
+    const name = upstream || f.pkg_name
+    const c = countFindings([f])
+    fixes.push({
+      id: `os:${f.pkg_type}:${name}`,
+      kind: "os",
+      name,
+      type: f.pkg_type,
+      from: f.pkg_version,
+      to: f.fix_versions,
+      unconfirmed: false,
+      host_ids: [f.host_id],
+      packages: [f.pkg_name],
+      count: 1,
+      stay_count: 1,
+      kev: f.kev ? 1 : 0,
+      vuln_count: 1,
+      stay_vuln_count: 1,
+      counts: c,
+      stay_counts: c,
+      by_host: cells([f]),
+      kev_clears: kevClears([f]),
+      items: [{ host_id: f.host_id, target_id: f.target_id, target: f.target_name, count: 1, pieces: [{ name: f.pkg_name, installed: f.pkg_version, to: f.fix_versions, path: "" }] }],
+    })
+    claimed.add(f.id)
+  }
+
+  for (const f of active) {
+    byHostSummary[f.host_id] = (byHostSummary[f.host_id] ?? 0) + 1
+    if (claimed.has(f.id)) fixableByHost[f.host_id] = (fixableByHost[f.host_id] ?? 0) + 1
+    else waitingByHost[f.host_id] = (waitingByHost[f.host_id] ?? 0) + 1
+    if (f.kev) kevTotals[f.vuln_id] = (kevTotals[f.vuln_id] ?? 0) + 1
+  }
+
   return {
     data_version: 1,
     summary: {
-      active: m.active.length,
-      fixable: m.active.filter((f) => f.fixId).length,
-      waiting: m.active.filter((f) => f.stuck).length,
+      active: active.length,
+      fixable: claimed.size,
+      waiting: active.length - claimed.size,
       kev: Object.keys(kevTotals).length,
       fresh_7d: 0,
       by_host: byHostSummary,
@@ -267,55 +312,218 @@ function patchFromModel(m: Model, hostId = 0): PatchResponse {
     },
     kev_totals: kevTotals,
     fixes,
-    blocks,
+    blocks: [],
     ...(hostId ? { waiting_vulns: [] } : {}),
   }
 }
 
-function seedClientWith(hosts: HostRow[], images: ImageRow[], findings: FindingRow[], vulns: VulnRow[]) {
-  const qc = createTestQueryClient()
-  qc.setQueryDefaults(["model"], { gcTime: Infinity })
-  const model = build(hosts, images, findings, vulns, new Map(), false)
-  qc.setQueryData(["model"], model)
-  qc.setQueryData(["hosts"], hosts)
-  qc.setQueryData(["images"], images)
-  qc.setQueryData(["patch", 0, ""], patchFromModel(model))
-  for (const h of hosts) qc.setQueryData(["patch", h.id, ""], patchFromModel(model, h.id))
-  qc.setQueryData(["system"], SYSTEM)
-  qc.setQueryData(["me"], { authenticated: true, auth_enabled: true })
-  return { qc, model }
+function buildTestFacets(findings: FindingRow[], status: string): FindingsFacets {
+  const active = findings.filter((f) => isActiveStatus(f.status))
+  const scoped = status === "all" ? findings : status === "active" ? active : findings.filter((f) => f.status === status)
+  const weekAgo = Date.now() - 7 * DAY
+  const distinct = (list: FindingRow[]) => new Set(list.map((f) => f.vuln_id)).size
+  const byKey = (list: FindingRow[], fn: (f: FindingRow) => string) => {
+    const m = new Map<string, Set<string>>()
+    for (const f of list) {
+      const k = fn(f)
+      if (!k) continue
+      const s = m.get(k) ?? new Set<string>()
+      s.add(f.vuln_id)
+      m.set(k, s)
+    }
+    return m
+  }
+  const sevMap = byKey(scoped, (f) => f.severity.toLowerCase())
+  const fixMap = byKey(scoped, (f) => f.fix_state)
+  const ecoMap = byKey(scoped, (f) => f.pkg_type)
+  const grpMap = byKey(scoped, (f) => f.group)
+  return {
+    data_version: 1,
+    total_vulns: distinct(scoped),
+    queues: {
+      needs: distinct(active),
+      kev: distinct(active.filter((f) => f.kev)),
+      fresh_7d: distinct(active.filter((f) => Date.parse(f.first_seen) >= weekAgo)),
+      fixable: distinct(active.filter((f) => f.fix_state === "fixed")),
+      no_fix: distinct(active.filter((f) => f.fix_state !== "fixed")),
+    },
+    severity: Object.fromEntries([...sevMap.entries()].map(([k, v]) => [k, v.size])),
+    fix_state: Object.fromEntries([...fixMap.entries()].map(([k, v]) => [k, v.size])),
+    pkg_type: [...ecoMap.entries()].map(([name, v]) => ({ name, count: v.size })).sort((a, b) => b.count - a.count || a.name.localeCompare(b.name)),
+    group: [...grpMap.entries()].map(([name, v]) => ({ name, count: v.size })).sort((a, b) => b.count - a.count || a.name.localeCompare(b.name)),
+  }
 }
 
-function seededClient() {
-  return seedClientWith([HOST], [IMAGE], FINDINGS, VULNS).qc
+function filterFindings(findings: FindingRow[], vulns: VulnRow[], sp: URLSearchParams): FindingRow[] {
+  const status = sp.get("status") || "active"
+  const sevs = (sp.get("severity") || "").split(",").filter(Boolean).map((s) => s.toLowerCase())
+  const fixes = (sp.get("fix") || "").split(",").filter(Boolean)
+  const types = (sp.get("pkg_type") || "").split(",").filter(Boolean)
+  const grps = sp.getAll("group").filter(Boolean)
+  const kev = sp.get("kev") === "true"
+  const days = Number(sp.get("new_days") || "0")
+  const since = days > 0 ? Date.now() - days * DAY : 0
+  const q = (sp.get("q") || "").trim().toLowerCase()
+  const hostId = Number(sp.get("host_id") || "0")
+  const targetId = Number(sp.get("target_id") || "0")
+  const pkgName = sp.get("pkg_name") || ""
+  const pkgVersion = sp.get("pkg_version") || ""
+  const location = sp.get("location") || ""
+  const vulnById = new Map(vulns.map((v) => [v.id, v]))
+
+  return findings.filter((f) => {
+    if (status === "active" ? !isActiveStatus(f.status) : status !== "all" && f.status !== status) return false
+    if (sevs.length && !sevs.includes(f.severity.toLowerCase())) return false
+    if (fixes.length && !fixes.includes(f.fix_state)) return false
+    if (types.length && !types.includes(f.pkg_type)) return false
+    if (grps.length && !grps.includes(f.group)) return false
+    if (kev && !f.kev) return false
+    if (since > 0 && Date.parse(f.first_seen) < since) return false
+    if (hostId && f.host_id !== hostId) return false
+    if (targetId && f.target_id !== targetId) return false
+    if (pkgName && f.pkg_name !== pkgName) return false
+    if (pkgVersion && f.pkg_version !== pkgVersion) return false
+    if (location && f.location !== location) return false
+    if (q) {
+      const v = vulnById.get(f.vuln_id)
+      const hay = `${f.vuln_id}\n${v?.description ?? ""}\n${f.pkg_name}\n${f.host_name}\n${f.target_name}`.toLowerCase()
+      if (!hay.includes(q)) return false
+    }
+    return true
+  })
 }
 
-function stubApi() {
+function stubApi(hosts: HostRow[] = [HOST], images: ImageRow[] = [IMAGE], findings: FindingRow[] = FINDINGS, vulns: VulnRow[] = VULNS) {
+  const vulnById = new Map(vulns.map((v) => [v.id, v]))
   vi.stubGlobal(
     "fetch",
-    vi.fn().mockImplementation(async (url: string) => {
-      if (url.startsWith("/api/v1/packages")) {
+    vi.fn().mockImplementation(async (input: RequestInfo | URL) => {
+      const raw = String(input)
+      const parsed = new URL(raw, "http://localhost")
+      const { pathname, searchParams: sp } = parsed
+
+      if (pathname === "/api/v1/findings/facets") {
+        return new Response(JSON.stringify(buildTestFacets(findings, sp.get("status") || "active")), { status: 200 })
+      }
+      if (pathname === "/api/v1/vulnerabilities") {
+        const matched = filterFindings(findings, vulns, sp)
+        const byVuln = Map.groupBy(matched, (f) => f.vuln_id)
+        const items: VulnRow[] = [...byVuln.entries()].map(([vid, fs]) => {
+          const base = vulnById.get(vid)
+          return {
+            id: vid,
+            severity: base?.severity ?? fs[0].severity,
+            cvss: base?.cvss ?? fs[0].cvss,
+            epss: base?.epss ?? fs[0].epss,
+            epss_pct: base?.epss_pct ?? 0.5,
+            risk: base?.risk ?? fs[0].risk,
+            kev: base?.kev ?? fs[0].kev,
+            description: base?.description ?? "",
+            aliases: base?.aliases ?? "",
+            packages: [...new Set(fs.map((f) => f.pkg_name))].join(","),
+            hosts: new Set(fs.map((f) => f.host_id)).size,
+            host_names: [...new Set(fs.map((f) => f.host_name))].join(","),
+            instances: fs.length,
+            open: fs.filter((f) => f.status === "open").length,
+            fixable: fs.some((f) => f.fix_state === "fixed"),
+            first_seen: fs[0].first_seen,
+            status: fs[0].status,
+          }
+        })
+        return new Response(JSON.stringify({ items, total: items.length, page: 1, size: 100 }), { status: 200 })
+      }
+      if (pathname.startsWith("/api/v1/vulnerabilities/")) {
+        const vid = decodeURIComponent(pathname.slice("/api/v1/vulnerabilities/".length))
+        const v = vulnById.get(vid)
+        if (!v) return new Response(JSON.stringify({ error: "not found" }), { status: 404 })
+        const aff = findings.filter((f) => f.vuln_id === vid)
         return new Response(
           JSON.stringify({
-            items: [{ name: "libssl3", version: "3.0.11-1~deb12u2", pkg_type: "deb", purl: "pkg:deb/debian/libssl3@3.0.11-1~deb12u2", hosts: 1, vulns: 1, total: 1, fixable: 1, kev: 1, targets: [{ host_id: 1, host_name: "web-01", target_id: 10, target_name: "/" }], critical: 1, high: 0, medium: 0, low: 0, negligible: 0, unknown: 0 }],
-            total: 1,
-            page: 1,
-            size: 50,
-            index_status: { total: 1, indexed: 1, pending: 0, failed: 0 },
+            vulnerability: {
+              id: v.id,
+              severity: v.severity,
+              description: v.description,
+              data_source: "",
+              namespace: "nvd:cpe",
+              urls: "",
+              cvss: v.cvss,
+              cvss_vector: "",
+              epss: v.epss,
+              epss_pct: v.epss_pct,
+              kev: v.kev,
+              cwes: "",
+              aliases: v.aliases,
+              risk: v.risk,
+              first_seen: v.first_seen,
+              updated_at: v.first_seen,
+              status: v.status,
+              note: "",
+              expires_at: "",
+            },
+            affected: aff,
+            affected_total: aff.length,
+            triage_rules: [],
+            fix_ids: [],
+            stay_fix_ids: [],
           }),
           { status: 200 },
         )
       }
-      if (url.startsWith("/api/v1/patch/advisories")) return new Response(JSON.stringify({ advisories: [], remaining: [] }), { status: 200 })
-      if (url.startsWith("/api/v1/eol")) return new Response(JSON.stringify({ hosts: [], targets: [] }), { status: 200 })
-      if (url.startsWith("/api/v1/trends")) return new Response("[]", { status: 200 })
-      if (url.startsWith("/api/v1/triage")) return new Response(JSON.stringify({ items: [], total: 0, page: 1, size: 50 }), { status: 200 })
-      if (url.startsWith("/api/v1/scans")) return new Response(JSON.stringify({ items: [], total: 0, page: 1, size: 50 }), { status: 200 })
-      if (url.startsWith("/api/v1/events")) return new Response(JSON.stringify({ items: [], total: 0, page: 1, size: 50 }), { status: 200 })
-      if (url.startsWith("/api/v1/targets")) return new Response(JSON.stringify({ items: [], total: 0, page: 1, size: 50 }), { status: 200 })
+      if (pathname === "/api/v1/findings") {
+        const items = filterFindings(findings, vulns, sp)
+        return new Response(JSON.stringify({ items, total: items.length, page: 1, size: 100 }), { status: 200 })
+      }
+      if (pathname === "/api/v1/hosts") {
+        return new Response(JSON.stringify({ items: hosts, total: hosts.length, page: 1, size: 500 }), { status: 200 })
+      }
+      if (pathname === "/api/v1/images") {
+        return new Response(JSON.stringify({ items: images, total: images.length, page: 1, size: 500 }), { status: 200 })
+      }
+      if (pathname === "/api/v1/patch") {
+        const hid = Number(sp.get("host_id") || "0")
+        return new Response(JSON.stringify(buildTestPatch(images, findings, hid)), { status: 200 })
+      }
+      if (pathname.startsWith("/api/v1/patch/advisories")) {
+        return new Response(JSON.stringify({ advisories: [], remaining: [] }), { status: 200 })
+      }
+      if (pathname.startsWith("/api/v1/packages")) {
+        return new Response(
+          JSON.stringify({
+            items: [{ name: "libssl3", version: "3.0.11-1~deb12u2", pkg_type: "deb", purl: "pkg:deb/debian/libssl3@3.0.11-1~deb12u2", hosts: 1, vulns: 1, total: 1, fixable: 1, kev: 1, targets: [{ id: 10, name: "/", host_id: 1, host_name: "web-01", group: "prod", location: "/var/lib/dpkg" }], critical: 1, high: 0, medium: 0, low: 0, negligible: 0, unknown: 0 }],
+            total: 1,
+            page: 1,
+            size: 50,
+            index_status: { indexed: 1, pending: 0, failed: 0 },
+          }),
+          { status: 200 },
+        )
+      }
+      if (pathname.startsWith("/api/v1/eol")) return new Response(JSON.stringify({ hosts: [], targets: [] }), { status: 200 })
+      if (pathname.startsWith("/api/v1/trends")) return new Response("[]", { status: 200 })
+      if (pathname.startsWith("/api/v1/triage")) return new Response(JSON.stringify({ items: [], total: 0, page: 1, size: 50 }), { status: 200 })
+      if (pathname.startsWith("/api/v1/scans")) return new Response(JSON.stringify({ items: [], total: 0, page: 1, size: 50 }), { status: 200 })
+      if (pathname.startsWith("/api/v1/events")) return new Response(JSON.stringify({ items: [], total: 0, page: 1, size: 50 }), { status: 200 })
+      if (pathname.startsWith("/api/v1/targets")) return new Response(JSON.stringify({ items: [], total: 0, page: 1, size: 50 }), { status: 200 })
       return new Response(JSON.stringify(SYSTEM), { status: 200 })
     }),
   )
+}
+
+function seedClientWith(hosts: HostRow[], images: ImageRow[], findings: FindingRow[], vulns: VulnRow[]) {
+  stubApi(hosts, images, findings, vulns)
+  const qc = createTestQueryClient()
+  const patch = buildTestPatch(images, findings)
+  qc.setQueryData(["hosts"], hosts)
+  qc.setQueryData(["images"], images)
+  qc.setQueryData(["patch", 0, ""], patch)
+  for (const h of hosts) qc.setQueryData(["patch", h.id, ""], buildTestPatch(images, findings, h.id))
+  qc.setQueryData(["system"], SYSTEM)
+  qc.setQueryData(["me"], { authenticated: true, auth_enabled: true })
+  return { qc, patch }
+}
+
+function seededClient() {
+  return seedClientWith([HOST], [IMAGE], FINDINGS, VULNS).qc
 }
 
 describe("Main console pages and Shell", () => {
@@ -325,10 +533,8 @@ describe("Main console pages and Shell", () => {
   })
 
   it("renders PatchPage with Shell navigation and displays open fixes", async () => {
-    stubApi()
     const user = userEvent.setup()
     const qc = seededClient()
-    qc.setQueryData(["me"], { authenticated: true, auth_enabled: true })
     renderWithProviders(
       <Routes>
         <Route element={<Shell />}>
@@ -354,12 +560,11 @@ describe("Main console pages and Shell", () => {
   })
 
   it("renders FindingsPage, HostsPage, ImagesPage, PackagesPage, ActivityPage, and NotFoundPage", async () => {
-    stubApi()
     const user = userEvent.setup()
 
     const r1 = renderWithProviders(<FindingsPage />, { queryClient: seededClient(), initialEntries: ["/findings"] })
     expect(screen.getByRole("heading", { name: "Findings" })).toBeInTheDocument()
-    expect(screen.getByText(/CVE-2026-0001/)).toBeInTheDocument()
+    expect(await screen.findByText(/CVE-2026-0001/)).toBeInTheDocument()
     r1.unmount()
 
     const r2 = renderWithProviders(<HostsPage />, { queryClient: seededClient(), initialEntries: ["/hosts"] })
@@ -394,7 +599,6 @@ describe("Main console pages and Shell", () => {
   })
 
   it("redirects legacy /settings?sheet=add-image to /settings/registry and opens the sheet", async () => {
-    stubApi()
     renderWithProviders(
       <Routes>
         <Route path="/settings/:section?" element={<SettingsPage />} />
@@ -407,7 +611,6 @@ describe("Main console pages and Shell", () => {
   })
 
   it("filters FindingsPage with left rail smart queues and multi-select Severity, Ecosystem, and Group facets", async () => {
-    stubApi()
     const user = userEvent.setup()
     const host2: HostRow = { ...HOST, id: 2, name: "edge-01", group: "edge" }
     const finding2: FindingRow = {
@@ -420,10 +623,7 @@ describe("Main console pages and Shell", () => {
       fix_state: "not-fixed",
       fix_versions: "",
     }
-    const qc = createTestQueryClient()
-    qc.setQueryData(["model"], build([HOST, host2], [IMAGE], [FINDINGS[0], finding2], VULNS, new Map(), false))
-    qc.setQueryData(["system"], SYSTEM)
-    qc.setQueryData(["me"], { authenticated: true, auth_enabled: true })
+    const { qc } = seedClientWith([HOST, host2], [IMAGE], [FINDINGS[0], finding2], VULNS)
 
     renderWithProviders(
       <Routes>
@@ -433,27 +633,27 @@ describe("Main console pages and Shell", () => {
     )
 
     // Both vulnerabilities shown initially
-    expect(screen.getByText("Remote code execution in OpenSSL")).toBeInTheDocument()
+    expect(await screen.findByText("Remote code execution in OpenSSL")).toBeInTheDocument()
     expect(screen.getByText("Denial of service in nginx")).toBeInTheDocument()
 
     // Smart queue: Known exploited narrows to CVE-2026-0001 only
     const queues = screen.getByRole("list", { name: "Queues" })
     await user.click(within(queues).getByRole("button", { name: /Known exploited/ }))
+    await vi.waitFor(() => expect(screen.queryByText("Denial of service in nginx")).not.toBeInTheDocument())
     expect(screen.getByText("Remote code execution in OpenSSL")).toBeInTheDocument()
-    expect(screen.queryByText("Denial of service in nginx")).not.toBeInTheDocument()
 
     // Back to Needs action
     await user.click(within(queues).getByRole("button", { name: /Needs action/ }))
-    expect(screen.getByText("Denial of service in nginx")).toBeInTheDocument()
+    expect(await screen.findByText("Denial of service in nginx")).toBeInTheDocument()
 
     // Multi-select Ecosystem: check Debian and Ubuntu, then add Alpine
-    await user.click(screen.getByRole("checkbox", { name: "Filter ecosystem Debian and Ubuntu" }))
+    await user.click(await screen.findByRole("checkbox", { name: "Filter ecosystem Debian and Ubuntu" }))
+    await vi.waitFor(() => expect(screen.queryByText("Denial of service in nginx")).not.toBeInTheDocument())
     expect(screen.getByText("Remote code execution in OpenSSL")).toBeInTheDocument()
-    expect(screen.queryByText("Denial of service in nginx")).not.toBeInTheDocument()
 
     await user.click(screen.getByRole("checkbox", { name: "Filter ecosystem Alpine" }))
+    expect(await screen.findByText("Denial of service in nginx")).toBeInTheDocument()
     expect(screen.getByText("Remote code execution in OpenSSL")).toBeInTheDocument()
-    expect(screen.getByText("Denial of service in nginx")).toBeInTheDocument()
 
     // Export CSV link carries comma-separated pkg_type=deb,apk
     const csvLink = screen.getByRole("link", { name: "Export as CSV" })
@@ -461,12 +661,11 @@ describe("Main console pages and Shell", () => {
 
     // Multi-select Group: filter to edge only
     await user.click(screen.getByRole("checkbox", { name: "Filter group edge" }))
-    expect(screen.queryByText("Remote code execution in OpenSSL")).not.toBeInTheDocument()
+    await vi.waitFor(() => expect(screen.queryByText("Remote code execution in OpenSSL")).not.toBeInTheDocument())
     expect(screen.getByText("Denial of service in nginx")).toBeInTheDocument()
   })
 
   it("filters ImagesPage with left rail smart queues and multi-select state/registry facets", async () => {
-    stubApi()
     const user = userEvent.setup()
     const img2: ImageRow = {
       ...IMAGE,
@@ -505,6 +704,7 @@ describe("Main console pages and Shell", () => {
 
   it("filters PackagesPage with left rail queues and multi-select ecosystem checkboxes", async () => {
     const requested: string[] = []
+    const qc = seededClient()
     vi.stubGlobal(
       "fetch",
       vi.fn(async (input: RequestInfo | URL) => {
@@ -529,7 +729,7 @@ describe("Main console pages and Shell", () => {
     )
 
     const user = userEvent.setup()
-    renderWithProviders(<PackagesPage />, { queryClient: seededClient(), initialEntries: ["/packages"] })
+    renderWithProviders(<PackagesPage />, { queryClient: qc, initialEntries: ["/packages"] })
     expect((await screen.findAllByText("libssl3")).length).toBeGreaterThanOrEqual(1)
 
     await user.click(screen.getByRole("checkbox", { name: "Filter ecosystem Debian and Ubuntu" }))
@@ -542,7 +742,6 @@ describe("Main console pages and Shell", () => {
   })
 
   it("filters HostsPage with left rail smart queues and multi-select health and kind facets", async () => {
-    stubApi()
     const user = userEvent.setup()
     const host2: HostRow = {
       ...HOST,
@@ -578,6 +777,7 @@ describe("Main console pages and Shell", () => {
 
   it("navigates ActivityPage via left rail and filters Log with multi-select level and source facets", async () => {
     const requested: string[] = []
+    const qc = seededClient()
     vi.stubGlobal(
       "fetch",
       vi.fn(async (input: RequestInfo | URL) => {
@@ -595,7 +795,7 @@ describe("Main console pages and Shell", () => {
       <Routes>
         <Route path="/activity/:view?" element={<ActivityPage />} />
       </Routes>,
-      { queryClient: seededClient(), initialEntries: ["/activity/logs"] },
+      { queryClient: qc, initialEntries: ["/activity/logs"] },
     )
 
     await user.click(screen.getByRole("checkbox", { name: "Filter level Error" }))
@@ -609,7 +809,6 @@ describe("Main console pages and Shell", () => {
   })
 
   it("ranks exact Go to page matches above CVE descriptions in CommandMenu", async () => {
-    stubApi()
     const user = userEvent.setup()
     const vulnsWithPackagesWord: VulnRow[] = [
       { ...VULNS[0], description: "Vulnerability in Python packages parser" },
@@ -636,12 +835,9 @@ describe("Main console pages and Shell", () => {
   })
 
   it("keeps a selected zero-finding group visible in the FindingsPage rail while hiding unselected empty groups", async () => {
-    stubApi()
     const quietHost: HostRow = { ...HOST, id: 2, name: "db-01", group: "empty-grp" }
     const otherQuietHost: HostRow = { ...HOST, id: 3, name: "db-02", group: "hidden-empty-grp" }
-    const qc = createTestQueryClient()
-    qc.setQueryData(["model"], build([HOST, quietHost, otherQuietHost], [IMAGE], FINDINGS, VULNS, new Map(), false))
-    qc.setQueryData(["system"], SYSTEM)
+    const { qc } = seedClientWith([HOST, quietHost, otherQuietHost], [IMAGE], FINDINGS, VULNS)
 
     renderWithProviders(
       <Routes>
@@ -657,14 +853,13 @@ describe("Main console pages and Shell", () => {
   })
 
   it("deduplicates shared image findings when multiple tags of the same target are ticked in PatchPage", async () => {
-    stubApi()
     const user = userEvent.setup()
     const imgA: ImageRow = { ...IMAGE, name: "app", repository: "app", tag: "1.0", ref: "app:1.0", hosts: [{ id: 1, name: "web-01", target_id: 2, containers: ["app-a"] }] }
     const imgB: ImageRow = { ...IMAGE, name: "app", repository: "app", tag: "latest", ref: "app:latest", hosts: [{ id: 1, name: "web-01", target_id: 2, containers: ["app-b"] }] }
     const sharedFinding: FindingRow = { ...FINDINGS[0], id: 901, target_id: 2, target_name: "app:1.0" }
-    const { qc, model } = seedClientWith([HOST], [imgA, imgB], [sharedFinding], [VULNS[0]])
-    expect(model.fixes).toHaveLength(2)
-    useStore.setState({ plan: model.fixes.map((f) => f.id), stay: [] })
+    const { qc, patch } = seedClientWith([HOST], [imgA, imgB], [sharedFinding], [VULNS[0]])
+    expect(patch.fixes).toHaveLength(2)
+    useStore.setState({ plan: patch.fixes.map((f) => f.id), stay: [] })
 
     renderWithProviders(<PatchPage />, { queryClient: qc, initialEntries: ["/"] })
     await user.click(screen.getByRole("tab", { name: "2 ticked" }))
@@ -672,7 +867,6 @@ describe("Main console pages and Shell", () => {
   })
 
   it("filters FindingsPage by decision status from the rail and preserves literal commas in group names", async () => {
-    stubApi()
     const user = userEvent.setup()
     const commaHost: HostRow = { ...HOST, id: 2, name: "east-01", group: "prod,east" }
     const ignoredFinding: FindingRow = {
@@ -698,9 +892,7 @@ describe("Main console pages and Shell", () => {
       { ...VULNS[1], id: "CVE-2026-8888", status: "ignored", description: "Ignored vulnerability" },
       { ...VULNS[0], id: "CVE-2026-7777", description: "Comma group vulnerability" },
     ]
-    const qc = createTestQueryClient()
-    qc.setQueryData(["model"], build([HOST, commaHost], [IMAGE], [...FINDINGS, ignoredFinding, commaFinding], extraVulns, new Map(), false))
-    qc.setQueryData(["system"], SYSTEM)
+    const { qc } = seedClientWith([HOST, commaHost], [IMAGE], [...FINDINGS, ignoredFinding, commaFinding], extraVulns)
 
     renderWithProviders(
       <Routes>
@@ -711,12 +903,13 @@ describe("Main console pages and Shell", () => {
 
     const rail = screen.getByRole("complementary", { name: "Filters" })
     // Default Active hides ignored CVE-2026-8888
+    expect(await screen.findByText(/CVE-2026-7777/)).toBeInTheDocument()
     expect(screen.queryByText(/CVE-2026-8888/)).not.toBeInTheDocument()
 
     // Select a group containing a comma
-    await user.click(within(rail).getByRole("checkbox", { name: /Filter group prod,east/i }))
+    await user.click(await within(rail).findByRole("checkbox", { name: /Filter group prod,east/i }))
+    await vi.waitFor(() => expect(screen.queryByText(/CVE-2026-0001/)).not.toBeInTheDocument())
     expect(screen.getByText(/CVE-2026-7777/)).toBeInTheDocument()
-    expect(screen.queryByText(/CVE-2026-0001/)).not.toBeInTheDocument()
     const exportLink = screen.getByRole("link", { name: "Export as CSV" })
     expect(exportLink.getAttribute("href")).toContain("group=prod%2Ceast")
 
@@ -726,13 +919,12 @@ describe("Main console pages and Shell", () => {
     await user.keyboard("{ArrowDown}")
     await user.click(await screen.findByRole("option", { name: "Ignored" }))
     expect(await screen.findByText(/CVE-2026-8888/)).toBeInTheDocument()
-    expect(screen.queryByText(/CVE-2026-7777/)).not.toBeInTheDocument()
+    await vi.waitFor(() => expect(screen.queryByText(/CVE-2026-7777/)).not.toBeInTheDocument())
     expect(exportLink.getAttribute("href")).toContain("status=ignored")
     expect(exportLink.getAttribute("href")).toContain("group=prod%2Ceast")
   })
 
   it("filters FindingsPage by First seen (30d/90d) and granular Fix state facets", async () => {
-    stubApi()
     const user = userEvent.setup()
     const now = Date.now()
     const daysAgo = (d: number) => new Date(now - d * 86_400_000).toISOString()
@@ -756,9 +948,7 @@ describe("Main console pages and Shell", () => {
       { ...VULNS[0], id: "CVE-2026-4101", description: "Recent wont-fix issue" },
       { ...VULNS[1], id: "CVE-2026-4102", description: "Older not-fixed issue" },
     ]
-    const qc = createTestQueryClient()
-    qc.setQueryData(["model"], build([HOST], [IMAGE], [recentWontFix, oldNotFixed], extraVulns, new Map(), false))
-    qc.setQueryData(["system"], SYSTEM)
+    const { qc } = seedClientWith([HOST], [IMAGE], [recentWontFix, oldNotFixed], extraVulns)
 
     renderWithProviders(
       <Routes>
@@ -768,7 +958,7 @@ describe("Main console pages and Shell", () => {
     )
 
     const rail = screen.getByRole("complementary", { name: "Filters" })
-    expect(screen.getByText(/CVE-2026-4101/)).toBeInTheDocument()
+    expect(await screen.findByText(/CVE-2026-4101/)).toBeInTheDocument()
     expect(screen.getByText(/CVE-2026-4102/)).toBeInTheDocument()
 
     // First seen: New in 30 days narrows to the 15-day-old finding
@@ -776,8 +966,8 @@ describe("Main console pages and Shell", () => {
     firstSeenTrigger.focus()
     await user.keyboard("{ArrowDown}")
     await user.click(await screen.findByRole("option", { name: "New in 30 days" }))
+    await vi.waitFor(() => expect(screen.queryByText(/CVE-2026-4102/)).not.toBeInTheDocument())
     expect(screen.getByText(/CVE-2026-4101/)).toBeInTheDocument()
-    expect(screen.queryByText(/CVE-2026-4102/)).not.toBeInTheDocument()
     const exportLink = screen.getByRole("link", { name: "Export as CSV" })
     expect(exportLink.getAttribute("href")).toContain("new_days=30")
 
@@ -785,14 +975,13 @@ describe("Main console pages and Shell", () => {
     firstSeenTrigger.focus()
     await user.keyboard("{ArrowDown}")
     await user.click(await screen.findByRole("option", { name: "Any time" }))
-    await user.click(within(rail).getByRole("checkbox", { name: /Filter fix state Will not be fixed/i }))
+    await user.click(await within(rail).findByRole("checkbox", { name: /Filter fix state Will not be fixed/i }))
+    await vi.waitFor(() => expect(screen.queryByText(/CVE-2026-4102/)).not.toBeInTheDocument())
     expect(screen.getByText(/CVE-2026-4101/)).toBeInTheDocument()
-    expect(screen.queryByText(/CVE-2026-4102/)).not.toBeInTheDocument()
     expect(exportLink.getAttribute("href")).toContain("fix=wont-fix")
   })
 
   it("keeps Fix state choices visible when matching findings exist only under Ignored status", async () => {
-    stubApi()
     const user = userEvent.setup()
     const ignoredWontFix: FindingRow = {
       ...FINDINGS[1],
@@ -806,9 +995,7 @@ describe("Main console pages and Shell", () => {
       VULNS[0],
       { ...VULNS[1], id: "CVE-2026-4103", status: "ignored", description: "Ignored wont-fix issue" },
     ]
-    const qc = createTestQueryClient()
-    qc.setQueryData(["model"], build([HOST], [IMAGE], [FINDINGS[0], ignoredWontFix], extraVulns, new Map(), false))
-    qc.setQueryData(["system"], SYSTEM)
+    const { qc } = seedClientWith([HOST], [IMAGE], [FINDINGS[0], ignoredWontFix], extraVulns)
 
     renderWithProviders(
       <Routes>
@@ -818,6 +1005,7 @@ describe("Main console pages and Shell", () => {
     )
 
     const rail = screen.getByRole("complementary", { name: "Filters" })
+    expect(await screen.findByText(/CVE-2026-0001/)).toBeInTheDocument()
     expect(within(rail).queryByRole("checkbox", { name: /Filter fix state Will not be fixed/i })).not.toBeInTheDocument()
 
     const statusTrigger = within(rail).getByRole("combobox", { name: "Status" })
@@ -827,11 +1015,10 @@ describe("Main console pages and Shell", () => {
 
     const wontFixBox = await within(rail).findByRole("checkbox", { name: /Filter fix state Will not be fixed/i })
     await user.click(wontFixBox)
-    expect(screen.getByText(/CVE-2026-4103/)).toBeInTheDocument()
+    expect(await screen.findByText(/CVE-2026-4103/)).toBeInTheDocument()
   })
 
   it("keeps selected zero-count ecosystems visible and uncheckable across status switches", async () => {
-    stubApi()
     const user = userEvent.setup()
     const activeNpm: FindingRow = {
       ...FINDINGS[0],
@@ -852,9 +1039,7 @@ describe("Main console pages and Shell", () => {
       { ...VULNS[0], id: "CVE-2026-4104", description: "Active npm issue" },
       { ...VULNS[1], id: "CVE-2026-4105", status: "ignored", description: "Ignored deb issue" },
     ]
-    const qc = createTestQueryClient()
-    qc.setQueryData(["model"], build([HOST], [IMAGE], [activeNpm, ignoredDeb], extraVulns, new Map(), false))
-    qc.setQueryData(["system"], SYSTEM)
+    const { qc } = seedClientWith([HOST], [IMAGE], [activeNpm, ignoredDeb], extraVulns)
 
     renderWithProviders(
       <Routes>
@@ -864,8 +1049,8 @@ describe("Main console pages and Shell", () => {
     )
 
     const rail = screen.getByRole("complementary", { name: "Filters" })
-    await user.click(within(rail).getByRole("checkbox", { name: /Filter ecosystem npm/i }))
-    expect(screen.getByText(/CVE-2026-4104/)).toBeInTheDocument()
+    await user.click(await within(rail).findByRole("checkbox", { name: /Filter ecosystem npm/i }))
+    expect(await screen.findByText(/CVE-2026-4104/)).toBeInTheDocument()
 
     const statusTrigger = within(rail).getByRole("combobox", { name: "Status" })
     statusTrigger.focus()
@@ -873,15 +1058,14 @@ describe("Main console pages and Shell", () => {
     await user.click(await screen.findByRole("option", { name: "Ignored" }))
 
     // Status chip matches rail label and selected npm ecosystem stays visible & checked so user can untick it
-    expect(screen.getByText("Status: Ignored")).toBeInTheDocument()
+    expect(await screen.findByText("Status: Ignored")).toBeInTheDocument()
     const npmBox = within(rail).getByRole("checkbox", { name: /Filter ecosystem npm/i })
     expect(npmBox).toBeChecked()
     await user.click(npmBox)
-    expect(screen.getByText(/CVE-2026-4105/)).toBeInTheDocument()
+    expect(await screen.findByText(/CVE-2026-4105/)).toBeInTheDocument()
   })
 
   it("highlights Fixes tab for legacy /hosts/:id?tab=findings and preserves Packages scope on findings links", async () => {
-    stubApi()
     const rHost = renderWithProviders(
       <Routes>
         <Route path="/hosts/:id" element={<HostPage />} />

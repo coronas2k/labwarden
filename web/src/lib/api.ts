@@ -10,6 +10,8 @@ export const TRIAGE_SCOPES: TriageScopeKind[] = ["global", "group", "host", "tar
 export interface TriageRule {
   id: number
   vuln_id: string
+  description?: string
+  aliases?: string
   severity: Severity
   kev: boolean
   scope: TriageScopeKind
@@ -97,7 +99,9 @@ export interface VulnRow {
   kev: boolean
   risk: number
   hosts: number
+  host_names?: string
   instances: number
+  open?: number
   packages: string
   fixable: boolean
   first_seen: string
@@ -107,6 +111,8 @@ export interface VulnRow {
 export interface FindingRow {
   id: number
   vuln_id: string
+  aliases?: string
+  description?: string
   severity: Severity
   pkg_name: string
   pkg_version: string
@@ -137,6 +143,7 @@ export interface HostVulnRow extends Counts {
   kev: number
   max_risk: number
   first_seen: string
+  last_seen?: string
 }
 
 export interface LocationRow extends Counts {
@@ -150,6 +157,7 @@ export interface LocationRow extends Counts {
   kev: number
   max_risk: number
   first_seen: string
+  last_seen?: string
 }
 
 export interface PackageRemediationRow extends Counts {
@@ -219,6 +227,40 @@ export interface VulnDetail {
   status: TriageStatus
   note: string
   expires_at: string
+}
+
+export interface VulnDetailResponse {
+  vulnerability: VulnDetail
+  affected?: FindingRow[]
+  affected_total?: number
+  triage_rules: TriageRule[] | null
+  fix_ids?: string[]
+  stay_fix_ids?: string[]
+  stuck_count?: number
+  stuck_packages?: string[]
+}
+
+export interface FacetBucket {
+  name: string
+  count: number
+}
+
+export interface FindingsQueues {
+  needs: number
+  kev: number
+  fresh_7d: number
+  fixable: number
+  no_fix: number
+}
+
+export interface FindingsFacets {
+  data_version: number
+  total_vulns: number
+  queues: FindingsQueues
+  severity: Record<string, number>
+  fix_state: Record<string, number>
+  pkg_type: FacetBucket[]
+  group: FacetBucket[]
 }
 
 export type HostStatus = "ok" | "stale" | "failing"

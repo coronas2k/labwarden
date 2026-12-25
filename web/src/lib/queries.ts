@@ -2,6 +2,8 @@ import { useMemo } from "react"
 import { keepPreviousData, queryOptions, useQuery, useSuspenseQuery } from "@tanstack/react-query"
 import {
   api,
+  ApiError,
+  type FindingsFacets,
   type HostRow,
   type ImageRow,
   type List,
@@ -13,10 +15,31 @@ import {
   type PatchItem,
   type PatchPiece,
   type PatchResponse,
+  type VulnDetailResponse,
 } from "@/lib/api"
 import { imageKey, imageNewest, type Advisory } from "@/lib/model"
 import { absolute, command, libraryLine, remark } from "@/lib/shell"
 import { useStore } from "@/lib/store"
+
+export const vulnLabel = (id: string, aliases?: string) => {
+  if (id.startsWith("CVE-")) return id
+  return /CVE-\d{4}-\d+/.exec(aliases ?? "")?.[0] ?? id
+}
+
+export const findingsFacetsQuery = (status = "active") =>
+  queryOptions({
+    queryKey: ["findings-facets", status || "active"] as const,
+    queryFn: ({ signal }) => api.get<FindingsFacets>("/findings/facets", { status: status || "active" }, signal),
+    placeholderData: keepPreviousData,
+    staleTime: 30_000,
+  })
+
+export const vulnDetailQuery = (id: string) =>
+  queryOptions({
+    queryKey: ["vuln", id] as const,
+    queryFn: ({ signal }) => api.get<VulnDetailResponse>(`/vulnerabilities/${encodeURIComponent(id)}`, undefined, signal),
+    retry: (n, err) => !(err instanceof ApiError && err.status === 404) && n < 2,
+  })
 
 export const toAdvisory = (a: PatchAdvisory): Advisory => ({
   id: a.id,
