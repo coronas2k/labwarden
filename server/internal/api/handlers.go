@@ -130,6 +130,18 @@ func csvRow(cells ...string) []string {
 	return cells
 }
 
+func (s *Server) findingsFacets(w http.ResponseWriter, r *http.Request) {
+	if notModified(w, r, s.dataVersionETag()) {
+		return
+	}
+	out, err := s.st.FindingsFacets(r.Context(), r.URL.Query().Get("status"))
+	if err != nil {
+		s.storeErr(w, r, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, out)
+}
+
 func (s *Server) getVuln(w http.ResponseWriter, r *http.Request) {
 	id := chi.URLParam(r, "id")
 	v, err := s.st.GetVuln(r.Context(), id)
@@ -137,19 +149,32 @@ func (s *Server) getVuln(w http.ResponseWriter, r *http.Request) {
 		s.storeErr(w, r, err)
 		return
 	}
-	affected, err := s.st.ListFindings(r.Context(), store.FindingFilter{VulnID: id, Status: "all"},
+	affected, err := s.st.ListFindings(r.Context(), store.FindingFilter{VulnID: v.ID, Status: "all"},
 		store.Page{Page: 1, Size: 500, Sort: "host", Order: "asc"})
 	if err != nil {
 		s.storeErr(w, r, err)
 		return
 	}
-	rules, err := s.st.VulnTriageRules(r.Context(), id)
+	rules, err := s.st.VulnTriageRules(r.Context(), v.ID)
 	if err != nil {
 		s.storeErr(w, r, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"vulnerability": v, "affected": affected.Items,
-		"affected_total": affected.Total, "triage_rules": rules})
+	patchInfo, err := s.st.PatchVulnInfo(r.Context(), v.ID)
+	if err != nil {
+		s.storeErr(w, r, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"vulnerability":  v,
+		"affected":       affected.Items,
+		"affected_total": affected.Total,
+		"triage_rules":   rules,
+		"fix_ids":        patchInfo.FixIDs,
+		"stay_fix_ids":   patchInfo.StayFixIDs,
+		"stuck_count":    patchInfo.StuckCount,
+		"stuck_packages": patchInfo.StuckPackages,
+	})
 }
 
 func (s *Server) setTriage(w http.ResponseWriter, r *http.Request) {

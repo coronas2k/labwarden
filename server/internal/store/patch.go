@@ -175,6 +175,14 @@ type PatchAdvisoriesResponse struct {
 	Remaining  []PatchAdvisory `json:"remaining,omitempty"`
 }
 
+// PatchVulnInfo summarizes which Fixes clear a vulnerability and any stuck findings.
+type PatchVulnInfo struct {
+	FixIDs        []string `json:"fix_ids"`
+	StayFixIDs    []string `json:"stay_fix_ids"`
+	StuckCount    int      `json:"stuck_count"`
+	StuckPackages []string `json:"stuck_packages"`
+}
+
 type patchSnapshot struct {
 	gen           uint64
 	summary       PatchSummary
@@ -188,6 +196,7 @@ type patchSnapshot struct {
 	blockAdvs     map[string][]PatchAdvisory
 	imageRemAdvs  map[string][]PatchAdvisory
 	waitingByHost map[int64][]PatchWaitingVuln
+	vulnInfo      map[string]PatchVulnInfo
 }
 
 type patchRawFinding struct {
@@ -1286,6 +1295,51 @@ func (s *Store) computePatchSnapshot(ctx context.Context) (*patchSnapshot, error
 		}
 	}
 
+	// 9. Build per-vulnerability fix/stuck index for GET /api/v1/vulnerabilities/{id}.
+	type vInfoAccum struct {
+		fixIDs     []string
+		stayFixIDs []string
+		stuckCount int
+		stuckSeen  map[string]struct{}
+		stuckPkgs  []string
+	}
+	vAccum := map[string]*vInfoAccum{}
+	getVA := func(vid string) *vInfoAccum {
+		va, ok := vAccum[vid]
+		if !ok {
+			va = &vInfoAccum{stuckSeen: map[string]struct{}{}}
+			vAccum[vid] = va
+		}
+		return va
+	}
+	for _, fx := range fixes {
+		for _, a := range fixAdvs[fx.ID] {
+			getVA(a.ID).fixIDs = append(getVA(a.ID).fixIDs, fx.ID)
+		}
+		for _, a := range fixStayAdvs[fx.ID] {
+			getVA(a.ID).stayFixIDs = append(getVA(a.ID).stayFixIDs, fx.ID)
+		}
+	}
+	for _, fs := range blockGroups {
+		for _, f := range fs {
+			va := getVA(f.vulnID)
+			va.stuckCount++
+			if _, ok := va.stuckSeen[f.pkgName]; !ok {
+				va.stuckSeen[f.pkgName] = struct{}{}
+				va.stuckPkgs = append(va.stuckPkgs, f.pkgName)
+			}
+		}
+	}
+	vulnInfo := make(map[string]PatchVulnInfo, len(vAccum))
+	for vid, va := range vAccum {
+		vulnInfo[vid] = PatchVulnInfo{
+			FixIDs:        va.fixIDs,
+			StayFixIDs:    va.stayFixIDs,
+			StuckCount:    va.stuckCount,
+			StuckPackages: va.stuckPkgs,
+		}
+	}
+
 	return &patchSnapshot{
 		gen:           gen,
 		summary:       summary,
@@ -1299,5 +1353,25 @@ func (s *Store) computePatchSnapshot(ctx context.Context) (*patchSnapshot, error
 		blockAdvs:     blockAdvs,
 		imageRemAdvs:  imageRemAdvs,
 		waitingByHost: waitingByHost,
+		vulnInfo:      vulnInfo,
 	}, nil
+}
+
+// PatchVulnInfo returns the remediation fix IDs and stuck summary for one vulnerability.
+func (s *Store) PatchVulnInfo(ctx context.Context, vulnID string) (PatchVulnInfo, error) {
+	snap, err := s.patchSnapshot(ctx)
+	if err != nil {
+		return PatchVulnInfo{}, err
+	}
+	info := snap.vulnInfo[vulnID]
+	if info.FixIDs == nil {
+		info.FixIDs = []string{}
+	}
+	if info.StayFixIDs == nil {
+		info.StayFixIDs = []string{}
+	}
+	if info.StuckPackages == nil {
+		info.StuckPackages = []string{}
+	}
+	return info, nil
 }

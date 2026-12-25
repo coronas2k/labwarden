@@ -996,7 +996,7 @@ func TestAPITokenScope(t *testing.T) {
 	}
 
 	// A vxr_ token reads the GET allowlist.
-	for _, p := range []string{"/summary", "/patch", "/vulnerabilities", "/findings/by-package", "/hosts", "/images", "/scans", "/triage"} {
+	for _, p := range []string{"/summary", "/patch", "/findings/facets", "/vulnerabilities", "/findings/by-package", "/hosts", "/images", "/scans", "/triage"} {
 		if code := get(plain, p); code != http.StatusOK {
 			t.Errorf("GET %s with api token: status %d, want 200", p, code)
 		}
@@ -1808,5 +1808,67 @@ func TestPatchEndpoints(t *testing.T) {
 	}
 	if code := getJSON(t, c, ts.URL+"/api/v1/patch/advisories?id=nonexistent", &advs); code != http.StatusNotFound {
 		t.Fatalf("GET /patch/advisories missing id = %d, want 404", code)
+	}
+}
+
+func TestFindingsFacetsAndVulnDetailEndpoint(t *testing.T) {
+	ts, st := newTestServer(t)
+	rep, err := grype.Parse(bytes.NewReader(fixture(t)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.IngestReport(context.Background(), store.IngestMeta{
+		Host: "facet-host", Kind: "vm", Group: "prod", Target: "/", RunID: "r1", Source: "agent",
+	}, rep); err != nil {
+		t.Fatal(err)
+	}
+	c := login(t, ts, testPassword)
+
+	// GET /api/v1/findings/facets returns queues, facets, and ETag.
+	resp, err := c.Get(ts.URL + "/api/v1/findings/facets?status=active")
+	if err != nil {
+		t.Fatal(err)
+	}
+	etag := resp.Header.Get("ETag")
+	var facets store.FindingsFacets
+	if err := json.NewDecoder(resp.Body).Decode(&facets); err != nil {
+		resp.Body.Close()
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusOK || etag == "" || facets.TotalVulns == 0 || facets.Queues.Needs == 0 {
+		t.Fatalf("GET /findings/facets: status=%d etag=%q facets=%+v", resp.StatusCode, etag, facets)
+	}
+
+	// If-None-Match -> 304.
+	req304, _ := http.NewRequest(http.MethodGet, ts.URL+"/api/v1/findings/facets?status=active", nil)
+	req304.Header.Set("If-None-Match", etag)
+	resp304, err := c.Do(req304)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp304.Body.Close()
+	if resp304.StatusCode != http.StatusNotModified {
+		t.Fatalf("GET /findings/facets If-None-Match = %d, want 304", resp304.StatusCode)
+	}
+
+	// GET /api/v1/vulnerabilities/{id} includes fix_ids and affected rows.
+	var vl store.List[store.VulnRow]
+	if code := getJSON(t, c, ts.URL+"/api/v1/vulnerabilities?fix=fixed&size=5", &vl); code != http.StatusOK || len(vl.Items) == 0 {
+		t.Fatalf("GET /vulnerabilities?fix=fixed: status=%d count=%d", code, len(vl.Items))
+	}
+	var detail struct {
+		Vulnerability store.VulnDetail `json:"vulnerability"`
+		Affected      []store.FindingRow `json:"affected"`
+		FixIDs        []string         `json:"fix_ids"`
+		StayFixIDs    []string         `json:"stay_fix_ids"`
+		StuckCount    int              `json:"stuck_count"`
+		StuckPackages []string         `json:"stuck_packages"`
+	}
+	if code := getJSON(t, c, ts.URL+"/api/v1/vulnerabilities/"+url.PathEscape(vl.Items[0].ID), &detail); code != http.StatusOK {
+		t.Fatalf("GET /vulnerabilities/%s = %d, want 200", vl.Items[0].ID, code)
+	}
+	if len(detail.Affected) == 0 || len(detail.FixIDs) == 0 {
+		t.Fatalf("expected affected and fix_ids on detail: %+v", detail)
 	}
 }

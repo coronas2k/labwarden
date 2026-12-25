@@ -143,12 +143,38 @@ func (f FindingFilter) apply(w *where) {
 	f.applyFor(w, true)
 }
 
+func normSeverities(sevs []string) []string {
+	if len(sevs) == 0 {
+		return nil
+	}
+	out := make([]string, len(sevs))
+	for i, s := range sevs {
+		switch strings.ToLower(s) {
+		case "critical":
+			out[i] = "Critical"
+		case "high":
+			out[i] = "High"
+		case "medium":
+			out[i] = "Medium"
+		case "low":
+			out[i] = "Low"
+		case "negligible":
+			out[i] = "Negligible"
+		case "unknown":
+			out[i] = "Unknown"
+		default:
+			out[i] = s
+		}
+	}
+	return out
+}
+
 func (f FindingFilter) applyFor(w *where, triaged bool) {
 	if f.Q != "" {
 		w.add(`(cf.vuln_id LIKE ? ESCAPE '\' OR cf.pkg_name LIKE ? ESCAPE '\' OR cf.host_name LIKE ? ESCAPE '\' OR cf.target_name LIKE ? ESCAPE '\' OR v.aliases LIKE ? ESCAPE '\' OR v.description LIKE ? ESCAPE '\')`,
 			like(f.Q), like(f.Q), like(f.Q), like(f.Q), like(f.Q), like(f.Q))
 	}
-	w.in("cf.severity", f.Severity)
+	w.in("cf.severity", normSeverities(f.Severity))
 	if f.Fix != "" {
 		w.in("cf.fix_state", splitCSV(f.Fix))
 	}
@@ -204,7 +230,9 @@ type VulnRow struct {
 	KEV         bool    `json:"kev"`
 	Risk        float64 `json:"risk"`
 	Hosts       int     `json:"hosts"`
+	HostNames   string  `json:"host_names,omitempty"`
 	Instances   int     `json:"instances"`
+	Open        int     `json:"open"`
 	Packages    string  `json:"packages"`
 	Fixable     bool    `json:"fixable"`
 	FirstSeen   string  `json:"first_seen"`
@@ -212,14 +240,16 @@ type VulnRow struct {
 }
 
 var vulnSorts = map[string]string{
-	"severity":   "MAX(cf.sev_rank)",
+	"severity":   "(MAX(cf.kev)*10 + MAX(cf.sev_rank))",
 	"id":         "v.id",
 	"cvss":       "v.cvss_score",
 	"epss":       "v.epss",
 	"risk":       "v.risk",
 	"hosts":      "COUNT(DISTINCT cf.host_id)",
 	"instances":  "COUNT(*)",
+	"places":     "COUNT(*)",
 	"first_seen": "MIN(cf.first_seen)",
+	"seen":       "MIN(cf.first_seen)",
 	"package":    "MIN(cf.pkg_name)",
 }
 
@@ -259,13 +289,17 @@ func (s *Store) ListVulns(ctx context.Context, f FindingFilter, p Page) (*List[V
 	if out.Total == 0 {
 		return out, nil
 	}
+	openExpr := `COUNT(*)`
 	statusExpr := `'open'`
 	if triaged {
-		statusExpr = `COALESCE((SELECT status FROM triage_rules t WHERE t.vuln_id=v.id AND t.scope='global' AND t.target_id=0 AND t.host_id=0 AND t.grp='' AND (t.expires_at IS NULL OR t.expires_at > strftime('%Y-%m-%dT%H:%M:%SZ','now'))),'open')`
+		openExpr = `SUM(cf.status IN ('open','acknowledged'))`
+		globalStatus := `COALESCE((SELECT status FROM triage_rules t WHERE t.vuln_id=v.id AND t.scope='global' AND t.target_id=0 AND t.host_id=0 AND t.grp='' AND (t.expires_at IS NULL OR t.expires_at > strftime('%Y-%m-%dT%H:%M:%SZ','now'))),'open')`
+		statusExpr = `CASE WHEN COUNT(DISTINCT cf.status) = 1 THEN MIN(cf.status) ELSE ` + globalStatus + ` END`
 	}
 	q := `SELECT v.id, v.severity, substr(v.description,1,300), v.aliases, v.cvss_score, v.epss, v.epss_pct, v.kev, v.risk,
-	        COUNT(DISTINCT cf.host_id), COUNT(*), GROUP_CONCAT(DISTINCT cf.pkg_name), MAX(cf.fix_state='fixed'), MIN(cf.first_seen), ` + statusExpr +
-		base + p.orderBy(vulnSorts, "severity", "v.risk DESC, v.id") + p.limit()
+	        COUNT(DISTINCT cf.host_id), COALESCE(GROUP_CONCAT(DISTINCT cf.host_name),''), COUNT(*), ` + openExpr + `,
+	        GROUP_CONCAT(DISTINCT cf.pkg_name), MAX(cf.fix_state='fixed'), MIN(cf.first_seen), ` + statusExpr +
+		base + p.orderBy(vulnSorts, "severity", "v.epss DESC, v.risk DESC, v.id") + p.limit()
 	rows, err := tx.QueryContext(ctx, q, w.args...)
 	if err != nil {
 		return nil, err
@@ -274,7 +308,7 @@ func (s *Store) ListVulns(ctx context.Context, f FindingFilter, p Page) (*List[V
 	for rows.Next() {
 		var r VulnRow
 		if err := rows.Scan(&r.ID, &r.Severity, &r.Description, &r.Aliases, &r.CVSS, &r.EPSS, &r.EPSSPct, &r.KEV, &r.Risk,
-			&r.Hosts, &r.Instances, &r.Packages, &r.Fixable, &r.FirstSeen, &r.Status); err != nil {
+			&r.Hosts, &r.HostNames, &r.Instances, &r.Open, &r.Packages, &r.Fixable, &r.FirstSeen, &r.Status); err != nil {
 			return nil, err
 		}
 		out.Items = append(out.Items, r)
@@ -286,6 +320,8 @@ func (s *Store) ListVulns(ctx context.Context, f FindingFilter, p Page) (*List[V
 type FindingRow struct {
 	ID          int64   `json:"id"`
 	VulnID      string  `json:"vuln_id"`
+	Aliases     string  `json:"aliases,omitempty"`
+	Description string  `json:"description,omitempty"`
 	Severity    string  `json:"severity"`
 	PkgName     string  `json:"pkg_name"`
 	PkgVersion  string  `json:"pkg_version"`
@@ -310,6 +346,7 @@ type FindingRow struct {
 var findingSorts = map[string]string{
 	"severity":   "cf.sev_rank",
 	"vuln_id":    "cf.vuln_id",
+	"id":         "cf.vuln_id",
 	"package":    "cf.pkg_name",
 	"pkg_type":   "cf.pkg_type",
 	"fix_state":  "cf.fix_state",
@@ -319,6 +356,7 @@ var findingSorts = map[string]string{
 	"host":       "cf.host_name",
 	"target":     "cf.target_name",
 	"first_seen": "cf.first_seen",
+	"seen":       "cf.first_seen",
 }
 
 func findingsFromView(view string, f FindingFilter, w *where) string {
@@ -398,7 +436,54 @@ func (s *Store) ListFindings(ctx context.Context, f FindingFilter, p Page) (*Lis
 		}
 		out.Items = append(out.Items, r)
 	}
-	return out, rows.Err()
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	rows.Close()
+	if err := enrichFindingVulnMeta(ctx, tx, out.Items); err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func enrichFindingVulnMeta(ctx context.Context, tx *sql.Tx, items []FindingRow) error {
+	if len(items) == 0 {
+		return nil
+	}
+	seen := make(map[string]struct{}, len(items))
+	var ids []string
+	for _, it := range items {
+		if _, ok := seen[it.VulnID]; !ok {
+			seen[it.VulnID] = struct{}{}
+			ids = append(ids, it.VulnID)
+		}
+	}
+	var w where
+	w.in("id", ids)
+	rows, err := tx.QueryContext(ctx, `SELECT id, aliases, substr(description,1,300) FROM vulns`+w.sql(), w.args...)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	type meta struct{ aliases, desc string }
+	byID := make(map[string]meta, len(ids))
+	for rows.Next() {
+		var id, aliases, desc string
+		if err := rows.Scan(&id, &aliases, &desc); err != nil {
+			return err
+		}
+		byID[id] = meta{aliases: aliases, desc: desc}
+	}
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	for i := range items {
+		if m, ok := byID[items[i].VulnID]; ok {
+			items[i].Aliases = m.aliases
+			items[i].Description = m.desc
+		}
+	}
+	return nil
 }
 
 // StreamFindings iterates every finding matching f in a single read-only
@@ -469,6 +554,40 @@ type VulnDetail struct {
 var ErrNotFound = sql.ErrNoRows
 
 func (s *Store) GetVuln(ctx context.Context, id string) (*VulnDetail, error) {
+	d, err := s.getVulnByID(ctx, id)
+	if err != ErrNotFound || id == "" {
+		return d, err
+	}
+	// Resolve alias links (e.g. CVE-2024-xxxx when catalog primary ID is GHSA-xxxx).
+	rows, qErr := s.r.QueryContext(ctx, `SELECT id, aliases FROM vulns WHERE aliases LIKE ? ESCAPE '\' LIMIT 50`, like(id))
+	if qErr != nil {
+		return nil, qErr
+	}
+	var canonical string
+	for rows.Next() {
+		var vid, aliases string
+		if scanErr := rows.Scan(&vid, &aliases); scanErr != nil {
+			rows.Close()
+			return nil, scanErr
+		}
+		for _, a := range patchSplitList(aliases) {
+			if a == id {
+				canonical = vid
+				break
+			}
+		}
+		if canonical != "" {
+			break
+		}
+	}
+	rows.Close()
+	if canonical == "" {
+		return nil, ErrNotFound
+	}
+	return s.getVulnByID(ctx, canonical)
+}
+
+func (s *Store) getVulnByID(ctx context.Context, id string) (*VulnDetail, error) {
 	var d VulnDetail
 	var exp sql.NullString
 	err := s.r.QueryRowContext(ctx, `SELECT v.id, v.severity, v.description, v.data_source, v.namespace, v.urls, v.cvss_score, v.cvss_vector,

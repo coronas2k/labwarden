@@ -140,6 +140,7 @@ func (s *Server) Handler() http.Handler {
 			r.Get("/vulnerabilities/{id}", s.getVuln)
 			r.Get("/triage", s.listTriage)
 			r.Get("/findings", s.listFindings)
+			r.Get("/findings/facets", s.findingsFacets)
 			r.Get("/findings/by-host", s.listVulnHosts)
 			r.Get("/findings/by-location", s.listVulnLocations)
 			r.Get("/findings/by-package", s.listVulnPackages)

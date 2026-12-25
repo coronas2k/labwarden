@@ -28,6 +28,7 @@ type Store struct {
 	gen           atomic.Uint64
 	summaryCache  cached[*Summary]
 	patchCache    cached[*patchSnapshot]
+	facetsCache   cached[*facetsSnapshot]
 
 	onIngest func(IngestMeta, *IngestResult)
 }
