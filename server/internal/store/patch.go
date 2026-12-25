@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -196,7 +197,6 @@ type patchSnapshot struct {
 	blockAdvs     map[string][]PatchAdvisory
 	imageRemAdvs  map[string][]PatchAdvisory
 	waitingByHost map[int64][]PatchWaitingVuln
-	vulnInfo      map[string]PatchVulnInfo
 }
 
 type patchRawFinding struct {
@@ -221,7 +221,6 @@ type patchRawFinding struct {
 	hostName    string
 	hostGroup   string
 	hostKind    string
-	fixID       string
 	stuck       string
 }
 
@@ -504,29 +503,35 @@ func (s *Store) PatchAdvisoriesWithETag(ctx context.Context, id string, stay boo
 	return nil, "", ErrNotFound
 }
 
-func (s *Store) computePatchSnapshot(ctx context.Context) (*patchSnapshot, error) {
-	gen := s.DataVersion()
-	tx, err := s.r.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
-	if err != nil {
-		return nil, err
-	}
-	defer tx.Rollback()
+// patchContext is what decides, for any finding, whether it counts and how it
+// is fixed. The Patch model and a single vulnerability's details both use it,
+// so they always agree.
+type patchContext struct {
+	globalRules    map[string]string
+	groupRules     map[patchGroupRule]string
+	hostRules      map[patchScopeRule]string
+	targetRules    map[patchScopeRule]string
+	ended          map[int64]*eol.Info
+	images         map[string]*patchImageMeta
+	imagesByTarget map[int64][]*patchImageMeta
+}
 
-	// 1. Load active triage rules into in-memory lookup maps (one small scan).
-	type scopeKey struct {
-		vuln string
-		id   int64
-	}
-	type grpKey struct {
-		vuln string
-		grp  string
-	}
-	globalRules := map[string]string{}
-	groupRules := map[grpKey]string{}
-	hostRules := map[scopeKey]string{}
-	targetRules := map[scopeKey]string{}
+type patchScopeRule struct {
+	vuln string
+	id   int64
+}
 
-	trRows, err := tx.QueryContext(ctx, `SELECT vuln_id, scope, host_id, target_id, grp, status
+type patchGroupRule struct{ vuln, grp string }
+
+func loadPatchContext(ctx context.Context, q *sql.Tx) (*patchContext, error) {
+	// Active triage rules (one small scan).
+	c := &patchContext{
+		globalRules: map[string]string{}, groupRules: map[patchGroupRule]string{},
+		hostRules: map[patchScopeRule]string{}, targetRules: map[patchScopeRule]string{},
+		ended: map[int64]*eol.Info{}, images: map[string]*patchImageMeta{}, imagesByTarget: map[int64][]*patchImageMeta{},
+	}
+
+	trRows, err := q.QueryContext(ctx, `SELECT vuln_id, scope, host_id, target_id, grp, status
 		FROM triage_rules WHERE `+activeNow)
 	if err != nil {
 		return nil, err
@@ -540,13 +545,13 @@ func (s *Store) computePatchSnapshot(ctx context.Context) (*patchSnapshot, error
 		}
 		switch scope {
 		case "global":
-			globalRules[vid] = status
+			c.globalRules[vid] = status
 		case "group":
-			groupRules[grpKey{vid, grp}] = status
+			c.groupRules[patchGroupRule{vid, grp}] = status
 		case "host":
-			hostRules[scopeKey{vid, hid}] = status
+			c.hostRules[patchScopeRule{vid, hid}] = status
 		case "target":
-			targetRules[scopeKey{vid, tid}] = status
+			c.targetRules[patchScopeRule{vid, tid}] = status
 		}
 	}
 	if err := trRows.Err(); err != nil {
@@ -556,29 +561,12 @@ func (s *Store) computePatchSnapshot(ctx context.Context) (*patchSnapshot, error
 		return nil, err
 	}
 
-	resolveStatus := func(vulnID string, targetID, hostID int64, grp string) string {
-		if st, ok := targetRules[scopeKey{vulnID, targetID}]; ok {
-			return st
-		}
-		if st, ok := hostRules[scopeKey{vulnID, hostID}]; ok {
-			return st
-		}
-		if st, ok := groupRules[grpKey{vulnID, grp}]; ok {
-			return st
-		}
-		if st, ok := globalRules[vulnID]; ok {
-			return st
-		}
-		return "open"
-	}
-
-	// 2. Load EOL map for live targets.
-	eIdx, err := eolIndexQ(ctx, tx)
+	// Live targets whose system gets no more updates.
+	eIdx, err := eolIndexQ(ctx, q)
 	if err != nil {
 		return nil, err
 	}
-	ended := map[int64]*eol.Info{}
-	tRows, err := tx.QueryContext(ctx, `SELECT id, distro FROM targets WHERE retired_at IS NULL AND distro <> ''`)
+	tRows, err := q.QueryContext(ctx, `SELECT id, distro FROM targets WHERE retired_at IS NULL AND distro <> ''`)
 	if err != nil {
 		return nil, err
 	}
@@ -590,7 +578,7 @@ func (s *Store) computePatchSnapshot(ctx context.Context) (*patchSnapshot, error
 			return nil, err
 		}
 		if info := eIdx.lookup(eol.NormalizeDistro(distro)); info != nil && info.State == "eol" {
-			ended[tid] = info
+			c.ended[tid] = info
 		}
 	}
 	if err := tRows.Err(); err != nil {
@@ -600,18 +588,16 @@ func (s *Store) computePatchSnapshot(ctx context.Context) (*patchSnapshot, error
 		return nil, err
 	}
 
-	// 3. Load all container image groups and link to target IDs (no 500-row cap, no vuln join).
+	// All container image groups, linked to target IDs (no 500-row cap, no vuln join).
 	imgQ := `SELECT g.repository, g.tag, g.pinned_digest, g.digest, g.image_id, ` + imageStatusSQL + ` AS status,
 		g.members, COALESCE(u.newest_tag, ''), COALESCE(u.newest_in_major, '')
 		FROM (` + strings.Replace(imageGroupSQL, "%s", "", 1) + `) g
 		LEFT JOIN image_upstream u ON u.repository = g.repository AND u.tag = g.tag
 		ORDER BY g.repository, g.tag, g.digest`
-	iRows, err := tx.QueryContext(ctx, imgQ)
+	iRows, err := q.QueryContext(ctx, imgQ)
 	if err != nil {
 		return nil, err
 	}
-	imagesByTarget := map[int64][]*patchImageMeta{}
-	allImages := map[string]*patchImageMeta{}
 	for iRows.Next() {
 		var im patchImageMeta
 		var members string
@@ -640,11 +626,11 @@ func (s *Store) computePatchSnapshot(ctx context.Context) (*patchSnapshot, error
 				if _, ok := seenT[h.TargetID]; !ok {
 					seenT[h.TargetID] = struct{}{}
 					im.targetIDs = append(im.targetIDs, h.TargetID)
-					imagesByTarget[h.TargetID] = append(imagesByTarget[h.TargetID], &im)
+					c.imagesByTarget[h.TargetID] = append(c.imagesByTarget[h.TargetID], &im)
 				}
 			}
 		}
-		allImages[im.key] = &im
+		c.images[im.key] = &im
 	}
 	if err := iRows.Err(); err != nil {
 		return nil, err
@@ -652,8 +638,177 @@ func (s *Store) computePatchSnapshot(ctx context.Context) (*patchSnapshot, error
 	if err := iRows.Close(); err != nil {
 		return nil, err
 	}
+	return c, nil
+}
 
-	// 4. Load vulnerability catalog metadata for currently active vuln IDs.
+// active reports whether the finding counts: the narrowest triage rule decides.
+func (c *patchContext) active(f *patchRawFinding) bool {
+	status, ok := c.targetRules[patchScopeRule{f.vulnID, f.targetID}]
+	if !ok {
+		status, ok = c.hostRules[patchScopeRule{f.vulnID, f.hostID}]
+	}
+	if !ok {
+		status, ok = c.groupRules[patchGroupRule{f.vulnID, f.hostGroup}]
+	}
+	if !ok {
+		status, ok = c.globalRules[f.vulnID]
+	}
+	return !ok || status == "open" || status == "acknowledged"
+}
+
+// classify returns the fixes that clear the finding, or why there is none.
+// Only an image's findings can have more than one fix: one per image to replace.
+func (c *patchContext) classify(f *patchRawFinding) (fixes []patchFixRef, stuck string) {
+	linked := c.imagesByTarget[f.targetID]
+	switch fixed := f.fixState == "fixed" && f.fixVersions != ""; {
+	case fixed && (len(linked) > 0 || f.hostKind == "central"):
+		for _, im := range linked {
+			if im.status == "outdated" || im.status == "local" {
+				fixes = append(fixes, patchFixRef{"image:" + im.key, im})
+			}
+		}
+		if len(fixes) == 0 {
+			return nil, "image"
+		}
+		return fixes, ""
+	case fixed && version.IsOSPackage(f.pkgType):
+		return []patchFixRef{{id: "os:" + f.pkgType + ":" + patchSourceName(f.purl, f.pkgName)}}, ""
+	case fixed && f.pkgType == "go-module":
+		return []patchFixRef{{id: "binary:" + f.location}}, ""
+	case fixed:
+		return []patchFixRef{{id: patchAppFix(f)}}, ""
+	case c.ended[f.targetID] != nil && version.IsOSPackage(f.pkgType):
+		return nil, "eol"
+	case f.fixState == "wont-fix":
+		return nil, "wontfix"
+	case f.fixState == "not-fixed":
+		return nil, "waiting"
+	default:
+		return nil, "unknown"
+	}
+}
+
+// patchFixRef names a fix; image is set when the fix replaces an image.
+type patchFixRef struct {
+	id    string
+	image *patchImageMeta
+}
+
+func patchAppFix(f *patchRawFinding) string { return "app:" + f.pkgType + ":" + f.pkgName }
+
+// patchFindings reads the live current findings that match the condition.
+func patchFindings(ctx context.Context, tx *sql.Tx, cond string, args ...any) ([]*patchRawFinding, error) {
+	rows, err := tx.QueryContext(ctx, `SELECT f.id, f.vuln_id, f.severity, f.pkg_name, f.pkg_version, f.pkg_type,
+		f.purl, f.location, f.fix_state, f.fix_versions, f.risk, f.epss, f.kev, f.cvss_score, f.first_seen,
+		t.id, t.name, h.id, h.name, h.grp, h.kind
+		FROM findings f
+		JOIN targets t ON t.latest_scan_id = f.scan_id AND t.retired_at IS NULL
+		JOIN hosts h ON h.id = t.host_id
+		WHERE f.is_current = 1`+cond, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []*patchRawFinding
+	for rows.Next() {
+		f := &patchRawFinding{}
+		if err := rows.Scan(&f.id, &f.vulnID, &f.severity, &f.pkgName, &f.pkgVersion, &f.pkgType,
+			&f.purl, &f.location, &f.fixState, &f.fixVersions, &f.risk, &f.epss, &f.kev, &f.cvss, &f.firstSeen,
+			&f.targetID, &f.targetName, &f.hostID, &f.hostName, &f.hostGroup, &f.hostKind); err != nil {
+			return nil, err
+		}
+		out = append(out, f)
+	}
+	return out, rows.Err()
+}
+
+// patchItemFindings is one target's share of a fix.
+type patchItemFindings struct {
+	fs     []*patchRawFinding
+	pieces []patchPieceFindings
+}
+
+type patchPieceFindings struct {
+	piece PatchPiece
+	fs    []*patchRawFinding
+}
+
+// patchItems groups a fix's findings by target, then by installed package, and
+// picks the version each package goes to.
+func patchItems(fs []*patchRawFinding) []patchItemFindings {
+	var items []patchItemFindings
+	itemAt := map[int64]int{}
+	for _, f := range fs {
+		i, ok := itemAt[f.targetID]
+		if !ok {
+			i = len(items)
+			itemAt[f.targetID] = i
+			items = append(items, patchItemFindings{})
+		}
+		items[i].fs = append(items[i].fs, f)
+	}
+	for i := range items {
+		it := &items[i]
+		type pk struct{ name, ver, loc string }
+		pieceAt := map[pk]int{}
+		for _, f := range it.fs {
+			k := pk{f.pkgName, f.pkgVersion, f.location}
+			at, ok := pieceAt[k]
+			if !ok {
+				at = len(it.pieces)
+				pieceAt[k] = at
+				it.pieces = append(it.pieces, patchPieceFindings{piece: PatchPiece{Name: k.name, Installed: k.ver, Path: k.loc}})
+			}
+			it.pieces[at].fs = append(it.pieces[at].fs, f)
+		}
+		for j := range it.pieces {
+			p := &it.pieces[j]
+			versions := make([]string, len(p.fs))
+			for n, f := range p.fs {
+				versions[n] = f.fixVersions
+			}
+			p.piece.To = p.fs[0].fixVersions
+			if up := version.ResolveUpgrade(p.piece.Installed, versions, p.fs[0].pkgType); up != nil {
+				p.piece.To, p.piece.Stay = up.Full, up.Stay
+			}
+		}
+	}
+	return items
+}
+
+// patchStay returns the findings an app fix clears without a new major version.
+// The fix offers that choice only when every installed copy has it.
+func patchStay(items []patchItemFindings) (cleared []*patchRawFinding, ok bool) {
+	for _, it := range items {
+		for _, p := range it.pieces {
+			if p.piece.Stay == "" {
+				return nil, false
+			}
+			for _, f := range p.fs {
+				if version.Clears(p.piece.Stay, f.fixVersions, f.pkgType) {
+					cleared = append(cleared, f)
+				}
+			}
+		}
+	}
+	return cleared, len(items) > 0
+}
+
+func (s *Store) computePatchSnapshot(ctx context.Context) (*patchSnapshot, error) {
+	gen := s.DataVersion()
+	tx, err := s.r.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+	if err != nil {
+		return nil, err
+	}
+	defer tx.Rollback()
+
+	// 1. Load what decides each finding's fix.
+	c, err := loadPatchContext(ctx, tx)
+	if err != nil {
+		return nil, err
+	}
+
+	// 2. Load vulnerability catalog metadata for currently active vuln IDs.
 	advCatalog := map[string]PatchAdvisory{}
 	vRows, err := tx.QueryContext(ctx, `SELECT v.id, v.severity, substr(v.description,1,300), v.aliases,
 		v.cvss_score, v.epss, v.epss_pct, v.risk, v.kev
@@ -717,14 +872,8 @@ func (s *Store) computePatchSnapshot(ctx context.Context) (*patchSnapshot, error
 		}
 	}
 
-	// 5. Single sequential pass over live current findings (no triage LEFT JOIN, no ORDER BY).
-	fRows, err := tx.QueryContext(ctx, `SELECT f.id, f.vuln_id, f.severity, f.pkg_name, f.pkg_version, f.pkg_type,
-		f.purl, f.location, f.fix_state, f.fix_versions, f.risk, f.epss, f.kev, f.cvss_score, f.first_seen,
-		t.id, t.name, h.id, h.name, h.grp, h.kind
-		FROM findings f
-		JOIN targets t ON t.latest_scan_id = f.scan_id AND t.retired_at IS NULL
-		JOIN hosts h ON h.id = t.host_id
-		WHERE f.is_current = 1`)
+	// 3. Single sequential pass over live current findings (no triage LEFT JOIN, no ORDER BY).
+	findings, err := patchFindings(ctx, tx, "")
 	if err != nil {
 		return nil, err
 	}
@@ -747,20 +896,10 @@ func (s *Store) computePatchSnapshot(ctx context.Context) (*patchSnapshot, error
 	var blockOrder []string
 	byTarget := map[int64][]*patchRawFinding{}
 
-	for fRows.Next() {
-		var f patchRawFinding
-		if err := fRows.Scan(&f.id, &f.vulnID, &f.severity, &f.pkgName, &f.pkgVersion, &f.pkgType,
-			&f.purl, &f.location, &f.fixState, &f.fixVersions, &f.risk, &f.epss, &f.kev, &f.cvss, &f.firstSeen,
-			&f.targetID, &f.targetName, &f.hostID, &f.hostName, &f.hostGroup, &f.hostKind); err != nil {
-			fRows.Close()
-			return nil, err
-		}
-		status := resolveStatus(f.vulnID, f.targetID, f.hostID, f.hostGroup)
-		if status != "open" && status != "acknowledged" {
+	for _, f := range findings {
+		if !c.active(f) {
 			continue
 		}
-
-		fp := &f
 		summary.Active++
 		summary.ByHost[f.hostID]++
 		if f.firstSeen >= weekAgo {
@@ -769,65 +908,22 @@ func (s *Store) computePatchSnapshot(ctx context.Context) (*patchSnapshot, error
 		if f.kev {
 			kevTotals[f.vulnID]++
 		}
-		byTarget[f.targetID] = append(byTarget[f.targetID], fp)
+		byTarget[f.targetID] = append(byTarget[f.targetID], f)
 
-		linked := imagesByTarget[f.targetID]
-		var actionable []*patchImageMeta
-		for _, im := range linked {
-			if im.status == "outdated" || im.status == "local" {
-				actionable = append(actionable, im)
-			}
-		}
-
-		fixed := f.fixState == "fixed" && f.fixVersions != ""
-		if fixed && (len(linked) > 0 || f.hostKind == "central") {
-			if len(actionable) > 0 {
-				f.fixID = "image:" + actionable[0].key
-				summary.Fixable++
-				summary.FixableByHost[f.hostID]++
-				for _, im := range actionable {
-					id := "image:" + im.key
-					g, ok := fixGroups[id]
-					if !ok {
-						g = &fixGroup{image: im}
-						fixGroups[id] = g
-						fixOrder = append(fixOrder, id)
-					}
-					g.fs = append(g.fs, fp)
-				}
-				continue
-			}
-			f.stuck = "image"
-		} else if fixed {
-			switch {
-			case version.IsOSPackage(f.pkgType):
-				f.fixID = "os:" + f.pkgType + ":" + patchSourceName(f.purl, f.pkgName)
-			case f.pkgType == "go-module":
-				f.fixID = "binary:" + f.location
-			default:
-				f.fixID = "app:" + f.pkgType + ":" + f.pkgName
-			}
+		var refs []patchFixRef
+		if refs, f.stuck = c.classify(f); f.stuck == "" {
 			summary.Fixable++
 			summary.FixableByHost[f.hostID]++
-			g, ok := fixGroups[f.fixID]
-			if !ok {
-				g = &fixGroup{}
-				fixGroups[f.fixID] = g
-				fixOrder = append(fixOrder, f.fixID)
+			for _, ref := range refs {
+				g, ok := fixGroups[ref.id]
+				if !ok {
+					g = &fixGroup{image: ref.image}
+					fixGroups[ref.id] = g
+					fixOrder = append(fixOrder, ref.id)
+				}
+				g.fs = append(g.fs, f)
 			}
-			g.fs = append(g.fs, fp)
 			continue
-		} else if ended[f.targetID] != nil && version.IsOSPackage(f.pkgType) {
-			f.stuck = "eol"
-		} else {
-			switch f.fixState {
-			case "wont-fix":
-				f.stuck = "wontfix"
-			case "not-fixed":
-				f.stuck = "waiting"
-			default:
-				f.stuck = "unknown"
-			}
 		}
 
 		summary.Waiting++
@@ -844,21 +940,15 @@ func (s *Store) computePatchSnapshot(ctx context.Context) (*patchSnapshot, error
 		if _, ok := blockGroups[bid]; !ok {
 			blockOrder = append(blockOrder, bid)
 		}
-		blockGroups[bid] = append(blockGroups[bid], fp)
-	}
-	if err := fRows.Err(); err != nil {
-		return nil, err
-	}
-	if err := fRows.Close(); err != nil {
-		return nil, err
+		blockGroups[bid] = append(blockGroups[bid], f)
 	}
 	summary.KEV = len(kevTotals)
 
 	buildAdvs := func(fs []*patchRawFinding) []PatchAdvisory {
 		type entry struct {
-			adv       PatchAdvisory
-			hostSeen  map[int64]struct{}
-			tgtSeen   map[int64]struct{}
+			adv      PatchAdvisory
+			hostSeen map[int64]struct{}
+			tgtSeen  map[int64]struct{}
 		}
 		byID := map[string]*entry{}
 		for _, f := range fs {
@@ -951,7 +1041,7 @@ func (s *Store) computePatchSnapshot(ctx context.Context) (*patchSnapshot, error
 		return strings.ToLower(b.String())
 	}
 
-	// 6. Build Fixes.
+	// 4. Build Fixes.
 	type fixWithMeta struct {
 		fx     PatchFix
 		search string
@@ -981,79 +1071,33 @@ func (s *Store) computePatchSnapshot(ctx context.Context) (*patchSnapshot, error
 			kind = "binary"
 		}
 
-		// Group findings into Items by targetID, then Pieces by (pkgName, pkgVersion, location).
-		var itemOrder []int64
-		itemMap := map[int64][]*patchRawFinding{}
-		for _, f := range fs {
-			if _, ok := itemMap[f.targetID]; !ok {
-				itemOrder = append(itemOrder, f.targetID)
+		grouped := patchItems(fs)
+		items := make([]PatchItem, 0, len(grouped))
+		var allPieces []PatchPiece
+		for _, it := range grouped {
+			pieces := make([]PatchPiece, len(it.pieces))
+			for i, p := range it.pieces {
+				pieces[i] = p.piece
 			}
-			itemMap[f.targetID] = append(itemMap[f.targetID], f)
-		}
-		items := make([]PatchItem, 0, len(itemOrder))
-		type pieceWithFs struct {
-			piece PatchPiece
-			fs    []*patchRawFinding
-		}
-		var allPieces []pieceWithFs
-
-		for _, tid := range itemOrder {
-			ofs := itemMap[tid]
-			type pk struct{ name, ver, loc string }
-			var pOrder []pk
-			pMap := map[pk][]*patchRawFinding{}
-			for _, f := range ofs {
-				k := pk{f.pkgName, f.pkgVersion, f.location}
-				if _, ok := pMap[k]; !ok {
-					pOrder = append(pOrder, k)
-				}
-				pMap[k] = append(pMap[k], f)
-			}
-			pieces := make([]PatchPiece, 0, len(pOrder))
-			for _, k := range pOrder {
-				pfs := pMap[k]
-				fixStrs := make([]string, len(pfs))
-				for i, pf := range pfs {
-					fixStrs[i] = pf.fixVersions
-				}
-				up := version.ResolveUpgrade(k.ver, fixStrs, pfs[0].pkgType)
-				toVer := pfs[0].fixVersions
-				stayVer := ""
-				if up != nil {
-					toVer = up.Full
-					stayVer = up.Stay
-				}
-				pc := PatchPiece{Name: k.name, Installed: k.ver, To: toVer, Stay: stayVer, Path: k.loc}
-				pieces = append(pieces, pc)
-				allPieces = append(allPieces, pieceWithFs{piece: pc, fs: pfs})
-			}
+			allPieces = append(allPieces, pieces...)
 			items = append(items, PatchItem{
-				HostID:   ofs[0].hostID,
-				TargetID: tid,
-				Target:   ofs[0].targetName,
-				Count:    len(ofs),
+				HostID:   it.fs[0].hostID,
+				TargetID: it.fs[0].targetID,
+				Target:   it.fs[0].targetName,
+				Count:    len(it.fs),
 				Pieces:   pieces,
 			})
 		}
 
-		stayable := kind == "app" && len(allPieces) > 0
-		for _, p := range allPieces {
-			if p.piece.Stay == "" {
-				stayable = false
-				break
-			}
-		}
-		stayLabel := ""
+		stayable, stayLabel := false, ""
 		var stayFs []*patchRawFinding
+		if kind == "app" {
+			stayFs, stayable = patchStay(grouped)
+		}
 		if stayable {
 			stays := make([]string, len(allPieces))
 			for i, p := range allPieces {
-				stays[i] = p.piece.Stay
-				for _, pf := range p.fs {
-					if version.Clears(p.piece.Stay, pf.fixVersions, pf.pkgType) {
-						stayFs = append(stayFs, pf)
-					}
-				}
+				stays[i] = p.Stay
 			}
 			stayLabel = severalVersions(stays)
 		}
@@ -1089,7 +1133,7 @@ func (s *Store) computePatchSnapshot(ctx context.Context) (*patchSnapshot, error
 			if kind == "binary" {
 				modSet := map[string]struct{}{}
 				for _, p := range allPieces {
-					modSet[p.piece.Name] = struct{}{}
+					modSet[p.Name] = struct{}{}
 				}
 				from = fmt.Sprintf("%d Go modules", len(modSet))
 				to = "A newer build"
@@ -1097,8 +1141,8 @@ func (s *Store) computePatchSnapshot(ctx context.Context) (*patchSnapshot, error
 				insts := make([]string, len(allPieces))
 				tos := make([]string, len(allPieces))
 				for i, p := range allPieces {
-					insts[i] = patchTrimEpoch(p.piece.Installed)
-					tos[i] = patchTrimEpoch(p.piece.To)
+					insts[i] = patchTrimEpoch(p.Installed)
+					tos[i] = patchTrimEpoch(p.To)
 				}
 				from = severalVersions(insts)
 				to = severalVersions(tos)
@@ -1195,7 +1239,7 @@ func (s *Store) computePatchSnapshot(ctx context.Context) (*patchSnapshot, error
 		fixSearch[i] = bf.search
 	}
 
-	// 7. Build Blocks and per-host waiting vulnerability rows.
+	// 5. Build Blocks and per-host waiting vulnerability rows.
 	type blockWithMeta struct {
 		bl     PatchBlock
 		search string
@@ -1220,7 +1264,7 @@ func (s *Store) computePatchSnapshot(ctx context.Context) (*patchSnapshot, error
 		first := fs[0]
 		var eolInfo *eol.Info
 		if first.stuck == "eol" {
-			eolInfo = ended[first.targetID]
+			eolInfo = c.ended[first.targetID]
 		}
 		whole := first.stuck == "eol" || first.stuck == "image"
 		name := patchSourceName(first.purl, first.pkgName)
@@ -1348,9 +1392,9 @@ func (s *Store) computePatchSnapshot(ctx context.Context) (*patchSnapshot, error
 		})
 	}
 
-	// 8. Build remaining (unfixed) advisories per image key for ImagesPage detail.
-	imageRemAdvs := make(map[string][]PatchAdvisory, len(allImages))
-	for key, im := range allImages {
+	// 6. Build remaining (unfixed) advisories per image key for ImagesPage detail.
+	imageRemAdvs := make(map[string][]PatchAdvisory, len(c.images))
+	for key, im := range c.images {
 		cleared := fixClearedIDs[key]
 		var rem []*patchRawFinding
 		for _, tid := range im.targetIDs {
@@ -1362,51 +1406,6 @@ func (s *Store) computePatchSnapshot(ctx context.Context) (*patchSnapshot, error
 		}
 		if len(rem) > 0 {
 			imageRemAdvs[key] = buildAdvs(rem)
-		}
-	}
-
-	// 9. Build per-vulnerability fix/stuck index for GET /api/v1/vulnerabilities/{id}.
-	type vInfoAccum struct {
-		fixIDs     []string
-		stayFixIDs []string
-		stuckCount int
-		stuckSeen  map[string]struct{}
-		stuckPkgs  []string
-	}
-	vAccum := map[string]*vInfoAccum{}
-	getVA := func(vid string) *vInfoAccum {
-		va, ok := vAccum[vid]
-		if !ok {
-			va = &vInfoAccum{stuckSeen: map[string]struct{}{}}
-			vAccum[vid] = va
-		}
-		return va
-	}
-	for _, fx := range fixes {
-		for _, a := range fixAdvs[fx.ID] {
-			getVA(a.ID).fixIDs = append(getVA(a.ID).fixIDs, fx.ID)
-		}
-		for _, a := range fixStayAdvs[fx.ID] {
-			getVA(a.ID).stayFixIDs = append(getVA(a.ID).stayFixIDs, fx.ID)
-		}
-	}
-	for _, fs := range blockGroups {
-		for _, f := range fs {
-			va := getVA(f.vulnID)
-			va.stuckCount++
-			if _, ok := va.stuckSeen[f.pkgName]; !ok {
-				va.stuckSeen[f.pkgName] = struct{}{}
-				va.stuckPkgs = append(va.stuckPkgs, f.pkgName)
-			}
-		}
-	}
-	vulnInfo := make(map[string]PatchVulnInfo, len(vAccum))
-	for vid, va := range vAccum {
-		vulnInfo[vid] = PatchVulnInfo{
-			FixIDs:        va.fixIDs,
-			StayFixIDs:    va.stayFixIDs,
-			StuckCount:    va.stuckCount,
-			StuckPackages: va.stuckPkgs,
 		}
 	}
 
@@ -1423,25 +1422,67 @@ func (s *Store) computePatchSnapshot(ctx context.Context) (*patchSnapshot, error
 		blockAdvs:     blockAdvs,
 		imageRemAdvs:  imageRemAdvs,
 		waitingByHost: waitingByHost,
-		vulnInfo:      vulnInfo,
 	}, nil
 }
 
-// PatchVulnInfo returns the remediation fix IDs and stuck summary for one vulnerability.
+// PatchVulnInfo returns the fixes that clear one vulnerability and its findings
+// without one, both in the Patch model's terms but read without building it.
 func (s *Store) PatchVulnInfo(ctx context.Context, vulnID string) (PatchVulnInfo, error) {
-	snap, _, err := s.patchSnapshot(ctx)
+	info := PatchVulnInfo{FixIDs: []string{}, StayFixIDs: []string{}, StuckPackages: []string{}}
+	tx, err := s.r.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
 	if err != nil {
-		return PatchVulnInfo{}, err
+		return info, err
 	}
-	info := snap.vulnInfo[vulnID]
-	if info.FixIDs == nil {
-		info.FixIDs = []string{}
+	defer tx.Rollback()
+	c, err := loadPatchContext(ctx, tx)
+	if err != nil {
+		return info, err
 	}
-	if info.StayFixIDs == nil {
-		info.StayFixIDs = []string{}
+	findings, err := patchFindings(ctx, tx, " AND f.vuln_id = ?", vulnID)
+	if err != nil {
+		return info, err
 	}
-	if info.StuckPackages == nil {
-		info.StuckPackages = []string{}
+
+	apps := map[string]*patchRawFinding{} // one finding per app fix
+	for _, f := range findings {
+		if !c.active(f) {
+			continue
+		}
+		refs, stuck := c.classify(f)
+		if stuck != "" {
+			info.StuckCount++
+			info.StuckPackages = append(info.StuckPackages, f.pkgName)
+		}
+		for _, ref := range refs {
+			info.FixIDs = append(info.FixIDs, ref.id)
+			if ref.id == patchAppFix(f) {
+				apps[ref.id] = f
+			}
+		}
+	}
+
+	// Staying on the major version depends on every installed copy of the
+	// package, also those with other vulnerabilities only.
+	for id, app := range apps {
+		all, err := patchFindings(ctx, tx, " AND f.pkg_name = ? AND f.pkg_type = ? AND f.fix_state = 'fixed'", app.pkgName, app.pkgType)
+		if err != nil {
+			return info, err
+		}
+		all = slices.DeleteFunc(all, func(f *patchRawFinding) bool {
+			if !c.active(f) {
+				return true
+			}
+			refs, _ := c.classify(f)
+			return len(refs) == 0 || refs[0].id != id
+		})
+		cleared, _ := patchStay(patchItems(all))
+		if slices.ContainsFunc(cleared, func(f *patchRawFinding) bool { return f.vulnID == vulnID }) {
+			info.StayFixIDs = append(info.StayFixIDs, id)
+		}
+	}
+	for _, list := range []*[]string{&info.FixIDs, &info.StayFixIDs, &info.StuckPackages} {
+		slices.Sort(*list)
+		*list = slices.Compact(*list)
 	}
 	return info, nil
 }
