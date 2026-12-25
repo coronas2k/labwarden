@@ -58,7 +58,6 @@ const topSeverity = (p: PackageInventoryRow): Severity | null => {
 }
 
 export function PackagesPage() {
-  const { hosts, groups } = useHosts()
   const f = useFilters({ sort: "name" })
   const [name, setName] = useState("")
   const [sheet, setSheet] = useState(false)
@@ -86,6 +85,7 @@ export function PackagesPage() {
     },
     { live: (data) => ((data as PackageList | undefined)?.index_status?.pending ? 5_000 : 60_000) },
   )
+  const { hosts, groups } = useHosts()
   const typesSel = csvList(f.get("type"))
   const hostsSel = csvList(f.get("host_id"))
   const vulnerable = Boolean(f.get("vulnerable"))

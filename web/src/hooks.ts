@@ -1,6 +1,6 @@
 import { useEffect, useState, useSyncExternalStore } from "react"
 import { useSearchParams } from "react-router"
-import { keepPreviousData, useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
+import { keepPreviousData, queryOptions, useMutation, usePrefetchQuery, useQuery, useQueryClient } from "@tanstack/react-query"
 import { toast } from "sonner"
 import { api, type List } from "@/lib/api"
 
@@ -85,17 +85,22 @@ export function useSettled<T>(value: T, ms = 200): T {
   return settled
 }
 
-/** One page of a server-side list. A request goes out once typing pauses. */
-export function usePaged<T>(path: string, params: Record<string, string | number | boolean | string[] | undefined>, opts: { live?: number | false | ((data: List<T> | undefined) => number | false); enabled?: boolean } = {}) {
+/**
+ * One page of a server-side list. A request goes out once typing pauses.
+ * Call it before useHosts and the other hooks that suspend: the prefetch then
+ * starts the request while the page still waits for them.
+ */
+export function usePaged<T>(path: string, params: Record<string, string | number | boolean | string[] | undefined>, opts: { live?: number | false | ((data: List<T> | undefined) => number | false) } = {}) {
   const deferred = useSettled(JSON.stringify(params))
   const live = opts.live
-  return useQuery({
+  const options = queryOptions({
     queryKey: ["page", path, deferred],
     queryFn: ({ signal }) => api.get<List<T>>(path, JSON.parse(deferred), signal),
     placeholderData: keepPreviousData,
     refetchInterval: typeof live === "function" ? (q) => live(q.state.data) : (live ?? 60_000),
-    enabled: opts.enabled,
   })
+  usePrefetchQuery(options)
+  return useQuery(options)
 }
 
 /** A write: says what happened, then refreshes everything on screen. */

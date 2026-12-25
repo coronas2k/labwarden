@@ -1,6 +1,6 @@
 import { useMemo, useState, type ReactNode } from "react"
 import { Link, useParams, useSearchParams } from "react-router"
-import { useQuery } from "@tanstack/react-query"
+import { queryOptions, usePrefetchQuery, useQuery } from "@tanstack/react-query"
 import { Clock, ScanLine, ScrollText, X, type LucideIcon } from "lucide-react"
 import {
   Chip,
@@ -134,15 +134,18 @@ function ProblemFeed({ rows }: { rows: (EventRow & { times: number; since: strin
   )
 }
 
+const dayScansQuery = queryOptions({ queryKey: ["scans", "day"], queryFn: lastDay, refetchInterval: 60_000 })
+
 function Day() {
-  const { hosts } = useHosts()
   const [sp] = useSearchParams()
   const diff = useSheet("diff", ["scan"])
   const [scan, setScan] = useState<ScanRow | null>(null)
   const scanId = diff.open ? Number(sp.get("scan")) || null : null
   const desktop = useMedia("(min-width: 1024px)")
-  const scans = useQuery({ queryKey: ["scans", "day"], queryFn: lastDay, refetchInterval: 60_000 })
+  usePrefetchQuery(dayScansQuery)
   const errors = usePaged<EventRow>("/events", { level: "error,warn", page: 1, size: 500, sort: "ts", order: "desc" })
+  const { hosts } = useHosts()
+  const scans = useQuery(dayScansQuery)
   const failing = hosts.filter((h) => h.status === "failing")
   const silent = hosts.filter((h) => h.status === "stale")
   const at = (t: string) => 99 - ((Date.now() - Date.parse(t)) / DAY) * 98
@@ -454,7 +457,6 @@ const LOG_KEYS = ["q", "level", "source", "host", "run_id"]
 const LOG_FACET_KEYS = ["level", "source", "host"]
 
 function Logs() {
-  const { hosts } = useHosts()
   const f = useFilters({ live: "1", order: "desc" })
   const [filtersOpen, setFiltersOpen] = useState(false)
   const live = f.get("live") === "1" && f.page === 1
@@ -467,6 +469,7 @@ function Logs() {
     { q: f.get("q"), level: f.get("level"), source: f.get("source"), host: f.get("host"), run_id: f.get("run_id"), page: f.page, size: 50, sort: "ts", order: f.get("order") },
     { live: live ? 5_000 : false },
   )
+  const { hosts } = useHosts()
 
   const hostOptions = useMemo(() => {
     const set = new Set<string>(hosts.map((h) => h.name))

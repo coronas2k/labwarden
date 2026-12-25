@@ -1,7 +1,7 @@
 import { useSheet } from "@/lib/useSheet"
 import { useState, type ReactNode } from "react"
 import { Link, useNavigate, useParams, useSearchParams } from "react-router"
-import { useQuery, type UseQueryResult } from "@tanstack/react-query"
+import { usePrefetchQuery, useQuery, type UseQueryResult } from "@tanstack/react-query"
 import { CheckCheck, Download, KeyRound, Pencil, ScanLine, ScrollText, Trash2 } from "lucide-react"
 import { Commands, Empty, Exploited, Facts, Failed, HEALTH, Head, Health, Inspector, KIND, Nothing, Notice, PageSkeleton, Paged, Rows, Section, SevCells, SevHeads, SevTag, Views, When, Workspace, sevText } from "@/components/parts"
 import { EventList, ScanSheet, ScanTable } from "@/components/records"
@@ -14,7 +14,7 @@ import { Textarea } from "@/components/ui/textarea"
 import { useAction, useFilters, useMedia, usePaged } from "@/hooks"
 import { api, ApiError, type EventRow, type HostRow, type ImageRow, type PatchBlockReason, type PatchWaitingVuln, type ScanRow } from "@/lib/api"
 import { agentOutdated, distroName, imageKey, imageMajor, imageNewest, useSystem } from "@/lib/model"
-import { hostDetailQuery, hostImagesQuery, patchRunbook, useChosenPatchFixes, useHosts, useImages, usePatch, type ChosenPatchFix } from "@/lib/queries"
+import { hostDetailQuery, hostImagesQuery, imagesQuery, patchQuery, patchRunbook, useChosenPatchFixes, useHosts, useImages, usePatch, type ChosenPatchFix } from "@/lib/queries"
 import { ago, date, plural, span } from "@/lib/format"
 import { useStore } from "@/lib/store"
 import { EolText } from "@/pages/hosts"
@@ -24,12 +24,16 @@ const hostCounts = (h: HostRow) => ({ critical: h.critical, high: h.high, medium
 
 export function HostPage() {
   const { id } = useParams()
+  const idNumber = id && /^\d+$/.test(id) ? Number(id) : 0
+  usePrefetchQuery(imagesQuery)
+  // A host opened by name has no number yet: 0 is the whole fleet, which the shell loads anyway.
+  usePrefetchQuery(patchQuery({ hostId: idNumber }))
   const { hosts, hostById } = useHosts()
   const { images, imageByKey } = useImages()
   const f = useFilters({ tab: "fixes" })
   const wide = useMedia("(min-width: 1180px)")
   const listed = hosts.find((x) => String(x.id) === id) ?? hosts.find((x) => x.name === id)
-  const numericId = !listed && id && /^\d+$/.test(id) ? Number(id) : 0
+  const numericId = listed ? 0 : idNumber
   const fallback = useQuery({ ...hostDetailQuery(numericId), enabled: numericId > 0 })
   if (!listed && numericId > 0) {
     if (fallback.isPending) return <PageSkeleton />
