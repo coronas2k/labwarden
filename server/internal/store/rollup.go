@@ -252,12 +252,18 @@ func (s *Store) ListVulnPackages(ctx context.Context, f FindingFilter, p Page) (
 	f.applyFor(&w, triaged)
 	base := ` FROM ` + cfView(triaged) + ` cf` + w.sql() +
 		` GROUP BY cf.target_id, cf.pkg_name, cf.pkg_version, cf.pkg_type, cf.fix_versions`
-	q := `SELECT cf.target_id, cf.target_name, cf.host_id, cf.host_name, cf.grp,
-	        cf.pkg_name, cf.pkg_version, cf.pkg_type, cf.fix_versions,
-	        COUNT(DISTINCT cf.vuln_id) vulns, COUNT(*) findings,
-	        COUNT(DISTINCT CASE WHEN cf.kev=1 THEN cf.vuln_id END) kev,
-	        MAX(cf.risk) max_risk, ` + remediationScoreSQL + ` score, ` + remediationCountsSQL + `, COUNT(*) OVER()` +
-		base + p.orderBy(remediationSorts, "severity", "kev DESC, critical DESC, high DESC, max_risk DESC, cf.pkg_name ASC") + p.limit()
+	// Materialize grouped rows once and read COUNT(*) directly from the CTE
+	// instead of COUNT(*) OVER(), which would buffer all ~10k groups a second
+	// time before ORDER BY ... LIMIT.
+	q := `WITH g AS MATERIALIZED (
+		SELECT cf.target_id, cf.target_name, cf.host_id, cf.host_name, cf.grp,
+		       cf.pkg_name, cf.pkg_version, cf.pkg_type, cf.fix_versions,
+		       COUNT(DISTINCT cf.vuln_id) vulns, COUNT(*) findings,
+		       COUNT(DISTINCT CASE WHEN cf.kev=1 THEN cf.vuln_id END) kev,
+		       MAX(cf.risk) max_risk, ` + remediationScoreSQL + ` score, ` + remediationCountsSQL +
+		base + `)
+	SELECT cf.*, (SELECT COUNT(*) FROM g) FROM g cf` +
+		p.orderBy(remediationSorts, "severity", "kev DESC, critical DESC, high DESC, max_risk DESC, cf.pkg_name ASC") + p.limit()
 	rows, err := tx.QueryContext(ctx, q, w.args...)
 	if err != nil {
 		return nil, err
