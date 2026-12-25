@@ -27,6 +27,7 @@ import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip
 import { useFilters, useMedia, usePaged } from "@/hooks"
 import { cn } from "@/lib/utils"
 import { api, type DailyStat, type EventRow, type List, type ScanRow } from "@/lib/api"
+import { DAY } from "@/lib/model"
 import { useHosts } from "@/lib/queries"
 import { useSheet } from "@/lib/useSheet"
 import { ago, date, exact, num, plural, stamp, time } from "@/lib/format"
@@ -82,7 +83,6 @@ function ActivityRail({ on, children }: { on: ActivityView; children?: ReactNode
   )
 }
 
-const DAY = 86_400_000
 const MARKS = [24, 18, 12, 6, 0]
 
 // Pages of scans until one is older than a day.

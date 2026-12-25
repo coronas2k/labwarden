@@ -37,10 +37,6 @@ const linkLabel = (u: string) => {
 
 export const FIX_STATE: Record<string, string> = { fixed: "Fix released", "not-fixed": "No fix released yet", "wont-fix": "Will not be fixed", unknown: "No fix information" }
 
-export function ClosedFindingDetail({ id }: { id: string }) {
-  return <FindingDetail id={id} />
-}
-
 export function FindingDetail({ id, preview }: { id: string; preview?: VulnRow }) {
   const { hosts: fleetHosts, hostById } = useHosts()
   const patch = useQuery(patchQuery()).data

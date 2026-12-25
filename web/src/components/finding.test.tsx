@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest"
 import { screen, waitFor } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
-import { ClosedFindingDetail, DecisionForm, FindingDetail, RemoveRule, type DecisionVuln } from "@/components/finding"
+import { DecisionForm, FindingDetail, RemoveRule, type DecisionVuln } from "@/components/finding"
 import type { HostRow, PatchResponse } from "@/lib/api"
 import { createTestQueryClient, renderWithProviders } from "@/test/render"
 
@@ -188,7 +188,7 @@ describe("DecisionForm and RemoveRule", () => {
     qc.setQueryData(["hosts"], [])
     qc.setQueryData(["patch", 0, ""], EMPTY_PATCH)
 
-    renderWithProviders(<ClosedFindingDetail id="CVE-2025-9999" />, { queryClient: qc })
+    renderWithProviders(<FindingDetail id="CVE-2025-9999" />, { queryClient: qc })
     expect(await screen.findByText("Closed remote code execution flaw")).toBeInTheDocument()
     expect(screen.getByText("Not currently found on any host.")).toBeInTheDocument()
   })
@@ -206,7 +206,7 @@ describe("DecisionForm and RemoveRule", () => {
     qc.setQueryData(["hosts"], [])
     qc.setQueryData(["patch", 0, ""], EMPTY_PATCH)
 
-    renderWithProviders(<ClosedFindingDetail id="CVE-1999-0000" />, { queryClient: qc })
+    renderWithProviders(<FindingDetail id="CVE-1999-0000" />, { queryClient: qc })
     expect(await screen.findByText("CVE-1999-0000 is not on any host.")).toBeInTheDocument()
   })
 

@@ -5,7 +5,6 @@ import { queryOptions, useQuery, useQueryClient } from "@tanstack/react-query"
 import { api, type EOLInfo, type ImageRow, type SystemInfo } from "@/lib/api"
 
 export type Severity = "critical" | "high" | "medium" | "low" | "negligible" | "unknown"
-export const SEVERITIES: Severity[] = ["critical", "high", "medium", "low", "negligible", "unknown"]
 export type Counts = Record<Severity, number>
 export const DAY = 86_400_000
 
@@ -27,7 +26,6 @@ export interface Advisory {
 }
 
 export type Stuck = "waiting" | "wontfix" | "unknown"
-export type FixKind = "os" | "app" | "binary" | "image" | "rebuild"
 
 // Advisory text, first sentence, cleaned up for a table row.
 export function titleOf(description: string, fallback: string) {

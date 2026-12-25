@@ -1,9 +1,8 @@
 import { useEffect, useRef, useState, type ReactNode } from "react"
 import { Link } from "react-router"
-import { AppWindow, ArrowDown, ArrowUp, Check, ChevronDown, ChevronLeft, ChevronRight, CloudCog, Container, Copy, FileCode2, Hammer, Layers, Package, RotateCw, Search as SearchIcon, Server, SlidersHorizontal, TriangleAlert, X } from "lucide-react"
+import { ArrowDown, ArrowUp, Check, ChevronLeft, ChevronRight, CloudCog, Container, Copy, RotateCw, Search as SearchIcon, Server, SlidersHorizontal, TriangleAlert, X } from "lucide-react"
 import { Button } from "@/components/ui/button"
 import { Checkbox } from "@/components/ui/checkbox"
-import { DropdownMenu, DropdownMenuCheckboxItem, DropdownMenuContent, DropdownMenuTrigger } from "@/components/ui/dropdown-menu"
 import { Input } from "@/components/ui/input"
 import { Skeleton } from "@/components/ui/skeleton"
 import { Select as Root, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select"
@@ -12,7 +11,7 @@ import { toast } from "sonner"
 import { cn } from "@/lib/utils"
 import type { UseQueryResult } from "@tanstack/react-query"
 import type { HostStatus, List } from "@/lib/api"
-import type { Advisory, Counts, FixKind, Severity } from "@/lib/model"
+import type { Advisory, Counts, Severity } from "@/lib/model"
 import { useHosts } from "@/lib/queries"
 import { ago, copy, epss, exact, num } from "@/lib/format"
 
@@ -176,8 +175,6 @@ export const Health = ({ health, children }: { health: HostStatus; children?: Re
 export const KIND: Record<string, string> = { vm: "Linux machine", docker: "Docker host", central: "Registry scan", host: "Host" }
 const KIND_ICON: Record<string, typeof Server> = { vm: Server, docker: Container, central: CloudCog }
 export const KindIcon = ({ kind, className }: { kind: string; className?: string }) => { const I = KIND_ICON[kind] ?? Server; return <I role="img" aria-label={KIND[kind] ?? kind} className={cn("size-3.5 shrink-0 text-muted-foreground", className)} /> }
-const FIX_ICON: Record<FixKind, typeof Server> = { os: Package, app: FileCode2, binary: AppWindow, image: Layers, rebuild: Hammer }
-export const FixIcon = ({ kind, className }: { kind: FixKind; className?: string }) => { const I = FIX_ICON[kind]; return <I aria-hidden className={cn("size-3.5 shrink-0 text-muted-foreground", className)} /> }
 
 export function CopyButton({ text, label, variant = "default", size = "default" }: { text: string; label: string; variant?: "default" | "outline"; size?: "default" | "sm" }) {
   const [done, setDone] = useState(false)
@@ -325,20 +322,6 @@ export function SortHead({ on, order = "desc", onClick, children, className }: {
 
 /** "3 h ago", with the exact time on hover. */
 export const When = ({ t }: { t: string | number | undefined }) => <time dateTime={t ? new Date(t).toISOString() : undefined} title={t ? exact(t) : undefined}>{ago(t)}</time>
-
-/** Severities, one or several. The value is a comma-separated list. */
-export function PickSeverity({ value, onChange }: { value: string; onChange: (v: string) => void }) {
-  const on = value.split(",").filter(Boolean)
-  const all: Severity[] = ["critical", "high", "medium", "low", "negligible", "unknown"]
-  return (
-    <DropdownMenu>
-      <DropdownMenuTrigger asChild><Button variant="outline" aria-label="Severity" className={cn("font-normal", on.length && "border-foreground/45 font-medium")}>{on.length ? on.map((s) => SEV[s as Severity] ?? s).join(", ") : "Any severity"}<ChevronDown className="text-muted-foreground" /></Button></DropdownMenuTrigger>
-      <DropdownMenuContent align="start" className="w-44">
-        {all.map((s) => <DropdownMenuCheckboxItem key={s} checked={on.includes(s)} onSelect={(e) => e.preventDefault()} onCheckedChange={(c) => onChange(all.filter((x) => (x === s ? c : on.includes(x))).join(","))}>{SEV[s]}</DropdownMenuCheckboxItem>)}
-      </DropdownMenuContent>
-    </DropdownMenu>
-  )
-}
 
 /** A filter set by a link, shown so it can be taken off. */
 export const Narrowed = ({ children, onClear }: { children: ReactNode; onClear: () => void }) => (

@@ -1,7 +1,7 @@
 import { useMemo, useState } from "react"
 import { Link, useNavigate } from "react-router"
 import { useQuery } from "@tanstack/react-query"
-import { ChevronRight, CloudCog, Container, Server, Unplug } from "lucide-react"
+import { ChevronRight, Unplug } from "lucide-react"
 import {
   csvList,
   Empty,
@@ -11,6 +11,7 @@ import {
   Health,
   Inspector,
   KIND,
+  KindIcon,
   Nothing,
   Pick,
   Rail,
@@ -71,11 +72,6 @@ const topSeverity = (h: HostRow): Severity | null => {
   if (h.negligible > 0) return "negligible"
   if (h.unknown > 0) return "unknown"
   return null
-}
-
-const KindIcon = ({ kind }: { kind: string }) => {
-  const Icon = kind === "docker" ? Container : kind === "central" ? CloudCog : Server
-  return <Icon className="size-3.5 shrink-0 text-muted-foreground" aria-hidden="true" />
 }
 
 const sameSet = (a: string[], b: string[]) => a.length === b.length && b.every((x) => a.includes(x))
