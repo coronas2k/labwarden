@@ -136,6 +136,9 @@ func Open(path string) (*Store, error) {
 	}
 	r.SetMaxOpenConns(4)
 	r.SetMaxIdleConns(4)
+	// A connection plans with the statistics it read when it opened: replace the
+	// readers now and then, so that they notice newer ones.
+	r.SetConnMaxLifetime(time.Hour)
 	if err := r.Ping(); err != nil {
 		r.Close()
 		w.Close()

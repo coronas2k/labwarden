@@ -4,7 +4,11 @@ import (
 	"context"
 	"database/sql"
 	"fmt"
+	"slices"
+	"strconv"
 	"strings"
+
+	"github.com/coronas2k/labwarden/server/internal/grype"
 )
 
 // Page is a request for one page of a list, plus its sort.
@@ -171,10 +175,21 @@ func normSeverities(sevs []string) []string {
 
 func (f FindingFilter) applyFor(w *where, triaged bool) {
 	if f.Q != "" {
-		w.add(`(cf.vuln_id LIKE ? ESCAPE '\' OR cf.pkg_name LIKE ? ESCAPE '\' OR cf.host_name LIKE ? ESCAPE '\' OR cf.target_name LIKE ? ESCAPE '\' OR v.aliases LIKE ? ESCAPE '\' OR v.description LIKE ? ESCAPE '\')`,
-			like(f.Q), like(f.Q), like(f.Q), like(f.Q), like(f.Q), like(f.Q))
+		q := like(f.Q)
+		w.add(`(cf.pkg_name LIKE ? ESCAPE '\' OR cf.host_name LIKE ? ESCAPE '\' OR cf.target_name LIKE ? ESCAPE '\' OR cf.vuln_id IN (
+			SELECT id FROM vulns WHERE id LIKE ? ESCAPE '\' OR aliases LIKE ? ESCAPE '\' OR description LIKE ? ESCAPE '\'))`,
+			q, q, q, q, q, q)
 	}
-	w.in("cf.severity", normSeverities(f.Severity))
+	if len(f.Severity) > 0 { // by rank: it is in the index that the list reads
+		ranks := make([]string, len(f.Severity))
+		for i, sev := range normSeverities(f.Severity) {
+			ranks[i] = "-1" // an unknown name matches nothing
+			if slices.Contains(grype.Severities, sev) {
+				ranks[i] = strconv.Itoa(grype.SeverityRank(sev))
+			}
+		}
+		w.add("cf.sev_rank IN (" + strings.Join(ranks, ",") + ")")
+	}
 	if f.Fix != "" {
 		w.in("cf.fix_state", splitCSV(f.Fix))
 	}
@@ -239,6 +254,7 @@ type VulnRow struct {
 	Status      string  `json:"status"`
 }
 
+// vulnSorts holds catalog columns ("v.") and aggregates over the findings.
 var vulnSorts = map[string]string{
 	"severity":   "(MAX(cf.kev)*10 + MAX(cf.sev_rank))",
 	"id":         "v.id",
@@ -253,6 +269,8 @@ var vulnSorts = map[string]string{
 	"package":    "MIN(cf.pkg_name)",
 }
 
+// ListVulns returns one page of vulnerabilities. It ranks them on the few
+// columns the sort needs, and reads the rest for the rows of the page only.
 func (s *Store) ListVulns(ctx context.Context, f FindingFilter, p Page) (*List[VulnRow], error) {
 	p.norm()
 	tx, err := s.r.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
@@ -272,23 +290,7 @@ func (s *Store) ListVulns(ctx context.Context, f FindingFilter, p Page) (*List[V
 
 	var w where
 	f.applyFor(&w, triaged)
-	view := cfView(triaged)
-	base := ` FROM ` + view + ` cf JOIN vulns v ON v.id = cf.vuln_id` + w.sql() + ` GROUP BY v.id`
-	var countQ string
-	switch {
-	case !triaged && len(w.conds) == 0:
-		countQ = `SELECT COUNT(DISTINCT vuln_id) FROM findings WHERE is_current = 1`
-	case f.Q != "":
-		countQ = `SELECT COUNT(DISTINCT cf.vuln_id) FROM ` + view + ` cf JOIN vulns v ON v.id = cf.vuln_id` + w.sql()
-	default:
-		countQ = `SELECT COUNT(DISTINCT cf.vuln_id) FROM ` + view + ` cf` + w.sql()
-	}
-	if err := tx.QueryRowContext(ctx, countQ, w.args...).Scan(&out.Total); err != nil {
-		return nil, err
-	}
-	if out.Total == 0 {
-		return out, nil
-	}
+	from := ` FROM ` + cfView(triaged) + ` cf`
 	openExpr := `COUNT(*)`
 	statusExpr := `'open'`
 	if triaged {
@@ -296,11 +298,27 @@ func (s *Store) ListVulns(ctx context.Context, f FindingFilter, p Page) (*List[V
 		globalStatus := `COALESCE((SELECT status FROM triage_rules t WHERE t.vuln_id=v.id AND t.scope='global' AND t.target_id=0 AND t.host_id=0 AND t.grp='' AND (t.expires_at IS NULL OR t.expires_at > strftime('%Y-%m-%dT%H:%M:%SZ','now'))),'open')`
 		statusExpr = `CASE WHEN COUNT(DISTINCT cf.status) = 1 THEN MIN(cf.status) ELSE ` + globalStatus + ` END`
 	}
-	q := `SELECT v.id, v.severity, substr(v.description,1,300), v.aliases, v.cvss_score, v.epss, v.epss_pct, v.kev, v.risk,
-	        COUNT(DISTINCT cf.host_id), COALESCE(GROUP_CONCAT(DISTINCT cf.host_name),''), COUNT(*), ` + openExpr + `,
-	        GROUP_CONCAT(DISTINCT cf.pkg_name), MAX(cf.fix_state='fixed'), MIN(cf.first_seen), ` + statusExpr +
-		base + p.orderBy(vulnSorts, "severity", "v.epss DESC, v.risk DESC, v.id") + p.limit()
-	rows, err := tx.QueryContext(ctx, q, w.args...)
+	sortKey, ok := vulnSorts[p.Sort]
+	if !ok {
+		sortKey = vulnSorts["severity"]
+	}
+	groupKey := "0"
+	if !strings.HasPrefix(sortKey, "v.") {
+		groupKey, sortKey = sortKey, "g.k"
+	}
+	const tiebreak = ", v.epss DESC, v.risk DESC, v.id"
+	order := strings.ToUpper(p.Order) + tiebreak
+	onPage := w
+	onPage.conds = append([]string{"cf.vuln_id = p.id"}, w.conds...)
+	q := `WITH g AS MATERIALIZED (SELECT cf.vuln_id AS id, ` + groupKey + ` AS k` + from + w.sql() + ` GROUP BY cf.vuln_id),
+	      p AS MATERIALIZED (SELECT v.id, ` + sortKey + ` AS k, (SELECT COUNT(*) FROM g) AS total
+	        FROM g JOIN vulns v ON v.id = g.id ORDER BY ` + sortKey + ` ` + order + p.limit() + `)
+	      SELECT v.id, v.severity, substr(v.description,1,300), v.aliases, v.cvss_score, v.epss, v.epss_pct, v.kev, v.risk,
+	        COUNT(DISTINCT cf.host_id), GROUP_CONCAT(DISTINCT cf.host_name ORDER BY cf.host_name), COUNT(*), ` + openExpr + `,
+	        GROUP_CONCAT(DISTINCT cf.pkg_name ORDER BY cf.pkg_name), MAX(cf.fix_state='fixed'), MIN(cf.first_seen), ` + statusExpr + `, p.total
+	      FROM p CROSS JOIN vulns v ON v.id = p.id CROSS JOIN ` + cfView(triaged) + ` cf` + onPage.sql() + `
+	      GROUP BY p.id ORDER BY p.k ` + order
+	rows, err := tx.QueryContext(ctx, q, append(w.args[:len(w.args):len(w.args)], w.args...)...)
 	if err != nil {
 		return nil, err
 	}
@@ -308,12 +326,18 @@ func (s *Store) ListVulns(ctx context.Context, f FindingFilter, p Page) (*List[V
 	for rows.Next() {
 		var r VulnRow
 		if err := rows.Scan(&r.ID, &r.Severity, &r.Description, &r.Aliases, &r.CVSS, &r.EPSS, &r.EPSSPct, &r.KEV, &r.Risk,
-			&r.Hosts, &r.HostNames, &r.Instances, &r.Open, &r.Packages, &r.Fixable, &r.FirstSeen, &r.Status); err != nil {
+			&r.Hosts, &r.HostNames, &r.Instances, &r.Open, &r.Packages, &r.Fixable, &r.FirstSeen, &r.Status, &out.Total); err != nil {
 			return nil, err
 		}
 		out.Items = append(out.Items, r)
 	}
-	return out, rows.Err()
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	if len(out.Items) == 0 && p.Page > 1 { // past the last page: no row to carry the total
+		err = tx.QueryRowContext(ctx, `SELECT COUNT(DISTINCT cf.vuln_id)`+from+w.sql(), w.args...).Scan(&out.Total)
+	}
+	return out, err
 }
 
 // FindingRow is one vulnerable package on one target.
@@ -369,13 +393,6 @@ func findingOrderBy(p Page) string {
 	return p.orderBy(findingSorts, "severity", "cf.kev DESC, cf.sev_rank DESC, cf.epss DESC, cf.risk DESC, cf.id")
 }
 
-func findingsFromView(view string, f FindingFilter, w *where) string {
-	if f.Q != "" {
-		return ` FROM ` + view + ` cf JOIN vulns v ON v.id = cf.vuln_id` + w.sql()
-	}
-	return ` FROM ` + view + ` cf` + w.sql()
-}
-
 const findingSelectCols = `SELECT cf.id, cf.vuln_id, cf.severity, cf.pkg_name, cf.pkg_version, cf.pkg_type, cf.purl, cf.location,
 	cf.fix_state, cf.fix_versions, cf.risk, cf.epss, cf.kev, cf.cvss_score, cf.first_seen, cf.target_id, cf.target_name,
 	cf.host_id, cf.host_name, cf.grp, cf.status`
@@ -416,8 +433,7 @@ func (s *Store) ListFindings(ctx context.Context, f FindingFilter, p Page) (*Lis
 
 	var w where
 	f.applyFor(&w, triaged)
-	view := cfView(triaged)
-	base := findingsFromView(view, f, &w)
+	base := ` FROM ` + cfView(triaged) + ` cf` + w.sql()
 	countQ := `SELECT COUNT(*)` + base
 	if !triaged && len(w.conds) == 0 {
 		countQ = `SELECT COUNT(*) FROM findings WHERE is_current = 1`
@@ -517,7 +533,7 @@ func (s *Store) StreamFindings(ctx context.Context, f FindingFilter, p Page, fn 
 
 	var w where
 	f.applyFor(&w, triaged)
-	base := findingsFromView(cfView(triaged), f, &w)
+	base := ` FROM ` + cfView(triaged) + ` cf` + w.sql()
 	rows, err := tx.QueryContext(ctx, findingSelectCols+base+findingOrderBy(p), w.args...)
 	if err != nil {
 		return err
