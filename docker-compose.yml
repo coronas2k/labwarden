@@ -5,7 +5,7 @@ name: labwarden
 services:
   labwarden:
     # Release tag + multi-arch index digest (docker buildx imagetools inspect).
-    image: ghcr.io/coronas2k/labwarden:0.7.2@sha256:f24ee8579ecd3735d47e2ac28c536ae04f118bc304439b668e3115f7d577f6f8
+    image: ghcr.io/coronas2k/labwarden:0.7.3@sha256:e844740f824d89f019cee373cf38925102280a0b169d1e5d5101cb9e8c1c3974
     restart: unless-stopped
     # Exceeds HTTP (15s) + queue (20s + 5s) shutdown budgets so SQLite checkpoints cleanly.
     stop_grace_period: 45s

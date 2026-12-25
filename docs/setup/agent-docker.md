@@ -50,7 +50,7 @@ services:
   labwarden-agent:
     # Release tag + multi-arch index digest. The Add host snippet always has
     # the one that matches your dashboard.
-    image: ghcr.io/coronas2k/labwarden-agent:0.7.2@sha256:1a609943978d9d0985a72318451e5824da400073111336aececdbedd1e650454
+    image: ghcr.io/coronas2k/labwarden-agent:0.7.3@sha256:e1df59d918e7dee0b1ba66577ed50993a5fd08039539597ba4fb311275fc1eae
     restart: unless-stopped
     depends_on: [docker-proxy]
     read_only: true
