@@ -146,6 +146,24 @@ func validTriage(ctx context.Context, q sqler, sc TriageScope, status, expiresAt
 // activeNow matches triage rules that are currently in effect.
 const activeNow = `(expires_at IS NULL OR expires_at > strftime('%Y-%m-%dT%H:%M:%SZ','now'))`
 
+// activeFindingSQL returns a SQL predicate matching findings (alias f) whose
+// effective triage status for (targetCol, hostCol, grpCol) is 'open' or
+// 'acknowledged'. It mirrors the precedence in the current_findings view
+// (migration 17) for queries that read findings directly with INDEXED BY;
+// keep both in sync if precedence changes. triage_rules_vuln must stay.
+func activeFindingSQL(targetCol, hostCol, grpCol string) string {
+	return `(f.vuln_id NOT IN (SELECT a.vuln_id FROM triage_rules a WHERE ` + activeNow + `)
+	    OR COALESCE((
+	      SELECT r.status FROM triage_rules r INDEXED BY triage_rules_vuln
+	      WHERE r.vuln_id = f.vuln_id AND ` + activeNow + ` AND (
+	           (r.scope = 'target' AND r.target_id = ` + targetCol + ` AND r.host_id = 0           AND r.grp = '')
+	        OR (r.scope = 'host'   AND r.target_id = 0            AND r.host_id = ` + hostCol + ` AND r.grp = '')
+	        OR (r.scope = 'group'  AND r.target_id = 0            AND r.host_id = 0           AND r.grp = ` + grpCol + `)
+	        OR (r.scope = 'global' AND r.target_id = 0            AND r.host_id = 0           AND r.grp = ''))
+	      ORDER BY CASE r.scope WHEN 'target' THEN 0 WHEN 'host' THEN 1 WHEN 'group' THEN 2 ELSE 3 END
+	      LIMIT 1), 'open') IN ('open','acknowledged'))`
+}
+
 // broaderRule reports whether an active non-"open" rule on a broader scope
 // covers sc: reopening (status "open" with no note) then writes an explicit
 // override instead of just deleting the narrower rule.

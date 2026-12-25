@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"math"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -464,14 +465,16 @@ func TestPackageInventory(t *testing.T) {
 func TestPackageExactLookupPlan(t *testing.T) {
 	s := openTest(t)
 	q, args := (PackageFilter{Name: "lib", Version: "1"}).inventorySQL()
-	rows, err := s.r.QueryContext(t.Context(), `EXPLAIN QUERY PLAN `+q+packageCountsSQL+`
+	rows, err := s.r.QueryContext(t.Context(), `EXPLAIN QUERY PLAN `+q+`,
+		inv_pkg AS MATERIALIZED (SELECT DISTINCT target_id, scan_id, host_id, grp, name, version, type FROM inventory)`+
+		packageCountsCTE("inv_pkg", true)+`
 		SELECT i.name, i.version, i.type, MAX(i.purl), c.vulns FROM inventory i
 		LEFT JOIN counts c USING(name,version,type) GROUP BY i.name,i.version,i.type`, args...)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer rows.Close()
-	found := false
+	foundInv, foundFindings := false, false
 	for rows.Next() {
 		var id, parent, unused int
 		var detail string
@@ -479,13 +482,15 @@ func TestPackageExactLookupPlan(t *testing.T) {
 			t.Fatal(err)
 		}
 		t.Log(detail)
-		// The four-column membership probe in active is not the outer lookup.
 		if strings.Contains(detail, "SEARCH sp") && strings.Contains(detail, "sbom_packages_name (name=? AND version=?)") {
-			found = true
+			foundInv = true
+		}
+		if strings.Contains(detail, "SEARCH f USING INDEX findings_pkg_lookup") {
+			foundFindings = true
 		}
 	}
-	if err := rows.Err(); err != nil || !found {
-		t.Fatalf("exact lookup did not use the name/version index: %v", err)
+	if err := rows.Err(); err != nil || !foundInv || !foundFindings {
+		t.Fatalf("expected sbom_packages_name (%v) and findings_pkg_lookup (%v): %v", foundInv, foundFindings, err)
 	}
 }
 
@@ -1883,6 +1888,54 @@ func TestMetricsSnapshot(t *testing.T) {
 	if snap.Images["local"] != 1 {
 		t.Fatalf("images: %+v", snap.Images)
 	}
+
+	// Repeated scrapes at the same DataVersion hit the cache.
+	snap2, err := s.MetricsSnapshot(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if snap2 != snap {
+		t.Fatalf("expected cached MetricsSnapshot pointer reuse")
+	}
+
+	// Triage mutation invalidates the cache immediately.
+	vulns, err := s.ListVulns(ctx, FindingFilter{}, Page{Page: 1, Size: 1})
+	if err != nil || len(vulns.Items) == 0 {
+		t.Fatalf("ListVulns: %+v, %v", vulns, err)
+	}
+	vulnID := vulns.Items[0].ID
+	if err := s.SetTriageRule(ctx, vulnID, TriageScope{Scope: "global"}, "ignored", "metrics test", ""); err != nil {
+		t.Fatal(err)
+	}
+	snapTriaged, err := s.MetricsSnapshot(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if snapTriaged == snap || snapTriaged.Findings.Total >= snap.Findings.Total {
+		t.Fatalf("expected MetricsSnapshot invalidation after triage: before=%d after=%d", snap.Findings.Total, snapTriaged.Findings.Total)
+	}
+
+	// Expiring triage rule invalidates the cache once its deadline passes.
+	exp := time.Now().UTC().Add(2 * time.Second).Format(time.RFC3339)
+	if err := s.SetTriageRule(ctx, vulnID, TriageScope{Scope: "global"}, "ignored", "short expiry", exp); err != nil {
+		t.Fatal(err)
+	}
+	snapBeforeExp, err := s.MetricsSnapshot(ctx)
+	if err != nil || snapBeforeExp.Findings.Total != snapTriaged.Findings.Total {
+		t.Fatalf("before expiry: %+v, %v", snapBeforeExp, err)
+	}
+	// Backdate the rule's expires_at and force SyncDataVersion's deadline to fire.
+	past := time.Now().UTC().Add(-time.Second).Format(time.RFC3339)
+	if _, err := s.w.ExecContext(ctx, `UPDATE triage_rules SET expires_at = ? WHERE vuln_id = ?`, past, vulnID); err != nil {
+		t.Fatal(err)
+	}
+	s.deadlineMu.Lock()
+	s.nextDeadline = time.Now().UTC().Add(-time.Second)
+	s.deadlineMu.Unlock()
+	snapAfterExp, err := s.MetricsSnapshot(ctx)
+	if err != nil || snapAfterExp.Findings.Total != snap.Findings.Total {
+		t.Fatalf("after triage expiry: got %d findings, want %d (err=%v)", snapAfterExp.Findings.Total, snap.Findings.Total, err)
+	}
 }
 
 func TestPackageInventoryExcludesSupersededAndFailedIndex(t *testing.T) {
@@ -3096,6 +3149,125 @@ func TestListPackagesPaginateFirstParity(t *testing.T) {
 	if err != nil || len(ranked.Items) != 2 || ranked.Items[0].Name != "foo" {
 		t.Fatalf("ListPackages(Q=foo) ranked = %+v, %v", ranked, err)
 	}
+
+	// Vulnerable filter + past-the-last-page totals (both normal and overflow page).
+	vulnOnly, err := s.ListPackages(ctx, PackageFilter{Vulnerable: true}, Page{Page: 1, Size: 10})
+	if err != nil || vulnOnly.Total != 1 || len(vulnOnly.Items) != 1 || vulnOnly.Items[0].Name != vulnPkg.PkgName {
+		t.Fatalf("ListPackages(Vulnerable=true) = %+v, %v", vulnOnly, err)
+	}
+	for _, tc := range []struct {
+		name string
+		f    PackageFilter
+		want int
+	}{
+		{"all", PackageFilter{}, 5},
+		{"vulnerable", PackageFilter{Vulnerable: true}, 1},
+	} {
+		for _, pg := range []int{99, math.MaxInt} {
+			past, err := s.ListPackages(ctx, tc.f, Page{Page: pg, Size: 2})
+			if err != nil || past.Total != tc.want || len(past.Items) != 0 {
+				t.Fatalf("ListPackages(%s, page=%d) = total %d items %d, err %v; want total %d items 0",
+					tc.name, pg, past.Total, len(past.Items), err, tc.want)
+			}
+		}
+	}
+
+	// Triage precedence parity between paginate-first and vulnerable/vulns-sort paths:
+	// ignore globally, then reopen on target res.TargetID so counts stay active there.
+	if err := s.SetTriageRule(ctx, vulnPkg.VulnID, TriageScope{Scope: "global"}, "ignored", "global ignore", ""); err != nil {
+		t.Fatal(err)
+	}
+	afterGlobal, err := s.ListPackages(ctx, PackageFilter{Vulnerable: true}, Page{Page: 1, Size: 10})
+	if err != nil {
+		t.Fatal(err)
+	}
+	afterGlobalDefault, err := s.ListPackages(ctx, PackageFilter{Name: vulnPkg.PkgName}, Page{Page: 1, Size: 10})
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantAfterGlobal := vulnOnly.Items[0].Vulns - 1
+	if len(afterGlobalDefault.Items) != 1 || afterGlobalDefault.Items[0].Vulns != wantAfterGlobal {
+		t.Fatalf("after global ignore (default path): got %+v, want vulns=%d", afterGlobalDefault.Items, wantAfterGlobal)
+	}
+	if wantAfterGlobal == 0 && afterGlobal.Total != 0 {
+		t.Fatalf("after global ignore (vulnerable path): total=%d, want 0", afterGlobal.Total)
+	} else if wantAfterGlobal > 0 && (afterGlobal.Total != 1 || afterGlobal.Items[0].Vulns != wantAfterGlobal) {
+		t.Fatalf("after global ignore (vulnerable path): %+v, want vulns=%d", afterGlobal, wantAfterGlobal)
+	}
+	if err := s.SetTriageRule(ctx, vulnPkg.VulnID, TriageScope{Scope: "target", TargetID: res.TargetID}, "open", "target reopen", ""); err != nil {
+		t.Fatal(err)
+	}
+	afterReopen, err := s.ListPackages(ctx, PackageFilter{Vulnerable: true}, Page{Page: 1, Size: 10})
+	if err != nil || afterReopen.Total != 1 || afterReopen.Items[0].Vulns != vulnOnly.Items[0].Vulns {
+		t.Fatalf("after target reopen (vulnerable path): %+v, %v; want vulns=%d", afterReopen, err, vulnOnly.Items[0].Vulns)
+	}
+	afterReopenDefault, err := s.ListPackages(ctx, PackageFilter{Name: vulnPkg.PkgName}, Page{Page: 1, Size: 10})
+	if err != nil || len(afterReopenDefault.Items) != 1 || afterReopenDefault.Items[0].Vulns != vulnOnly.Items[0].Vulns {
+		t.Fatalf("after target reopen (default path): %+v, %v; want vulns=%d", afterReopenDefault, err, vulnOnly.Items[0].Vulns)
+	}
+}
+
+func TestRollupPaginationAndTotals(t *testing.T) {
+	ctx := t.Context()
+	s := openTest(t)
+	for _, host := range []string{"rollup-h1", "rollup-h2"} {
+		if _, err := s.IngestReport(ctx, IngestMeta{Host: host, Kind: "vm"}, fixture(t, "app-dir.json")); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	check := func(name string, query func(FindingFilter, Page) (total, n int, err error)) {
+		t.Helper()
+		fullTotal, fullN, err := query(FindingFilter{}, Page{Page: 1, Size: 500})
+		if err != nil || fullTotal < 2 || fullN != fullTotal {
+			t.Fatalf("%s full: total=%d n=%d err=%v (want >=2)", name, fullTotal, fullN, err)
+		}
+		p1Total, p1N, err := query(FindingFilter{}, Page{Page: 1, Size: 1})
+		if err != nil || p1Total != fullTotal || p1N != 1 {
+			t.Fatalf("%s page 1: total=%d n=%d err=%v (want total=%d n=1)", name, p1Total, p1N, err, fullTotal)
+		}
+		p2Total, p2N, err := query(FindingFilter{}, Page{Page: 2, Size: 1})
+		if err != nil || p2Total != fullTotal || p2N != 1 {
+			t.Fatalf("%s page 2: total=%d n=%d err=%v (want total=%d n=1)", name, p2Total, p2N, err, fullTotal)
+		}
+		for _, pg := range []int{fullTotal + 10, math.MaxInt} {
+			pastTotal, pastN, err := query(FindingFilter{}, Page{Page: pg, Size: 1})
+			if err != nil || pastTotal != fullTotal || pastN != 0 {
+				t.Fatalf("%s page %d: total=%d n=%d err=%v (want total=%d n=0)", name, pg, pastTotal, pastN, err, fullTotal)
+			}
+		}
+		emptyTotal, emptyN, err := query(FindingFilter{HostID: 999999}, Page{Page: 1, Size: 10})
+		if err != nil || emptyTotal != 0 || emptyN != 0 {
+			t.Fatalf("%s empty: total=%d n=%d err=%v (want 0, 0)", name, emptyTotal, emptyN, err)
+		}
+		emptyPastTotal, emptyPastN, err := query(FindingFilter{HostID: 999999}, Page{Page: 2, Size: 10})
+		if err != nil || emptyPastTotal != 0 || emptyPastN != 0 {
+			t.Fatalf("%s empty page 2: total=%d n=%d err=%v (want 0, 0)", name, emptyPastTotal, emptyPastN, err)
+		}
+	}
+
+	check("ListVulnHosts", func(f FindingFilter, p Page) (int, int, error) {
+		l, err := s.ListVulnHosts(ctx, f, p)
+		if err != nil {
+			return 0, 0, err
+		}
+		return l.Total, len(l.Items), nil
+	})
+	check("ListVulnLocations", func(f FindingFilter, p Page) (int, int, error) {
+		l, err := s.ListVulnLocations(ctx, f, p)
+		if err != nil {
+			return 0, 0, err
+		}
+		return l.Total, len(l.Items), nil
+	})
+	check("ListVulnPackages", func(f FindingFilter, p Page) (int, int, error) {
+		f.Fix = "all"
+		l, err := s.ListVulnPackages(ctx, f, p)
+		if err != nil {
+			return 0, 0, err
+		}
+		return l.Total, len(l.Items), nil
+	})
 }
 
 func TestStreamFindingsSnapshotAndCancellation(t *testing.T) {

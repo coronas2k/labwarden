@@ -222,10 +222,42 @@ func (f benchFleet) open(tb testing.TB) (*Store, []benchScan) {
 	names, images := make([][]string, f.hosts), make([][]ContainerImage, f.hosts)
 	for round := range 2 {
 		for t, scan := range scans {
-			if _, err := s.IngestReport(ctx, scan.meta, scan.rep); err != nil {
+			res, err := s.IngestReport(ctx, scan.meta, scan.rep)
+			if err != nil {
 				tb.Fatal(err)
 			}
 			if round > 0 {
+				sha := fmt.Sprintf("bench-sbom-%04d", t)
+				if err := s.SetTargetSBOM(ctx, res.TargetID, sha, 1024, scan.meta); err != nil {
+					tb.Fatal(err)
+				}
+				seen := make(map[[4]string]struct{}, len(scan.rep.Matches))
+				pkgs := make([]PackageEntry, 0, len(scan.rep.Matches)/4+40)
+				for _, m := range scan.rep.Matches {
+					loc := ""
+					if len(m.Artifact.Locations) > 0 {
+						loc = m.Artifact.Locations[0].Path
+					}
+					k := [4]string{m.Artifact.Name, m.Artifact.Version, m.Artifact.Type, loc}
+					if _, dup := seen[k]; dup {
+						continue
+					}
+					seen[k] = struct{}{}
+					pkgs = append(pkgs, PackageEntry{
+						Name: m.Artifact.Name, Version: m.Artifact.Version,
+						Type: m.Artifact.Type, PURL: m.Artifact.PURL, Location: loc,
+					})
+				}
+				for c := range 40 {
+					pkgs = append(pkgs, PackageEntry{
+						Name: fmt.Sprintf("clean-pkg-%02d", c), Version: fmt.Sprintf("1.%d.0", (t+c)%5),
+						Type: "deb", PURL: fmt.Sprintf("pkg:deb/debian/clean-pkg-%02d@1.%d.0", c, (t+c)%5),
+						Location: "/var/lib/dpkg/status",
+					})
+				}
+				if _, err := s.ReplaceTargetPackages(ctx, res.TargetID, sha, pkgs); err != nil {
+					tb.Fatal(err)
+				}
 				continue
 			}
 			h := t % f.hosts
@@ -299,6 +331,21 @@ var benchOps = []struct {
 		_, err := s.Summary(ctx)
 		return 1, err
 	}},
+	{"metrics/cold", func(ctx context.Context, s *Store) (int, error) {
+		s.bumpGen()
+		m, err := s.MetricsSnapshot(ctx)
+		if err != nil {
+			return 0, err
+		}
+		return m.Targets, nil
+	}},
+	{"metrics/cached", func(ctx context.Context, s *Store) (int, error) {
+		m, err := s.MetricsSnapshot(ctx)
+		if err != nil {
+			return 0, err
+		}
+		return m.Targets, nil
+	}},
 	{"facets/cold", func(ctx context.Context, s *Store) (int, error) {
 		s.bumpGen()
 		_, err := s.FindingsFacets(ctx, "all")
@@ -337,6 +384,48 @@ var benchOps = []struct {
 	}},
 	{"images", func(ctx context.Context, s *Store) (int, error) {
 		l, err := s.ListImages(ctx, ImageFilter{}, Page{Size: 500})
+		if err != nil {
+			return 0, err
+		}
+		return len(l.Items), nil
+	}},
+	{"rollup/hosts", func(ctx context.Context, s *Store) (int, error) {
+		l, err := s.ListVulnHosts(ctx, FindingFilter{}, Page{Size: 100})
+		if err != nil {
+			return 0, err
+		}
+		return len(l.Items), nil
+	}},
+	{"rollup/locations", func(ctx context.Context, s *Store) (int, error) {
+		l, err := s.ListVulnLocations(ctx, FindingFilter{}, Page{Size: 100})
+		if err != nil {
+			return 0, err
+		}
+		return len(l.Items), nil
+	}},
+	{"rollup/packages", func(ctx context.Context, s *Store) (int, error) {
+		l, err := s.ListVulnPackages(ctx, FindingFilter{}, Page{Size: 100})
+		if err != nil {
+			return 0, err
+		}
+		return len(l.Items), nil
+	}},
+	{"packages", func(ctx context.Context, s *Store) (int, error) {
+		l, err := s.ListPackages(ctx, PackageFilter{}, Page{Size: 100})
+		if err != nil {
+			return 0, err
+		}
+		return len(l.Items), nil
+	}},
+	{"packages/vulnerable", func(ctx context.Context, s *Store) (int, error) {
+		l, err := s.ListPackages(ctx, PackageFilter{Vulnerable: true}, Page{Size: 100})
+		if err != nil {
+			return 0, err
+		}
+		return len(l.Items), nil
+	}},
+	{"packages/vulns-sort", func(ctx context.Context, s *Store) (int, error) {
+		l, err := s.ListPackages(ctx, PackageFilter{}, Page{Size: 100, Sort: "vulns", Order: "desc"})
 		if err != nil {
 			return 0, err
 		}

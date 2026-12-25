@@ -30,6 +30,7 @@ type Store struct {
 	deadlineGen   uint64
 	nextDeadline  time.Time
 	summaryCache  cached[*Summary]
+	metricsCache  cached[*MetricsSnapshot]
 	patchCache    cached[*patchSnapshot]
 	appStayCache  cached[map[string][]string]
 	facetsCache   cached[*facetsSnapshot]
