@@ -246,15 +246,7 @@ func (im *patchImageMeta) newest() string {
 	return im.newestTag
 }
 
-var (
-	reUpstream     = regexp.MustCompile(`[?&]upstream=([^&]+)`)
-	reUpstreamVer  = regexp.MustCompile(`(?:%40|@).*`)
-	reCVE          = regexp.MustCompile(`CVE-\d{4}-\d+`)
-	reEpochLead    = regexp.MustCompile(`^\d+:`)
-	reIssueSummary = regexp.MustCompile(`(?i)^Issue summary:\s*`)
-	reSpaces       = regexp.MustCompile(`\s+`)
-	reTrailWord    = regexp.MustCompile(`\s+\S*$`)
-)
+var reCVE = regexp.MustCompile(`CVE-\d{4}-\d+`)
 
 var distroNames = map[string]string{
 	"alpine-linux": "Alpine",
@@ -276,11 +268,28 @@ func distroLabel(product string) string {
 	return product
 }
 
+// patchSourceName returns the source package a purl names in its upstream
+// qualifier, without the version, or else pkgName.
 func patchSourceName(purl, pkgName string) string {
-	if m := reUpstream.FindStringSubmatch(purl); m != nil {
-		return reUpstreamVer.ReplaceAllString(m[1], "")
+	const key = "upstream="
+	for i := 1; i < len(purl); i++ {
+		if (purl[i-1] != '?' && purl[i-1] != '&') || !strings.HasPrefix(purl[i:], key) {
+			continue
+		}
+		name, _, _ := strings.Cut(purl[i+len(key):], "&")
+		if name == "" {
+			continue
+		}
+		name, _, _ = strings.Cut(name, "@")
+		name, _, _ = strings.Cut(name, "%40")
+		return name
 	}
 	return pkgName
+}
+
+func patchTrimEpoch(v string) string {
+	_, rest := version.SplitEpoch(v)
+	return rest
 }
 
 func patchBasePath(p string) string {
@@ -310,8 +319,39 @@ func patchSplitList(s string) []string {
 	return out
 }
 
+// collapseSpaces turns every run of ASCII white space into one space.
+func collapseSpaces(s string) string {
+	isSpace := func(c byte) bool { return c == ' ' || c == '\t' || c == '\n' || c == '\f' || c == '\r' }
+	var out strings.Builder
+	done := 0 // s[:done] is in out
+	for i := 0; i < len(s); i++ {
+		if !isSpace(s[i]) {
+			continue
+		}
+		end := i + 1
+		for end < len(s) && isSpace(s[end]) {
+			end++
+		}
+		if end > i+1 || s[i] != ' ' {
+			out.WriteString(s[done:i])
+			out.WriteByte(' ')
+			done = end
+		}
+		i = end - 1
+	}
+	if done == 0 {
+		return s
+	}
+	out.WriteString(s[done:])
+	return out.String()
+}
+
 func patchTitleOf(description, fallback string) string {
-	text := strings.TrimSpace(reSpaces.ReplaceAllString(reIssueSummary.ReplaceAllString(description, ""), " "))
+	const summary = "Issue summary:"
+	if len(description) >= len(summary) && strings.EqualFold(description[:len(summary)], summary) {
+		description = description[len(summary):]
+	}
+	text := strings.TrimSpace(collapseSpaces(description))
 	if text == "" {
 		return fallback
 	}
@@ -331,7 +371,10 @@ func patchTitleOf(description, fallback string) string {
 		return first
 	}
 	runes := []rune(first)
-	cut := reTrailWord.ReplaceAllString(string(runes[:127]), "")
+	cut := string(runes[:127])
+	if i := strings.LastIndexByte(cut, ' '); i >= 0 {
+		cut = cut[:i]
+	}
 	return cut + "…"
 }
 
@@ -1054,8 +1097,8 @@ func (s *Store) computePatchSnapshot(ctx context.Context) (*patchSnapshot, error
 				insts := make([]string, len(allPieces))
 				tos := make([]string, len(allPieces))
 				for i, p := range allPieces {
-					insts[i] = reEpochLead.ReplaceAllString(p.piece.Installed, "")
-					tos[i] = reEpochLead.ReplaceAllString(p.piece.To, "")
+					insts[i] = patchTrimEpoch(p.piece.Installed)
+					tos[i] = patchTrimEpoch(p.piece.To)
 				}
 				from = severalVersions(insts)
 				to = severalVersions(tos)
