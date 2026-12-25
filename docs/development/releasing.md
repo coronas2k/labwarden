@@ -18,7 +18,7 @@ When unsure between `feat` and `fix`, choose `fix`. To fix a merged PR's release
 
 ## Automated release pipeline
 
-1. **Release PR (`.github/workflows/release-please.yml`):** Every push to `main` updates one open PR (`chore: release X.Y.Z`) with the computed version, `CHANGELOG.md` entry, and updated `AGENT_VERSION` in `agent/labwarden-agent.sh`.
+1. **Release PR (`.github/workflows/release-please.yml`):** Every push to `main` updates one open PR (`chore: release X.Y.Z`) with the computed version, `CHANGELOG.md` entry, and updated `AGENT_VERSION` in `agent/labwarden-agent.sh`. That PR must keep the `autorelease: pending` label: release-please tags a merged release PR only when the label is still present. The workflow retries the label if GitHub's write races the new PR, and restores it on a merged release commit whose tag is missing. If `.release-please-manifest.json` names a version with no `vX.Y.Z` tag, release-please runs only on that release commit, or after the merged release PR has `autorelease: pending` again; any other push fails before a new release PR can open. The job also fails if the tag is still missing after release-please. Do not merge a release PR that lacks the label.
 2. **Tag & image build (`.github/workflows/release.yml`):** Merging the release PR creates tag `vX.Y.Z` and a draft GitHub Release, then dispatches `release.yml` on the tag:
    - Runs `scripts/test.sh`.
    - Builds and pushes multi-arch (`linux/amd64`, `linux/arm64`) `ghcr.io/coronas2k/labwarden-agent` first, tagged `X.Y.Z`, `X.Y`, and `latest`, with SBOM and signed provenance attestation (`actions/attest`).
