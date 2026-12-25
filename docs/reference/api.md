@@ -7,7 +7,7 @@ LabWarden exposes a JSON REST API under `/api/v1` plus `/healthz` and `/metrics`
 | Credential | Header / mechanism | Access scope |
 |---|---|---|
 | **Admin session** | Session cookie from `POST /api/v1/auth/login` | Full read and write access to all dashboard endpoints, settings, logs, and raw SBOM export |
-| **Read-only API token (`vxr_…`)** | `Authorization: Bearer vxr_…` | A fixed list of 21 read-only `GET /api/v1/*` endpoints (below) plus `GET /metrics` when `LABWARDEN_METRICS=bearer`. Cannot mutate state or read secrets, logs, system status, or raw SBOMs (`401`). |
+| **Read-only API token (`vxr_…`)** | `Authorization: Bearer vxr_…` | A fixed list of 25 read-only `GET /api/v1/*` endpoints (below) plus `GET /metrics` when `LABWARDEN_METRICS=bearer`. Cannot mutate state or read secrets, logs, system status, or raw SBOMs (`401`). |
 | **Enrollment token (`vxe_…`)** | `Authorization: Bearer vxe_…` | `POST /api/v1/ingest/enroll` only |
 | **Host credential (`vxa_…`)** | `Authorization: Bearer vxa_…` | `/api/v1/ingest/{run,sbom,event}` for its own bound host only (`403` for any other host) |
 
@@ -57,7 +57,9 @@ Accessible with either an **admin session** or a **read-only API token (`Authori
 
 | Method | Path | Query parameters | Description |
 |---|---|---|---|
-| `GET` | `/api/v1/summary` | — | Fleet-wide severity counts, KEV count, fixable count, host/target totals, and EOL summary |
+| `GET` | `/api/v1/summary` | — | Fleet-wide severity counts, KEV count, fixable count, host/target totals, and EOL summary (supports `ETag` / `If-None-Match` → `304`) |
+| `GET` | `/api/v1/patch` | `host_id`, `q` | Server-computed remediation plan (`fixes`, `blocks`, `summary`, `kev_totals`, and `waiting_vulns` when scoped to `host_id`), cached by store `data_version` (supports `ETag` / `If-None-Match` → `304`) |
+| `GET` | `/api/v1/patch/advisories` | `id`, `stay` (`true`), `image_key` | Deduplicated advisories for a Fix ID, Block ID, or container `image_key` (including `remaining` advisories for images; supports `ETag` / `If-None-Match` → `304`) |
 | `GET` | `/api/v1/trends` | `days` (default `30`) | Daily historical exposure trend |
 | `GET` | `/api/v1/eol` | — | VMs and live scan targets at `eol` or `approaching` (within 90 days), plus dataset `fetched_at`, `refresh_enabled`, and `cycles` |
 | `GET` | `/api/v1/groups` | — | Distinct host groups with summary counts |
@@ -67,9 +69,11 @@ Accessible with either an **admin session** or a **read-only API token (`Authori
 | Method | Path | Query parameters | Description |
 |---|---|---|---|
 | `GET` | `/api/v1/vulnerabilities` | Finding filters + pagination | Aggregated vulnerabilities (one row per CVE/GHSA) |
-| `GET` | `/api/v1/vulnerabilities/{id}` | — | Vulnerability metadata (`CVSS`, `EPSS`, references, CWEs), up to 500 affected instances, and matching triage rules |
+| `GET` | `/api/v1/vulnerabilities/scopes` | `id` (repeated or comma-separated, up to 200) | Deduplicated affected `hosts` and non-root `targets` across the requested vulnerabilities, for bulk triage scope selection |
+| `GET` | `/api/v1/vulnerabilities/{id}` | — | Vulnerability metadata (`CVSS`, `EPSS`, references, CWEs), up to 500 affected instances, complete affected `hosts` / `targets`, `active_count`, `effective_status`, matching triage rules, and cached remediation `fix_ids` / `stay_fix_ids` / `stuck_count` |
 | `GET` | `/api/v1/vulnerabilities/export.csv` | Finding filters | Streams matching findings as `text/csv` (`labwarden-findings.csv`) with spreadsheet formula neutralization |
 | `GET` | `/api/v1/findings` | Finding filters + pagination | Individual finding instances (package on target) |
+| `GET` | `/api/v1/findings/facets` | `status` (default `active`) | Generation-cached Findings filter rail counts: active smart queues (`needs`, `kev`, `fresh_7d`, `fixable`, `no_fix`) and status-scoped distinct-vulnerability facets (`severity`, `fix_state`, `pkg_type`, `group`; supports `ETag` / `If-None-Match` → `304`) |
 | `GET` | `/api/v1/findings/by-package` | Finding filters + pagination | Findings grouped by remediation package and fixed version |
 | `GET` | `/api/v1/findings/by-host` | Finding filters + pagination | Findings aggregated per host |
 | `GET` | `/api/v1/findings/by-location` | Finding filters + pagination | Findings grouped by package installation path on a target |
@@ -86,7 +90,7 @@ Accessible with either an **admin session** or a **read-only API token (`Authori
 
 | Method | Path | Query parameters | Description |
 |---|---|---|---|
-| `GET` | `/api/v1/hosts` | `q`, `group` (repeated for multiple), `kind`, `status`, `eol` (`eol`\|`approaching`\|`any`) + pagination | Enrolled hosts and health status (`400` on invalid `eol`) |
+| `GET` | `/api/v1/hosts` | `q`, `group` (repeated for multiple), `kind`, `status`, `eol` (`eol`\|`approaching`\|`any`) + pagination | Enrolled hosts, health status, severity/fixable/KEV counts (`400` on invalid `eol`) |
 | `GET` | `/api/v1/hosts/{id}` | — | Host details and its targets |
 | `GET` | `/api/v1/images` | `q`, `host` (host ID), `registry`, `status` (`local`\|`pinned`\|`unchecked`\|`current`\|`outdated`\|`not_found`\|`error`), `vulnerable` (`true`), `kev` (`true`), `severity` + pagination | Running container images across hosts with upstream update status |
 | `GET` | `/api/v1/images/registries` | — | Registries observed across running images |
@@ -121,4 +125,6 @@ All mutating operations and sensitive reads require an admin session cookie. Req
 - **Hosts & SBOMs:** `PATCH /api/v1/hosts/{id}`, `DELETE /api/v1/hosts/{id}`, `DELETE /api/v1/hosts/{id}/credential`, `GET /api/v1/targets/{id}/sbom`
 - **Tokens & credentials:** `GET|POST /api/v1/tokens`, `DELETE /api/v1/tokens/{id}`, `GET /api/v1/agent-credentials`, `GET|POST /api/v1/api-tokens`, `DELETE /api/v1/api-tokens/{id}`
 - **Central scans:** `GET|POST /api/v1/central-targets`, `PATCH|DELETE /api/v1/central-targets/{id}`, `POST /api/v1/central-targets/{id}/scan`
-- **Operations & logs:** `GET /api/v1/events`, `GET /api/v1/system`, `POST /api/v1/images/check`, `POST /api/v1/db/update`, `POST /api/v1/rematch`, `POST /api/v1/notify/test`
+- **Operations & logs:** `GET /api/v1/events`, `GET /api/v1/system` (includes monotonic `data_version`), `POST /api/v1/images/check`, `POST /api/v1/db/update`, `POST /api/v1/rematch`, `POST /api/v1/notify/test`
+
+JSON and CSV responses under `/api/v1` support `Accept-Encoding: gzip` compression.

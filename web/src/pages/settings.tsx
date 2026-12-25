@@ -16,7 +16,8 @@ import { useAction } from "@/hooks"
 import { cn } from "@/lib/utils"
 import { agentSnippets, agentUpdateSnippet, TTL_OPTIONS } from "@/lib/agent"
 import { api, type AgentCredential, type APIToken, type CentralTarget, type Me, type SystemInfo, type Token } from "@/lib/api"
-import { modelQuery, useSystem } from "@/lib/model"
+import { useSystem } from "@/lib/model"
+import { hostsQuery } from "@/lib/queries"
 import { ago, exact, num, plural, span, until } from "@/lib/format"
 import { useSheet } from "@/lib/useSheet"
 import { Confirm } from "@/pages/host"
@@ -119,7 +120,7 @@ function Enrollment() {
   const system = useSystem()
   const tokens = useQuery({ queryKey: ["tokens"], queryFn: () => api.get<Token[]>("/tokens") })
   const creds = useQuery({ queryKey: ["credentials"], queryFn: () => api.get<AgentCredential[]>("/agent-credentials") })
-  const hostIds = useQuery({ ...modelQuery, select: (m) => new Map(m.hosts.map((h) => [h.name, h.id])) }).data
+  const hostIds = useQuery({ ...hostsQuery, select: (hs) => new Map(hs.map((h) => [h.name, h.id])) }).data
   const update = agentUpdateSnippet(system.data?.install_sha256).split("\n")
   const docker = agentSnippets({ sha256: system.data?.install_sha256 }).docker.replace(" -e LABWARDEN_TOKEN=<token>", "").split("\n")
   return (
@@ -130,7 +131,7 @@ function Enrollment() {
           <TokenForm path="/tokens" ttls={TTL_OPTIONS} ttl="24" uses invalidate="tokens" />
           <Loaded q={tokens} what="The tokens">{(ts) => ts.length ? (
             <table className="tbl"><thead><tr><th>Name</th><th>State</th><th>Hosts</th><th>Ends</th><th>Last used</th><th><span className="sr-only">Revoke</span></th></tr></thead>
-              <tbody>{ts.map((t) => { const s = state(t); return <tr key={t.id} className={s === "Active" ? undefined : "text-muted-foreground"}><td><span className="font-medium [overflow-wrap:anywhere]">{t.name}</span><span className="block font-mono text-xs text-muted-foreground">{t.prefix}…</span></td><td>{s}</td><td>{num(t.uses)}{t.max_uses ? ` of ${num(t.max_uses)}` : ""}</td><td className="whitespace-nowrap"><span title={t.expires_at && exact(t.expires_at)}>{until(t.expires_at)}</span></td><td className="whitespace-nowrap"><When t={t.last_used} /></td><td className="n">{s === "Active" && <Confirm quiet danger label="Revoke" title={`Revoke ${t.name}?`} body="No new host can enroll with it. Hosts that already did keep reporting." run={() => api.del(`/tokens/${t.id}`)} done={`${t.name} revoked`} />}</td></tr> })}</tbody>
+              <tbody>{ts.map((t) => { const s = state(t); return <tr key={t.id} className={s === "Active" ? undefined : "text-muted-foreground"}><td><span className="font-medium [overflow-wrap:anywhere]">{t.name}</span><span className="block font-mono text-xs text-muted-foreground">{t.prefix}…</span></td><td>{s}</td><td>{num(t.uses)}{t.max_uses ? ` of ${num(t.max_uses)}` : ""}</td><td className="whitespace-nowrap"><span title={t.expires_at && exact(t.expires_at)}>{until(t.expires_at)}</span></td><td className="whitespace-nowrap"><When t={t.last_used} /></td><td className="n">{s === "Active" && <Confirm quiet danger label="Revoke" title={`Revoke ${t.name}?`} body="No new host can enroll with it. Hosts that already did keep reporting." run={() => api.del(`/tokens/${t.id}`)} done={`${t.name} revoked`} invalidate={[["tokens"]]} />}</td></tr> })}</tbody>
             </table>
           ) : <Empty icon={<KeyRound />} title="No tokens">Create one to enroll your first host.</Empty>}</Loaded>
         </Group>
@@ -172,7 +173,7 @@ function ApiTokens() {
     <Group>
       <TokenForm path="/api-tokens" ttls={API_TTL} ttl="2160" invalidate="api-tokens" revealNote={<>Send it with requests as <Env>Authorization: Bearer &lt;token&gt;</Env>.</>} />
       <Loaded q={q} what="The tokens">{(ts) => ts.length ? (
-        <table className="tbl"><thead><tr><th>Name</th><th>State</th><th>Ends</th><th>Last used</th><th><span className="sr-only">Revoke</span></th></tr></thead><tbody>{ts.map((t) => { const s = state(t); return <tr key={t.id} className={s === "Active" ? undefined : "text-muted-foreground"}><td><span className="font-medium">{t.name}</span><span className="block font-mono text-xs text-muted-foreground">{t.prefix}…</span></td><td>{s}</td><td><span title={t.expires_at && exact(t.expires_at)}>{until(t.expires_at)}</span></td><td><When t={t.last_used} />{t.last_ip && <span className="block text-xs text-muted-foreground">from {t.last_ip}</span>}</td><td className="n">{s === "Active" && <Confirm quiet danger label="Revoke" title={`Revoke ${t.name}?`} body="Whatever uses it loses access at once." run={() => api.del(`/api-tokens/${t.id}`)} done={`${t.name} revoked`} />}</td></tr> })}</tbody></table>
+        <table className="tbl"><thead><tr><th>Name</th><th>State</th><th>Ends</th><th>Last used</th><th><span className="sr-only">Revoke</span></th></tr></thead><tbody>{ts.map((t) => { const s = state(t); return <tr key={t.id} className={s === "Active" ? undefined : "text-muted-foreground"}><td><span className="font-medium">{t.name}</span><span className="block font-mono text-xs text-muted-foreground">{t.prefix}…</span></td><td>{s}</td><td><span title={t.expires_at && exact(t.expires_at)}>{until(t.expires_at)}</span></td><td><When t={t.last_used} />{t.last_ip && <span className="block text-xs text-muted-foreground">from {t.last_ip}</span>}</td><td className="n">{s === "Active" && <Confirm quiet danger label="Revoke" title={`Revoke ${t.name}?`} body="Whatever uses it loses access at once." run={() => api.del(`/api-tokens/${t.id}`)} done={`${t.name} revoked`} invalidate={[["api-tokens"]]} />}</td></tr> })}</tbody></table>
       ) : <Empty icon={<KeyRound />} title="No API tokens">Create one for a script, a dashboard widget or Prometheus.</Empty>}</Loaded>
     </Group>
   )
@@ -181,8 +182,8 @@ function ApiTokens() {
 function Registry() {
   const q = useQuery({ queryKey: ["central"], queryFn: () => api.get<CentralTarget[]>("/central-targets"), refetchInterval: 15_000 })
   const addImage = useSheet("add-image")
-  const toggle = useAction((t: CentralTarget) => api.patch(`/central-targets/${t.id}`, { enabled: !t.enabled }), (_, t) => `${t.ref} ${t.enabled ? "paused" : "resumed"}`)
-  const scan = useAction((t: CentralTarget) => api.post(`/central-targets/${t.id}/scan`), (_, t) => `Scan of ${t.ref} is in the queue`, "The scan did not start")
+  const toggle = useAction((t: CentralTarget) => api.patch(`/central-targets/${t.id}`, { enabled: !t.enabled }), (_, t) => `${t.ref} ${t.enabled ? "paused" : "resumed"}`, "That did not work", undefined, [["central"]])
+  const scan = useAction((t: CentralTarget) => api.post(`/central-targets/${t.id}/scan`), (_, t) => `Scan of ${t.ref} is in the queue`, "The scan did not start", undefined, [["central"], ["system"]])
   return (
     <>
       <Title end={<Button variant="outline" onClick={addImage.show}><Plus /> Add image</Button>}>Images</Title>
@@ -203,7 +204,7 @@ function Registry() {
                 ) : <span className="text-muted-foreground">Not yet</span>}
               </td>
               <td><Switch checked={t.enabled} disabled={toggle.isPending} aria-label={`Scan ${t.ref} on schedule`} onCheckedChange={() => toggle.mutate(t)} /></td>
-              <td className="n whitespace-nowrap"><Button size="sm" variant="ghost" className="align-middle" disabled={scan.isPending} onClick={() => scan.mutate(t)}><Play /> Scan now</Button><Confirm quiet danger label="Remove" title={`Remove ${t.ref}?`} body="It is no longer scanned. Its findings go with the host it is listed under." run={() => api.del(`/central-targets/${t.id}`)} done={`${t.ref} removed`} /></td>
+              <td className="n whitespace-nowrap"><Button size="sm" variant="ghost" className="align-middle" disabled={scan.isPending} onClick={() => scan.mutate(t)}><Play /> Scan now</Button><Confirm quiet danger label="Remove" title={`Remove ${t.ref}?`} body="It is no longer scanned. Its findings go with the host it is listed under." run={() => api.del(`/central-targets/${t.id}`)} done={`${t.ref} removed`} invalidate={[["central"]]} /></td>
             </tr>
           )
         })}</tbody></table>
@@ -217,7 +218,7 @@ function AddImage({ onDone }: { onDone: () => void }) {
   const [form, setForm] = useState({ ref: "", host_name: "registry", group: "images", every: "1440", customEvery: "60" })
   const intervalMin = form.every === "custom" ? Number(form.customEvery) : Number(form.every)
   const validInterval = Number.isInteger(intervalMin) && intervalMin >= 15
-  const add = useAction(() => api.post("/central-targets", { ref: form.ref.trim(), host_name: form.host_name.trim(), group: form.group.trim(), interval_min: intervalMin }), "Image added. Its first scan is in the queue", "The image was not added")
+  const add = useAction(() => api.post("/central-targets", { ref: form.ref.trim(), host_name: form.host_name.trim(), group: form.group.trim(), interval_min: intervalMin }), "Image added. Its first scan is in the queue", "The image was not added", undefined, [["central"], ["system"]])
   const field = (k: "ref" | "host_name" | "group", label: string, help: ReactNode, placeholder?: string) => <div className="grid gap-1.5"><Label htmlFor={`ai-${k}`}>{label}</Label><Input id={`ai-${k}`} autoFocus={k === "ref"} required maxLength={k === "ref" ? 512 : 64} value={form[k]} onChange={(e) => setForm({ ...form, [k]: e.target.value })} placeholder={placeholder} aria-describedby={`ai-${k}-h`} /><p id={`ai-${k}-h`} className="text-xs text-muted-foreground">{help}</p></div>
   return (
     <form className="h-full" onSubmit={(e) => { e.preventDefault(); if (form.ref.trim() && validInterval) add.mutate(undefined, { onSuccess: onDone }) }}>
@@ -246,7 +247,7 @@ const Env = ({ children }: { children: string }) => <code className="rounded bg-
 const useSys = (body: (s: SystemInfo) => ReactNode) => { const q = useSystem(); return <Loaded q={q} what="The settings">{body}</Loaded> }
 
 function Notifications() {
-  const test = useAction(() => api.post("/notify/test"), "Test message sent", "The test message was not sent")
+  const test = useAction(() => api.post("/notify/test"), "Test message sent", "The test message was not sent", undefined, [])
   return useSys(({ notify: n }) => n.enabled ? (
     <>
       <Definition rows={[
@@ -263,8 +264,8 @@ function Notifications() {
 }
 
 function System() {
-  const update = useAction(() => api.post("/db/update"), "Database update is in the queue", "The update did not start")
-  const rematch = useAction(() => api.post("/rematch"), "Every package list is in the queue", "Matching did not start")
+  const update = useAction(() => api.post("/db/update"), "Database update is in the queue", "The update did not start", undefined, [["system"]])
+  const rematch = useAction(() => api.post("/rematch"), "Every package list is in the queue", "Matching did not start", undefined, [["system"]])
   const signOut = useSignOut()
   const me = useQuery<Me>({ queryKey: ["me"], enabled: false }).data
   const everywhere = useMutation({ mutationFn: () => signOut(true), onError: (e) => toast.error("Could not sign out", { description: e.message }) })

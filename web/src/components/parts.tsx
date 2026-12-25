@@ -12,7 +12,8 @@ import { toast } from "sonner"
 import { cn } from "@/lib/utils"
 import type { UseQueryResult } from "@tanstack/react-query"
 import type { HostStatus, List } from "@/lib/api"
-import { useModel, type Advisory, type Counts, type Finding, type FixKind, type Severity } from "@/lib/model"
+import type { Advisory, Counts, FixKind, Severity } from "@/lib/model"
+import { useHosts } from "@/lib/queries"
 import { ago, copy, epss, exact, num } from "@/lib/format"
 
 /** Edge-to-edge architectural planes: crisp main canvas beside a warm-stone inspector (and optional filter rail). */
@@ -369,9 +370,6 @@ export const VulnList = ({ vulns }: { vulns: Advisory[] }) => (
   </ul>
 )
 
-/** Each vulnerability once, however many packages carry it. */
-export const advisories = (fs: Finding[]) => [...new Map(fs.map((f) => [f.adv.id, f.adv])).values()].sort((a, b) => Number(b.kev) - Number(a.kev) || b.epss - a.epss)
-
 /** Views of one page. They are links, so each can be opened and shared. */
 export const Views = ({ items, label }: { items: { to: string; label: string; count?: number; on: boolean }[]; label: string }) => (
   <nav aria-label={label} className="-mx-6 -mb-3 flex w-[calc(100%+3rem)] gap-5 overflow-x-auto border-b px-6 pt-1 [scrollbar-width:none]">
@@ -453,7 +451,7 @@ export const SideSheet = ({ open, onOpenChange, title, children, side = "right" 
 )
 
 export function GroupPick({ value, onChange }: { value: string; onChange: (v: string) => void }) {
-  const { groups } = useModel()
+  const { groups } = useHosts()
   return groups.length > 1 ? <Pick label="Group" value={value || "any"} idle="any" onChange={(v) => onChange(v === "any" ? "" : v)} options={[["any", "Any group"], ...groups.map((g): [string, string] => [g, g])]} /> : null
 }
 
@@ -466,7 +464,7 @@ export const Empty = ({ icon, title, children, action }: { icon: ReactNode; titl
 )
 
 /** Long lists open on demand. */
-export function Capped({ vulns, at = 12 }: { vulns: ReturnType<typeof advisories>; at?: number }) {
+export function Capped({ vulns, at = 12 }: { vulns: Advisory[]; at?: number }) {
   const [all, setAll] = useState(false)
   return <><VulnList vulns={all ? vulns : vulns.slice(0, at)} />{!all && vulns.length > at && <Button variant="outline" size="sm" className="mt-2" onClick={() => setAll(true)}>Show {vulns.length - at} more</Button>}</>
 }

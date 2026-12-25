@@ -7,8 +7,8 @@ import { Checkbox } from "@/components/ui/checkbox"
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip"
 import { useMedia } from "@/hooks"
 import { cn } from "@/lib/utils"
-import type { HostRow } from "@/lib/api"
-import { countSeverity, osName, type Finding } from "@/lib/model"
+import type { HostRow, PatchCounts, PatchHostCell } from "@/lib/api"
+import { osName } from "@/lib/model"
 import { ago, agoShort, num, plural } from "@/lib/format"
 
 export interface GridRow {
@@ -17,8 +17,10 @@ export interface GridRow {
   icon?: ReactNode
   from: string
   to?: string
-  /** What the row stands for: cleared by a fix, or waiting. */
-  findings: Finding[]
+  /** Per-host counts cleared by a fix, or waiting. */
+  byHost: Record<number, PatchHostCell>
+  /** Total across the currently visible hosts. */
+  total: number
 }
 interface Col {
   key: string
@@ -31,18 +33,20 @@ interface Col {
 const FOLD_AFTER = 24
 const ROOMY = 8
 
+const emptyCounts = (): PatchCounts => ({ critical: 0, high: 0, medium: 0, low: 0, negligible: 0, unknown: 0 })
+
 /** Work by host: each number is findings, and picking a row shows its effect below. */
-export function HostGrid({ rows, hosts, active, picked, current, onPick, onShow, label, heads, foot }: {
+export function HostGrid({ rows, hosts, activeByHost, picked, current, onPick, onShow, label, heads, foot }: {
   rows: GridRow[]
   hosts: HostRow[]
-  active: Finding[]
+  activeByHost: Record<number, number>
   picked?: string[]
   current?: string
   onPick?: (id: string) => void
   onShow: (id: string) => void
   label: string
   heads: [string, string?]
-  foot?: { cleared: Finding[]; left: string }
+  foot?: { clearedByHost: Record<number, number>; left: string }
 }) {
   const [flipped, setFlipped] = useState<string[]>([])
   const wall = useMedia("(min-width: 2400px)")
@@ -54,10 +58,19 @@ export function HostGrid({ rows, hosts, active, picked, current, onPick, onShow,
   const sets = groups.map(([g, hs]) => ({ group: g, folded: hs.length > 1 && folded(g), cols: hs.length > 1 && folded(g) ? [{ key: `g:${g}`, label: `${g.length > 14 ? `${g.slice(0, 13)}…` : g} (${hs.length})`, hosts: hs, folded: true }] : hs.map((h): Col => ({ key: String(h.id), label: h.name, hosts: [h] })) }))
   const cols = sets.flatMap((s) => s.cols)
   const roomy = cols.length <= ROOMY
-  const colOf = new Map(cols.flatMap((c) => c.hosts.map((h) => [h.id, c.key] as const)))
-  const tally = (fs: Finding[]) => { const m = new Map<string, number>(); for (const f of fs) { const k = colOf.get(f.host.id)!; m.set(k, (m.get(k) ?? 0) + 1) } return m }
-  const now = tally(active)
-  const gone = tally(foot?.cleared ?? [])
+  const tally = (byHost: Record<number, number>) => {
+    const m = new Map<string, number>()
+    let total = 0
+    for (const c of cols) {
+      let n = 0
+      for (const h of c.hosts) n += byHost[h.id] ?? 0
+      if (n > 0) m.set(c.key, n)
+      total += n
+    }
+    return { m, total }
+  }
+  const now = tally(activeByHost)
+  const gone = tally(foot?.clearedByHost ?? {})
   const showFrom = roomy || wall
   const lead = 1 + Number(showFrom) + Number(Boolean(heads[1]))
   const each = (cell: (c: Col) => ReactNode, gapClass?: string) => sets.map((s) => <Fragment key={s.group}><td className={gapClass} />{s.cols.map(cell)}</Fragment>)
@@ -119,12 +132,12 @@ export function HostGrid({ rows, hosts, active, picked, current, onPick, onShow,
         </tr>
       </thead>
       <tbody className="before:block before:h-1 before:content-['']">
-        {rows.map((r) => <Row key={r.id} row={r} sets={sets} colOf={colOf} showFrom={showFrom} showTo={Boolean(heads[1])} picked={picked?.includes(r.id) ?? false} current={current === r.id} onPick={onPick} onShow={onShow} />)}
+        {rows.map((r) => <Row key={r.id} row={r} sets={sets} showFrom={showFrom} showTo={Boolean(heads[1])} picked={picked?.includes(r.id) ?? false} current={current === r.id} onPick={onPick} onShow={onShow} />)}
       </tbody>
       {foot && (
         <tfoot className="sticky bottom-0 z-10 border-t bg-background shadow-[0_-1px_0_var(--border)]">
-          <tr className="text-foreground"><td /><td colSpan={lead} className="h-7 pt-1.5 font-medium">Open now</td>{each((c) => <td key={c.key} data-col={c.key} className="pt-1.5 text-center font-medium">{num(now.get(c.key) ?? 0)}</td>)}<td className="pt-1.5 pr-6 text-right font-medium">{num(active.length)}</td></tr>
-          <tr className="text-muted-foreground"><td /><td colSpan={lead} className="h-7">{foot.left}</td>{each((c) => <td key={c.key} data-col={c.key} className={cn("text-center", gone.has(c.key) && "font-medium text-cleared")}><NumberFlow value={(now.get(c.key) ?? 0) - (gone.get(c.key) ?? 0)} /></td>)}<td className={cn("pr-6 text-right", foot.cleared.length > 0 && "font-medium text-cleared")}><NumberFlow value={active.length - foot.cleared.length} /></td></tr>
+          <tr className="text-foreground"><td /><td colSpan={lead} className="h-7 pt-1.5 font-medium">Open now</td>{each((c) => <td key={c.key} data-col={c.key} className="pt-1.5 text-center font-medium">{num(now.m.get(c.key) ?? 0)}</td>)}<td className="pt-1.5 pr-6 text-right font-medium">{num(now.total)}</td></tr>
+          <tr className="text-muted-foreground"><td /><td colSpan={lead} className="h-7">{foot.left}</td>{each((c) => <td key={c.key} data-col={c.key} className={cn("text-center", gone.m.has(c.key) && "font-medium text-cleared")}><NumberFlow value={(now.m.get(c.key) ?? 0) - (gone.m.get(c.key) ?? 0)} /></td>)}<td className={cn("pr-6 text-right", gone.total > 0 && "font-medium text-cleared")}><NumberFlow value={now.total - gone.total} /></td></tr>
           <tr className="text-xs text-muted-foreground"><td /><td colSpan={lead} className="h-7 pb-2">Last report</td>{each((c) => { const bad = c.hosts.filter((h) => h.status !== "ok"); return <td key={c.key} data-col={c.key} className={cn("pb-2 text-center", bad.length && "font-medium text-critical", "whitespace-nowrap")}>{c.folded ? (bad.length ? `${bad.length} silent` : "on time") : agoShort(c.hosts[0].last_seen)}</td> })}<td /></tr>
         </tfoot>
       )}
@@ -132,8 +145,30 @@ export function HostGrid({ rows, hosts, active, picked, current, onPick, onShow,
   )
 }
 
-const Row = memo(function Row({ row: r, sets, colOf, showFrom, showTo, picked, current, onPick, onShow }: { row: GridRow; sets: { group: string; cols: Col[] }[]; colOf: Map<number, string>; showFrom: boolean; showTo: boolean; picked: boolean; current: boolean; onPick?: (id: string) => void; onShow: (id: string) => void }) {
-  const by = Map.groupBy(r.findings, (f) => colOf.get(f.host.id)!)
+function sumCol(c: Col, byHost: Record<number, PatchHostCell>) {
+  let count = 0
+  let critical = 0
+  let kev = false
+  let hosts = 0
+  const counts = emptyCounts()
+  for (const h of c.hosts) {
+    const cell = byHost[h.id]
+    if (!cell || cell.count <= 0) continue
+    hosts++
+    count += cell.count
+    critical += cell.critical
+    if (cell.kev) kev = true
+    counts.critical += cell.counts.critical
+    counts.high += cell.counts.high
+    counts.medium += cell.counts.medium
+    counts.low += cell.counts.low
+    counts.negligible += cell.counts.negligible
+    counts.unknown += cell.counts.unknown
+  }
+  return { count, critical, kev, hosts, counts }
+}
+
+const Row = memo(function Row({ row: r, sets, showFrom, showTo, picked, current, onPick, onShow }: { row: GridRow; sets: { group: string; cols: Col[] }[]; showFrom: boolean; showTo: boolean; picked: boolean; current: boolean; onPick?: (id: string) => void; onShow: (id: string) => void }) {
   return (
     <tr onClick={() => onShow(r.id)} className={cn("group cursor-default [&>td]:transition-colors [&>td]:duration-100", current ? "[&>td]:bg-chosen" : "hover:[&>td]:bg-hover")}>
       <td className="h-8 pl-6" onClick={onPick && ((e) => e.stopPropagation())}>{onPick && <Checkbox checked={picked} onCheckedChange={() => onPick(r.id)} aria-label={`Select ${r.name}`} />}</td>
@@ -163,23 +198,21 @@ const Row = memo(function Row({ row: r, sets, colOf, showFrom, showTo, picked, c
         <Fragment key={s.group}>
           <td />
           {s.cols.map((c) => {
-            const fs = by.get(c.key)
-            if (!fs) return <td key={c.key} data-col={c.key} className="p-[1.5px]"><span className="block h-[1.875rem] rounded-[0.1875rem] bg-tile-empty" /></td>
-            const critical = fs.filter((x) => x.adv.severity === "critical").length
-            const kev = fs.some((x) => x.adv.kev)
+            const agg = sumCol(c, r.byHost)
+            if (!agg.count) return <td key={c.key} data-col={c.key} className="p-[1.5px]"><span className="block h-[1.875rem] rounded-[0.1875rem] bg-tile-empty" /></td>
             return (
               <td key={c.key} data-col={c.key} className="p-[1.5px]">
                 <Tooltip>
                   <TooltipTrigger asChild>
-                    <span className={cn("relative flex h-[1.875rem] items-center justify-center rounded-[0.1875rem] font-medium transition-[background-color,color,box-shadow] duration-150 hover:shadow-[inset_0_0_0_1px_currentColor]", picked ? "bg-cleared-tile text-cleared" : critical ? heat(critical) : "bg-tile text-foreground")}>
-                      {num(fs.length)}
-                      {kev && !picked && <Exploited className="absolute top-1 right-1 size-1.5" />}
+                    <span className={cn("relative flex h-[1.875rem] items-center justify-center rounded-[0.1875rem] font-medium transition-[background-color,color,box-shadow] duration-150 hover:shadow-[inset_0_0_0_1px_currentColor]", picked ? "bg-cleared-tile text-cleared" : agg.critical ? heat(agg.critical) : "bg-tile text-foreground")}>
+                      {num(agg.count)}
+                      {agg.kev && !picked && <Exploited className="absolute top-1 right-1 size-1.5" />}
                     </span>
                   </TooltipTrigger>
                   <TooltipContent className="block">
-                    <p className="font-semibold">{r.name} on {c.folded ? `${s.group}, ${plural(new Set(fs.map((f) => f.host.id)).size, "host")}` : c.label}</p>
-                    <p className="text-muted-foreground">{sevText(countSeverity(fs))}</p>
-                    {kev && <p className="mt-0.5 flex items-center gap-1.5"><Exploited label={null} /> Known to be exploited</p>}
+                    <p className="font-semibold">{r.name} on {c.folded ? `${s.group}, ${plural(agg.hosts, "host")}` : c.label}</p>
+                    <p className="text-muted-foreground">{sevText(agg.counts)}</p>
+                    {agg.kev && <p className="mt-0.5 flex items-center gap-1.5"><Exploited label={null} /> Known to be exploited</p>}
                   </TooltipContent>
                 </Tooltip>
               </td>
@@ -187,7 +220,7 @@ const Row = memo(function Row({ row: r, sets, colOf, showFrom, showTo, picked, c
           })}
         </Fragment>
       ))}
-      <td className={cn("pr-6 text-right font-medium", picked && "text-cleared")}>{num(r.findings.length)}</td>
+      <td className={cn("pr-6 text-right font-medium", picked && "text-cleared")}>{num(r.total)}</td>
     </tr>
   )
 })

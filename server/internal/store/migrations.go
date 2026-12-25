@@ -472,4 +472,64 @@ WHERE target_id IN (SELECT id FROM targets WHERE retired_at IS NOT NULL);
 DROP TABLE target_packages;
 ANALYZE;
 `,
+	// 16: track live current-scan findings with is_current, prune retired-target
+	// findings, add partial indexes for default sorting and covering vulnerability
+	// aggregation, and provide a triage-free raw view for the zero-rule fast path.
+	`
+ALTER TABLE findings ADD COLUMN is_current INTEGER NOT NULL DEFAULT 0;
+
+DELETE FROM findings
+WHERE scan_id IN (
+  SELECT s.id FROM scans s JOIN targets t ON t.id = s.target_id WHERE t.retired_at IS NOT NULL
+);
+
+UPDATE findings
+SET is_current = 1
+WHERE scan_id IN (
+  SELECT latest_scan_id FROM targets WHERE retired_at IS NULL AND latest_scan_id IS NOT NULL
+);
+
+CREATE TRIGGER targets_retire_findings AFTER UPDATE OF retired_at ON targets
+WHEN NEW.retired_at IS NOT NULL AND OLD.retired_at IS NULL
+BEGIN
+  UPDATE findings SET is_current = 0 WHERE scan_id = NEW.latest_scan_id AND is_current = 1;
+END;
+
+CREATE TRIGGER targets_revive_findings AFTER UPDATE OF retired_at ON targets
+WHEN NEW.retired_at IS NULL AND OLD.retired_at IS NOT NULL
+BEGIN
+  UPDATE findings SET is_current = 1 WHERE scan_id = NEW.latest_scan_id AND is_current = 0;
+END;
+
+DROP VIEW IF EXISTS current_findings;
+CREATE VIEW current_findings AS
+SELECT f.id, f.scan_id, f.vuln_id, f.severity, f.sev_rank, f.pkg_name, f.pkg_version, f.pkg_type, f.purl, f.location,
+       f.fix_state, f.fix_versions, f.risk, f.epss, f.kev, f.cvss_score, f.first_seen,
+       t.id AS target_id, t.name AS target_name, t.type AS target_type,
+       h.id AS host_id, h.name AS host_name, h.grp, h.kind AS host_kind,
+       COALESCE(tt.status, th.status, tg.status, tgl.status, 'open') AS status
+FROM findings f
+JOIN targets t ON t.latest_scan_id = f.scan_id AND t.retired_at IS NULL
+JOIN hosts h ON h.id = t.host_id
+LEFT JOIN triage_rules tt  ON tt.vuln_id  = f.vuln_id AND tt.scope  = 'target' AND tt.target_id = t.id AND tt.host_id = 0    AND tt.grp = ''    AND (tt.expires_at  IS NULL OR tt.expires_at  > strftime('%Y-%m-%dT%H:%M:%SZ','now'))
+LEFT JOIN triage_rules th  ON th.vuln_id  = f.vuln_id AND th.scope  = 'host'   AND th.target_id = 0    AND th.host_id = h.id AND th.grp = ''    AND (th.expires_at  IS NULL OR th.expires_at  > strftime('%Y-%m-%dT%H:%M:%SZ','now'))
+LEFT JOIN triage_rules tg  ON tg.vuln_id  = f.vuln_id AND tg.scope  = 'group'  AND tg.target_id = 0    AND tg.host_id = 0    AND tg.grp = h.grp AND (tg.expires_at  IS NULL OR tg.expires_at  > strftime('%Y-%m-%dT%H:%M:%SZ','now'))
+LEFT JOIN triage_rules tgl ON tgl.vuln_id = f.vuln_id AND tgl.scope = 'global' AND tgl.target_id = 0   AND tgl.host_id = 0   AND tgl.grp = ''   AND (tgl.expires_at IS NULL OR tgl.expires_at > strftime('%Y-%m-%dT%H:%M:%SZ','now'))
+WHERE f.is_current = 1;
+
+CREATE VIEW current_findings_raw AS
+SELECT f.id, f.scan_id, f.vuln_id, f.severity, f.sev_rank, f.pkg_name, f.pkg_version, f.pkg_type, f.purl, f.location,
+       f.fix_state, f.fix_versions, f.risk, f.epss, f.kev, f.cvss_score, f.first_seen,
+       t.id AS target_id, t.name AS target_name, t.type AS target_type,
+       h.id AS host_id, h.name AS host_name, h.grp, h.kind AS host_kind,
+       'open' AS status
+FROM findings f
+JOIN targets t ON t.latest_scan_id = f.scan_id AND t.retired_at IS NULL
+JOIN hosts h ON h.id = t.host_id
+WHERE f.is_current = 1;
+
+CREATE INDEX findings_current_sort ON findings(kev DESC, sev_rank DESC, epss DESC, risk DESC, id ASC) WHERE is_current = 1;
+CREATE INDEX findings_current_vuln ON findings(vuln_id, sev_rank DESC, fix_state, kev, first_seen, pkg_name, scan_id) WHERE is_current = 1;
+ANALYZE;
+`,
 }

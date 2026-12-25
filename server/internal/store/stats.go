@@ -55,6 +55,16 @@ type Summary struct {
 const activeCF = `current_findings WHERE status IN ('open','acknowledged')`
 
 func (s *Store) Summary(ctx context.Context) (*Summary, error) {
+	out, _, err := s.SummaryWithETag(ctx)
+	return out, err
+}
+
+// SummaryWithETag returns the cached Summary paired atomically with its weak ETag.
+func (s *Store) SummaryWithETag(ctx context.Context) (*Summary, string, error) {
+	return s.summaryCache.get(ctx, s, "s", 60*time.Second, s.computeSummary)
+}
+
+func (s *Store) computeSummary(ctx context.Context) (*Summary, error) {
 	tx, err := s.r.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
 	if err != nil {
 		return nil, err

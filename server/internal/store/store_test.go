@@ -1540,8 +1540,8 @@ func TestListVulnPackages(t *testing.T) {
 	}
 	addFinding := func(scanID int64, vulnID, sev string, rank int, pkg, ver, fixState, fixVers string, kev int, risk float64) {
 		t.Helper()
-		exec(`INSERT INTO findings(scan_id,vuln_id,severity,sev_rank,pkg_name,pkg_version,pkg_type,fix_state,fix_versions,risk,kev,first_seen)
-			VALUES (?,?,?,?,?,?,'deb',?,?,?,?,?)`, scanID, vulnID, sev, rank, pkg, ver, fixState, fixVers, risk, kev, ts)
+		exec(`INSERT INTO findings(scan_id,vuln_id,severity,sev_rank,pkg_name,pkg_version,pkg_type,fix_state,fix_versions,risk,kev,first_seen,is_current)
+			VALUES (?,?,?,?,?,?,'deb',?,?,?,?,?,1)`, scanID, vulnID, sev, rank, pkg, ver, fixState, fixVers, risk, kev, ts)
 	}
 	// Three CVEs on img-a fixed by the same openssl bump: one row.
 	addFinding(100, "CVE-A", "Critical", 5, "openssl", "1.0", "fixed", "1.1", 0, 50)
@@ -2448,15 +2448,15 @@ func TestOpenPragmasPoolAndURIEncoding(t *testing.T) {
 	if err := st.r.QueryRowContext(ctx, `PRAGMA temp_store`).Scan(&rTemp); err != nil || rTemp != 2 {
 		t.Fatalf("reader temp_store = %d (%v), want 2", rTemp, err)
 	}
-	if err := st.r.QueryRowContext(ctx, `PRAGMA cache_size`).Scan(&rCache); err != nil || rCache != -8000 {
-		t.Fatalf("reader cache_size = %d (%v), want -8000", rCache, err)
+	if err := st.r.QueryRowContext(ctx, `PRAGMA cache_size`).Scan(&rCache); err != nil || rCache != -32000 {
+		t.Fatalf("reader cache_size = %d (%v), want -32000", rCache, err)
 	}
 	if _, err := st.r.ExecContext(ctx, `INSERT INTO events(ts, level, source, message) VALUES ('2026-01-01T00:00:00Z','info','test','ro')`); err == nil {
 		t.Fatal("expected write on reader pool to fail")
 	}
 
-	// Reader pool keeps >2 idle connections after parallel bursts (SetMaxIdleConns(8)).
-	const conns = 6
+	// Reader pool keeps idle connections after parallel bursts (SetMaxIdleConns(4)).
+	const conns = 4
 	ready := make(chan struct{}, conns)
 	release := make(chan struct{})
 	var wg sync.WaitGroup
@@ -2481,7 +2481,7 @@ func TestOpenPragmasPoolAndURIEncoding(t *testing.T) {
 	close(release)
 	wg.Wait()
 	if idle := st.r.Stats().Idle; idle < conns {
-		t.Fatalf("reader idle conns = %d, want >= %d (SetMaxIdleConns(8))", idle, conns)
+		t.Fatalf("reader idle conns = %d, want >= %d (SetMaxIdleConns(4))", idle, conns)
 	}
 }
 
@@ -2527,9 +2527,9 @@ func TestSummaryNewLast7dNoConcatCollision(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if _, err := s.w.ExecContext(ctx, `INSERT INTO findings(scan_id, vuln_id, severity, sev_rank, pkg_name, pkg_version, pkg_type, location, fix_state, first_seen)
-		VALUES (1, 'CVE-1', 'High', 4, 'ab', '1.0', 'deb', '/a', 'fixed', ?),
-		       (1, 'CVE-1a', 'High', 4, 'b', '1.0', 'deb', '/b', 'fixed', ?)`, ts, ts); err != nil {
+	if _, err := s.w.ExecContext(ctx, `INSERT INTO findings(scan_id, vuln_id, severity, sev_rank, pkg_name, pkg_version, pkg_type, location, fix_state, first_seen, is_current)
+		VALUES (1, 'CVE-1', 'High', 4, 'ab', '1.0', 'deb', '/a', 'fixed', ?, 1),
+		       (1, 'CVE-1a', 'High', 4, 'b', '1.0', 'deb', '/b', 'fixed', ?, 1)`, ts, ts); err != nil {
 		t.Fatal(err)
 	}
 	sum, err := s.Summary(ctx)

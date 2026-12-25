@@ -27,7 +27,7 @@ import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip
 import { useFilters, useMedia, usePaged } from "@/hooks"
 import { cn } from "@/lib/utils"
 import { api, type DailyStat, type EventRow, type List, type ScanRow } from "@/lib/api"
-import { useModel } from "@/lib/model"
+import { useHosts } from "@/lib/queries"
 import { useSheet } from "@/lib/useSheet"
 import { ago, date, exact, num, plural, stamp, time } from "@/lib/format"
 
@@ -135,7 +135,7 @@ function ProblemFeed({ rows }: { rows: (EventRow & { times: number; since: strin
 }
 
 function Day() {
-  const { hosts } = useModel()
+  const { hosts } = useHosts()
   const [sp] = useSearchParams()
   const diff = useSheet("diff", ["scan"])
   const [scan, setScan] = useState<ScanRow | null>(null)
@@ -454,7 +454,7 @@ const LOG_KEYS = ["q", "level", "source", "host", "run_id"]
 const LOG_FACET_KEYS = ["level", "source", "host"]
 
 function Logs() {
-  const { hosts } = useModel()
+  const { hosts } = useHosts()
   const f = useFilters({ live: "1", order: "desc" })
   const [filtersOpen, setFiltersOpen] = useState(false)
   const live = f.get("live") === "1" && f.page === 1
