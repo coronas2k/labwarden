@@ -1888,6 +1888,54 @@ func TestMetricsSnapshot(t *testing.T) {
 	if snap.Images["local"] != 1 {
 		t.Fatalf("images: %+v", snap.Images)
 	}
+
+	// Repeated scrapes at the same DataVersion hit the cache.
+	snap2, err := s.MetricsSnapshot(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if snap2 != snap {
+		t.Fatalf("expected cached MetricsSnapshot pointer reuse")
+	}
+
+	// Triage mutation invalidates the cache immediately.
+	vulns, err := s.ListVulns(ctx, FindingFilter{}, Page{Page: 1, Size: 1})
+	if err != nil || len(vulns.Items) == 0 {
+		t.Fatalf("ListVulns: %+v, %v", vulns, err)
+	}
+	vulnID := vulns.Items[0].ID
+	if err := s.SetTriageRule(ctx, vulnID, TriageScope{Scope: "global"}, "ignored", "metrics test", ""); err != nil {
+		t.Fatal(err)
+	}
+	snapTriaged, err := s.MetricsSnapshot(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if snapTriaged == snap || snapTriaged.Findings.Total >= snap.Findings.Total {
+		t.Fatalf("expected MetricsSnapshot invalidation after triage: before=%d after=%d", snap.Findings.Total, snapTriaged.Findings.Total)
+	}
+
+	// Expiring triage rule invalidates the cache once its deadline passes.
+	exp := time.Now().UTC().Add(2 * time.Second).Format(time.RFC3339)
+	if err := s.SetTriageRule(ctx, vulnID, TriageScope{Scope: "global"}, "ignored", "short expiry", exp); err != nil {
+		t.Fatal(err)
+	}
+	snapBeforeExp, err := s.MetricsSnapshot(ctx)
+	if err != nil || snapBeforeExp.Findings.Total != snapTriaged.Findings.Total {
+		t.Fatalf("before expiry: %+v, %v", snapBeforeExp, err)
+	}
+	// Backdate the rule's expires_at and force SyncDataVersion's deadline to fire.
+	past := time.Now().UTC().Add(-time.Second).Format(time.RFC3339)
+	if _, err := s.w.ExecContext(ctx, `UPDATE triage_rules SET expires_at = ? WHERE vuln_id = ?`, past, vulnID); err != nil {
+		t.Fatal(err)
+	}
+	s.deadlineMu.Lock()
+	s.nextDeadline = time.Now().UTC().Add(-time.Second)
+	s.deadlineMu.Unlock()
+	snapAfterExp, err := s.MetricsSnapshot(ctx)
+	if err != nil || snapAfterExp.Findings.Total != snap.Findings.Total {
+		t.Fatalf("after triage expiry: got %d findings, want %d (err=%v)", snapAfterExp.Findings.Total, snap.Findings.Total, err)
+	}
 }
 
 func TestPackageInventoryExcludesSupersededAndFailedIndex(t *testing.T) {
