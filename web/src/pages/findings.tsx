@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from "react"
 import { Link, useNavigate, useParams, useSearchParams } from "react-router"
-import { keepPreviousData, useQuery } from "@tanstack/react-query"
+import { keepPreviousData, queryOptions, usePrefetchQuery, useQuery } from "@tanstack/react-query"
 import { Download, ShieldCheck, X } from "lucide-react"
 import { DecisionForm, FindingDetail, FIX_STATE, RemoveRule, ruleScope, type DecisionVuln } from "@/components/finding"
 import { csvList, ECO, Empty, Exploited, Failed, FilterTrigger, GroupPick, Inspector, Narrowed, Nothing, Paged, Pager, Pick, Rail, RailFacet, RailQueues, RailReset, Rows, Search, SEV, SevBars, SevCells, SevHeads, SevTag, SideSheet, SortHead, When, Workspace } from "@/components/parts"
@@ -79,13 +79,16 @@ function useFindingsParams(f: Filters, extra: Record<string, string | number | u
   }, [settledQ, status, severity, fix, kev, newDays, hostId, targetId, pkgType, pkgName, pkgVersion, groupKey, location, sort, order, page, extraKey])
 }
 
+/** Like usePaged: call it before the hooks that suspend. */
 function useFindingsList<T>(path: string, f: Filters, extra: Record<string, string | number | undefined> = {}) {
   const params = useFindingsParams(f, extra)
-  return useQuery({
+  const options = queryOptions({
     queryKey: ["findings", path, params] as const,
     queryFn: ({ signal }) => api.get<PageList<T>>(path, params, signal),
     placeholderData: keepPreviousData,
   })
+  usePrefetchQuery(options)
+  return useQuery(options)
 }
 
 const STATUS_OPTIONS: [string, string][] = [
@@ -107,18 +110,19 @@ const FIX_STATES = ["fixed", "not-fixed", "wont-fix", "unknown"] as const
 
 /** Left filter rail: smart queues on top, multi-select facet checkboxes below. */
 function FindingsRail({ f, on, onClose }: { f: Filters; on: string; onClose?: () => void }) {
-  const { groups } = useHosts()
   const navigate = useNavigate()
   const [sp] = useSearchParams()
+  const status = f.get("status")
+  const isExceptions = on === "exceptions"
+  const facetsQuery = findingsFacetsQuery(isExceptions ? "active" : status)
+  usePrefetchQuery(facetsQuery)
   const rules = usePaged<TriageRule>("/triage", { size: 1 }, { live: false })
+  const { groups } = useHosts()
+  const facets = useQuery(facetsQuery).data
 
   const grps = f.getAll("group")
   const groupKey = grps.join("\x1f")
   const ecoKey = f.get("pkg_type")
-  const status = f.get("status")
-  const isExceptions = on === "exceptions"
-  const facetStatus = isExceptions ? "active" : status
-  const facets = useQuery(findingsFacetsQuery(facetStatus)).data
 
   const stats = useMemo(() => {
     const sevCounts = facets?.severity ?? {}
@@ -321,11 +325,12 @@ function ListSkeleton() {
 
 function List() {
   const { id } = useParams()
-  const { hosts: fleetHosts } = useHosts()
   const navigate = useNavigate()
   const [sp] = useSearchParams()
   const f = useFilters(DEFAULTS)
   const query = useFindingsList<VulnRow>("/vulnerabilities", f, { size: SIZE })
+  usePrefetchQuery(findingsFacetsQuery("all"))
+  const { hosts: fleetHosts } = useHosts()
   const facets = useQuery(findingsFacetsQuery("all")).data
   const [picked, setPicked] = useState<Map<string, DecisionVuln>>(() => new Map())
   const [bulk, setBulk] = useState(false)
@@ -650,10 +655,10 @@ function ByLocation() {
 const EX = ["q", "scope", "status", "expired", "group", "host_id"]
 function Exceptions() {
   const f = useFilters({ sort: "updated" })
-  const { hosts } = useHosts()
   const [filtersOpen, setFiltersOpen] = useState(false)
   const size = 50
   const query = usePaged<TriageRule>("/triage", { q: f.get("q"), scope: f.get("scope"), status: f.get("status"), expired: f.get("expired"), group: f.get("group"), host_id: f.get("host_id"), page: f.page, size, sort: f.get("sort"), order: f.get("order") || "desc" }, { live: false })
+  const { hosts } = useHosts()
   const pick = (k: string, any: string, options: [string, string][], label: string) => <Pick label={label} value={f.get(k) || "any"} idle="any" onChange={(v) => f.set({ [k]: v === "any" ? "" : v })} options={[["any", any], ...options]} />
   return (
     <Workspace

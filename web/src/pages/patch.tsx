@@ -1,4 +1,5 @@
 import { useState, type ReactNode } from "react"
+import { usePrefetchQuery } from "@tanstack/react-query"
 import { Link } from "react-router"
 import NumberFlow from "@number-flow/react"
 import { CircleSlash, Hourglass, Layers, PartyPopper, PowerOff, Unplug } from "lucide-react"
@@ -14,7 +15,7 @@ import { useFilters, useMedia } from "@/hooks"
 import { cn } from "@/lib/utils"
 import type { HostRow, ImageRow, PatchBlock, PatchBlockReason, PatchHostCell, PatchSummary } from "@/lib/api"
 import { useSystem } from "@/lib/model"
-import { patchRunbook, toAdvisory, useChosenPatchFixes, useHosts, useImages, usePatch, usePatchAdvisories, usePatchFiltered, type ChosenPatchFix } from "@/lib/queries"
+import { imagesQuery, patchRunbook, toAdvisory, useChosenPatchFixes, useHosts, useImages, usePatch, usePatchAdvisories, usePatchFiltered, type ChosenPatchFix } from "@/lib/queries"
 import { ago, date, num, plural } from "@/lib/format"
 import { useStore } from "@/lib/store"
 import { useSheet } from "@/lib/useSheet"
@@ -33,6 +34,7 @@ const totalForHosts = (byHost: Record<number, PatchHostCell>, hosts: HostRow[]) 
 }
 
 export function PatchPage() {
+  usePrefetchQuery(imagesQuery)
   const { hosts } = useHosts()
   const { get } = useFilters({ view: "fix" })
   if (!hosts.length) return <FirstRun />

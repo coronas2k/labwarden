@@ -1,5 +1,5 @@
 import { useState } from "react"
-import { keepPreviousData, useQuery } from "@tanstack/react-query"
+import { keepPreviousData, queryOptions, usePrefetchQuery, useQuery } from "@tanstack/react-query"
 import { useNavigate } from "react-router"
 import { useTheme } from "next-themes"
 import { Command, CommandDialog, CommandEmpty, CommandGroup, CommandInput, CommandItem, CommandList } from "@/components/ui/command"
@@ -9,7 +9,7 @@ import { NAV } from "@/components/shell"
 import { useSettled } from "@/hooks"
 import { api, type List, type PackageList, type VulnRow } from "@/lib/api"
 import { imageKey, osName, splitList, titleOf } from "@/lib/model"
-import { useHosts, useImages, vulnLabel } from "@/lib/queries"
+import { imagesQuery, useHosts, useImages, vulnLabel } from "@/lib/queries"
 import { useStore } from "@/lib/store"
 import { useSheet } from "@/lib/useSheet"
 
@@ -25,8 +25,6 @@ export function CommandMenu() {
 
 function Results({ close }: { close: () => void }) {
   const navigate = useNavigate()
-  const { hosts } = useHosts()
-  const { images } = useImages()
   const addHost = useSheet("add-host")
   const { resolvedTheme, setTheme } = useTheme()
   const [q, setQ] = useState("")
@@ -37,7 +35,7 @@ function Results({ close }: { close: () => void }) {
     navigate(to)
   }
 
-  const vulnQuery = useQuery({
+  const vulnOptions = queryOptions({
     queryKey: ["cmd-vulns", settledQ],
     queryFn: ({ signal }) =>
       settledQ
@@ -45,6 +43,11 @@ function Results({ close }: { close: () => void }) {
         : api.get<List<VulnRow>>("/vulnerabilities", { kev: "true", status: "active", size: 4 }, signal),
     placeholderData: keepPreviousData,
   })
+  usePrefetchQuery(vulnOptions)
+  usePrefetchQuery(imagesQuery)
+  const { hosts } = useHosts()
+  const { images } = useImages()
+  const vulnQuery = useQuery(vulnOptions)
   const pkgQuery = useQuery({
     queryKey: ["cmd-packages", settledQ],
     queryFn: ({ signal }) => api.get<PackageList>("/packages", { q: settledQ, size: 8 }, signal),
