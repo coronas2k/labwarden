@@ -11,8 +11,11 @@ name: release-please
 # autorelease: pending label. GitHub can fail the label write with a GraphQL
 # node race right after the PR is opened, which leaves an unlabeled release PR
 # that merges without a tag. This job restores that label on the open PR, and
-# on a merged release commit whose tag is still missing, then fails if the
-# manifest version has no tag so the next run cannot bootstrap a bogus bump.
+# on a merged release commit whose tag is still missing. If the manifest
+# version still has no tag, it runs release-please only on that release
+# commit or when the merged release PR has autorelease: pending again, then
+# fails if the tag is still missing so a later push cannot bootstrap a bogus
+# bump.
 #
 # Tags and PRs made with GITHUB_TOKEN start no workflows, except a
 # workflow_dispatch. So this job dispatches release.yml on the new tag and
@@ -78,6 +81,43 @@ jobs:
           fi
           echo "::warning::merged release PR #$pr is missing autorelease: pending; restoring it so this run can tag v${version}"
           add_pending_label "$pr"
+
+      - name: Refuse to run release-please while the manifest version is untagged
+        env:
+          SHA: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          version=$(gh api "repos/$GH_REPO/contents/.release-please-manifest.json?ref=main" --jq '.content' | base64 -d | jq -r '."."')
+          if [[ ! "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "::error::manifest version '$version' is not X.Y.Z"
+            exit 1
+          fi
+          if gh api "repos/$GH_REPO/git/ref/tags/v${version}" >/dev/null 2>&1; then
+            echo "manifest $version matches tag v${version}"
+            exit 0
+          fi
+
+          escaped=${version//./\\.}
+          msg=$(gh api "repos/$GH_REPO/commits/$SHA" --jq '.commit.message' | head -n 1)
+          if [[ "$msg" =~ ^chore:\ release\ ${escaped}\ \(#[0-9]+\)$ ]]; then
+            echo "manifest $version has no tag yet; this release commit will create v${version}"
+            exit 0
+          fi
+
+          merged=$(gh pr list --repo "$GH_REPO" --state merged --base main --limit 100 \
+            --json number,title,labels,mergedAt)
+          pending=$(jq -r --arg title "chore: release ${version}" '
+            [.[] | select(.title == $title)]
+            | sort_by(.mergedAt) | reverse | .[0] // empty
+            | select(.labels | map(.name) | index("autorelease: pending"))
+            | .number // empty
+          ' <<< "$merged")
+          if [ -n "$pending" ]; then
+            echo "manifest $version has no tag; merged release PR #$pending still has autorelease: pending, so this run may tag"
+            exit 0
+          fi
+          echo "::error::manifest is $version but tag v${version} is missing; refusing to run release-please so it cannot bootstrap a bogus next release. Restore autorelease: pending on the merged release PR and re-run this workflow."
+          exit 1
 
       - id: rp
         continue-on-error: true
