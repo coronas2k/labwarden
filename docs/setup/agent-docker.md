@@ -40,7 +40,7 @@ LABWARDEN_TOKEN=<token>
 services:
   # Read-only Docker API: the agent never holds the socket itself.
   docker-proxy:
-    image: tecnativa/docker-socket-proxy:lts@sha256:be1ac64f33bd82043beb504822a17ba6b71668ea1ad7cf51a9a01d27bb7ab047
+    image: tecnativa/docker-socket-proxy:lts@sha256:411fc62cb99f22a1f50d65d8afee6d8c45de5924fa716d1897bcadb5b8bbe19f
     restart: unless-stopped
     environment: { CONTAINERS: "1", IMAGES: "1", POST: "0" }
     volumes:
