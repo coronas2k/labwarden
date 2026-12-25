@@ -65,7 +65,7 @@ func (s *Store) ListVulnHosts(ctx context.Context, f FindingFilter, p Page) (*Li
 
 	var w where
 	f.applyFor(&w, triaged)
-	base := findingsFromView(cfView(triaged), f, &w) + ` GROUP BY cf.host_id`
+	base := ` FROM ` + cfView(triaged) + ` cf` + w.sql() + ` GROUP BY cf.host_id`
 	if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM (SELECT cf.host_id`+base+`)`, w.args...).Scan(&out.Total); err != nil {
 		return nil, err
 	}
@@ -143,7 +143,7 @@ func (s *Store) ListVulnLocations(ctx context.Context, f FindingFilter, p Page) 
 
 	var w where
 	f.applyFor(&w, triaged)
-	base := findingsFromView(cfView(triaged), f, &w) + ` GROUP BY cf.target_id, cf.location`
+	base := ` FROM ` + cfView(triaged) + ` cf` + w.sql() + ` GROUP BY cf.target_id, cf.location`
 	if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM (SELECT cf.target_id`+base+`)`, w.args...).Scan(&out.Total); err != nil {
 		return nil, err
 	}
@@ -242,7 +242,7 @@ func (s *Store) ListVulnPackages(ctx context.Context, f FindingFilter, p Page) (
 
 	var w where
 	f.applyFor(&w, triaged)
-	base := findingsFromView(cfView(triaged), f, &w) +
+	base := ` FROM ` + cfView(triaged) + ` cf` + w.sql() +
 		` GROUP BY cf.target_id, cf.pkg_name, cf.pkg_version, cf.pkg_type, cf.fix_versions`
 	if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM (SELECT cf.target_id`+base+`)`, w.args...).Scan(&out.Total); err != nil {
 		return nil, err

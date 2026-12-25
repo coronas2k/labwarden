@@ -698,7 +698,7 @@ func TestCurrentFindingsPrecedenceAndExpiry(t *testing.T) {
 	}
 	vid := fl.Items[0].VulnID
 
-	// Verify current_findings uses the triage_rules_scope index for all four scopes.
+	// Rules are looked up by vulnerability, never by reading all of them per finding.
 	planRows, err := s.r.QueryContext(ctx, `EXPLAIN QUERY PLAN SELECT status FROM current_findings WHERE target_id=? AND vuln_id=?`, r1.TargetID, vid)
 	if err != nil {
 		t.Fatal(err)
@@ -714,8 +714,8 @@ func TestCurrentFindingsPrecedenceAndExpiry(t *testing.T) {
 		planLines = append(planLines, detail)
 	}
 	planRows.Close()
-	if hits := strings.Count(strings.Join(planLines, "\n"), "triage_rules_scope"); hits != 4 {
-		t.Fatalf("expected 4 triage_rules_scope index lookups, got %d:\n%s", hits, strings.Join(planLines, "\n"))
+	if joined := strings.Join(planLines, "\n"); !strings.Contains(joined, "SEARCH r USING INDEX triage_rules_vuln") {
+		t.Fatalf("triage rules are not looked up by vulnerability:\n%s", joined)
 	}
 
 	statusFor := func(targetID int64) string {
@@ -1614,11 +1614,9 @@ func TestListVulnPackages(t *testing.T) {
 		}
 	}
 
-	// The grouped query must keep using the triage_rules_scope index for each
-	// of the four scopes and must not fall back to full scans of triage_rules
-	// or targets.
+	// The grouped query must not read all targets or triage rules per finding.
 	planRows, err := s.r.QueryContext(ctx, `EXPLAIN QUERY PLAN
-		SELECT cf.target_id, cf.pkg_name, cf.pkg_version, cf.pkg_type, cf.fix_versions, COUNT(*)
+		SELECT cf.target_id, cf.pkg_name, cf.pkg_version, cf.pkg_type, cf.fix_versions, COUNT(*), MAX(cf.status)
 		FROM current_findings cf JOIN vulns v ON v.id = cf.vuln_id
 		GROUP BY cf.target_id, cf.pkg_name, cf.pkg_version, cf.pkg_type, cf.fix_versions`)
 	if err != nil {
@@ -1636,13 +1634,8 @@ func TestListVulnPackages(t *testing.T) {
 	}
 	planRows.Close()
 	joined := strings.Join(planLines, "\n")
-	if hits := strings.Count(joined, "triage_rules_scope"); hits != 4 {
-		t.Fatalf("expected 4 triage_rules_scope index lookups, got %d:\n%s", hits, joined)
-	}
-	for _, line := range planLines {
-		if strings.Contains(line, "SCAN triage_rules") || strings.Contains(line, "SCAN targets") {
-			t.Fatalf("unintended full scan:\n%s", joined)
-		}
+	if !strings.Contains(joined, "SEARCH r USING INDEX triage_rules_vuln") || strings.Contains(joined, "SCAN t ") || strings.HasSuffix(joined, "SCAN t") {
+		t.Fatalf("unintended full scan:\n%s", joined)
 	}
 }
 

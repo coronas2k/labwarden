@@ -532,4 +532,31 @@ CREATE INDEX findings_current_sort ON findings(kev DESC, sev_rank DESC, epss DES
 CREATE INDEX findings_current_vuln ON findings(vuln_id, sev_rank DESC, fix_state, kev, first_seen, pkg_name, scan_id) WHERE is_current = 1;
 ANALYZE;
 `,
+	// 17: look up triage only for findings of vulnerabilities that have an active
+	// rule, instead of joining triage_rules four times for every finding.
+	// INDEXED BY keeps that lookup off a full scan when the planner's statistics
+	// are older than the rules; triage_rules_vuln must therefore stay.
+	`
+DROP VIEW current_findings;
+CREATE VIEW current_findings AS
+SELECT f.id, f.scan_id, f.vuln_id, f.severity, f.sev_rank, f.pkg_name, f.pkg_version, f.pkg_type, f.purl, f.location,
+       f.fix_state, f.fix_versions, f.risk, f.epss, f.kev, f.cvss_score, f.first_seen,
+       t.id AS target_id, t.name AS target_name, t.type AS target_type,
+       h.id AS host_id, h.name AS host_name, h.grp, h.kind AS host_kind,
+       CASE WHEN f.vuln_id IN (SELECT a.vuln_id FROM triage_rules a WHERE (a.expires_at IS NULL OR a.expires_at > strftime('%Y-%m-%dT%H:%M:%SZ','now')))
+       THEN COALESCE((
+         SELECT r.status FROM triage_rules r INDEXED BY triage_rules_vuln
+         WHERE r.vuln_id = f.vuln_id AND (r.expires_at IS NULL OR r.expires_at > strftime('%Y-%m-%dT%H:%M:%SZ','now')) AND (
+              (r.scope = 'target' AND r.target_id = t.id AND r.host_id = 0    AND r.grp = '')
+           OR (r.scope = 'host'   AND r.target_id = 0    AND r.host_id = h.id AND r.grp = '')
+           OR (r.scope = 'group'  AND r.target_id = 0    AND r.host_id = 0    AND r.grp = h.grp)
+           OR (r.scope = 'global' AND r.target_id = 0    AND r.host_id = 0    AND r.grp = ''))
+         ORDER BY CASE r.scope WHEN 'target' THEN 0 WHEN 'host' THEN 1 WHEN 'group' THEN 2 ELSE 3 END
+         LIMIT 1), 'open')
+       ELSE 'open' END AS status
+FROM findings f
+JOIN targets t ON t.latest_scan_id = f.scan_id AND t.retired_at IS NULL
+JOIN hosts h ON h.id = t.host_id
+WHERE f.is_current = 1;
+`,
 }
