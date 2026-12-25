@@ -25,6 +25,20 @@ To enforce the same statement coverage floors as CI (`GO_COVERAGE_MIN=80`, `WEB_
 LABWARDEN_COVERAGE=1 scripts/test.sh go web
 ```
 
+## Store benchmarks (`BenchmarkStore`)
+
+`server/internal/store/bench_test.go` builds a synthetic fleet (about 52,000 current findings of 19,000 vulnerabilities on 40 targets, two triage rules) and times the reads behind the dashboard's pages, plus storing one unchanged scan. Run it before and after a performance change, on the same otherwise idle machine, and compare the two with [benchstat](https://pkg.go.dev/golang.org/x/perf/cmd/benchstat):
+
+```bash
+mkdir -p bench   # gitignored
+scripts/go.sh test -run '^$' -bench BenchmarkStore -count=6 ./server/internal/store > bench/before.txt
+# change the code
+scripts/go.sh test -run '^$' -bench BenchmarkStore -count=6 ./server/internal/store > bench/after.txt
+scripts/go.sh run golang.org/x/perf/cmd/benchstat@v0.0.0-20261209194708-331cfee220ce bench/before.txt bench/after.txt
+```
+
+Each run takes a few minutes. To time one read, name it: `-bench 'BenchmarkStore/patch/cold'`. The data is made up, so rely on the ratio between two runs, not on the times. CI does not time anything; `TestBenchFleet` runs every benchmarked read once on a small fleet so that the benchmarks keep working.
+
 ## Documentation build check
 
 Build the documentation site and verify there are no broken internal links:
