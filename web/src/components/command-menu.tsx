@@ -1,13 +1,15 @@
 import { useState } from "react"
-import { useQuery } from "@tanstack/react-query"
+import { keepPreviousData, queryOptions, usePrefetchQuery, useQuery } from "@tanstack/react-query"
 import { useNavigate } from "react-router"
 import { useTheme } from "next-themes"
 import { Command, CommandDialog, CommandEmpty, CommandGroup, CommandInput, CommandItem, CommandList } from "@/components/ui/command"
 import { KeyRound, Layers, Moon, Package, Plus, ShieldAlert, Sun } from "lucide-react"
 import { Exploited, KindIcon } from "@/components/parts"
 import { NAV } from "@/components/shell"
-import { api, type PackageList } from "@/lib/api"
-import { imageKey, osName, useModel } from "@/lib/model"
+import { useSettled } from "@/hooks"
+import { api, type List, type PackageList, type VulnRow } from "@/lib/api"
+import { imageKey, osName, splitList, titleOf } from "@/lib/model"
+import { imagesQuery, useHosts, useImages, vulnLabel } from "@/lib/queries"
 import { useStore } from "@/lib/store"
 import { useSheet } from "@/lib/useSheet"
 
@@ -23,27 +25,49 @@ export function CommandMenu() {
 
 function Results({ close }: { close: () => void }) {
   const navigate = useNavigate()
-  const { vulns, hosts, images } = useModel()
   const addHost = useSheet("add-host")
   const { resolvedTheme, setTheme } = useTheme()
   const [q, setQ] = useState("")
+  const trimmed = q.trim()
+  const settledQ = useSettled(trimmed, 150)
   const go = (to: string) => () => {
     close()
     navigate(to)
   }
-  const pkgQuery = useQuery({
-    queryKey: ["cmd-packages", q.trim()],
-    queryFn: () => api.get<PackageList>("/packages", { q: q.trim(), size: 8 }),
-    enabled: Boolean(q.trim()),
+
+  const vulnOptions = queryOptions({
+    queryKey: ["cmd-vulns", settledQ],
+    queryFn: ({ signal }) =>
+      settledQ
+        ? api.get<List<VulnRow>>("/vulnerabilities", { q: settledQ, status: "all", size: 12 }, signal)
+        : api.get<List<VulnRow>>("/vulnerabilities", { kev: "true", status: "active", size: 4 }, signal),
+    placeholderData: keepPreviousData,
   })
+  usePrefetchQuery(vulnOptions)
+  usePrefetchQuery(imagesQuery)
+  const { hosts } = useHosts()
+  const { images } = useImages()
+  const vulnQuery = useQuery(vulnOptions)
+  const pkgQuery = useQuery({
+    queryKey: ["cmd-packages", settledQ],
+    queryFn: ({ signal }) => api.get<PackageList>("/packages", { q: settledQ, size: 8 }, signal),
+    enabled: Boolean(settledQ),
+    placeholderData: keepPreviousData,
+  })
+
+  const shownVulns = (vulnQuery.data?.items ?? []).map((v) => ({
+    id: v.id,
+    label: vulnLabel(v.id, v.aliases),
+    title: titleOf(v.description, v.id),
+    kev: v.kev,
+    packages: splitList(v.packages),
+  }))
   const packages = [...new Set([
     ...(pkgQuery.data?.items.map((p) => p.name) ?? []),
-    ...vulns.flatMap((v) => v.packages),
+    ...shownVulns.flatMap((v) => v.packages),
   ])]
-  // Without a query, only the few things worth opening right now.
-  const words = q.toLowerCase().split(/\s+/)
+  const words = q.toLowerCase().split(/\s+/).filter(Boolean)
   const hit = (text: string) => words.every((w) => text.toLowerCase().includes(w))
-  const shownVulns = q ? vulns.filter((v) => hit(`${v.adv.id} ${v.adv.label} ${v.adv.title} ${v.packages.join(" ")}`)).slice(0, 12) : vulns.filter((v) => v.adv.kev && v.open > 0).slice(0, 4)
 
   // Every typed word has to occur; exact/prefix matches on page names or primary
   // labels outrank incidental substring matches inside CVE descriptions.
@@ -80,10 +104,10 @@ function Results({ close }: { close: () => void }) {
         </CommandGroup>
         <CommandGroup heading={q ? "Findings" : "Known exploited"}>
           {shownVulns.map((v) => (
-            <CommandItem key={v.adv.id} value={`vuln:${v.adv.label} | ${v.adv.id} ${v.adv.title} ${v.packages.join(" ")}`} onSelect={go(`/findings/${encodeURIComponent(v.adv.id)}`)}>
-              <ShieldAlert /><span className="font-medium whitespace-nowrap">{v.adv.label}</span>
-              <span className="truncate text-muted-foreground">{v.adv.title}</span>
-              {v.adv.kev && <Exploited />}
+            <CommandItem key={v.id} value={`vuln:${v.label} | ${v.id} ${v.title} ${v.packages.join(" ")}`} onSelect={go(`/findings/${encodeURIComponent(v.id)}`)}>
+              <ShieldAlert /><span className="font-medium whitespace-nowrap">{v.label}</span>
+              <span className="truncate text-muted-foreground">{v.title}</span>
+              {v.kev && <Exploited />}
             </CommandItem>
           ))}
         </CommandGroup>

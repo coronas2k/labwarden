@@ -1,9 +1,8 @@
 import { useEffect, useRef, useState, type ReactNode } from "react"
 import { Link } from "react-router"
-import { AppWindow, ArrowDown, ArrowUp, Check, ChevronDown, ChevronLeft, ChevronRight, CloudCog, Container, Copy, FileCode2, Hammer, Layers, Package, RotateCw, Search as SearchIcon, Server, SlidersHorizontal, TriangleAlert, X } from "lucide-react"
+import { ArrowDown, ArrowUp, Check, ChevronLeft, ChevronRight, CloudCog, Container, Copy, RotateCw, Search as SearchIcon, Server, SlidersHorizontal, TriangleAlert, X } from "lucide-react"
 import { Button } from "@/components/ui/button"
 import { Checkbox } from "@/components/ui/checkbox"
-import { DropdownMenu, DropdownMenuCheckboxItem, DropdownMenuContent, DropdownMenuTrigger } from "@/components/ui/dropdown-menu"
 import { Input } from "@/components/ui/input"
 import { Skeleton } from "@/components/ui/skeleton"
 import { Select as Root, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select"
@@ -11,9 +10,10 @@ import { Sheet, SheetContent, SheetDescription, SheetHeader, SheetTitle } from "
 import { toast } from "sonner"
 import { cn } from "@/lib/utils"
 import type { UseQueryResult } from "@tanstack/react-query"
-import type { HostStatus, List } from "@/lib/api"
-import { useModel, type Advisory, type Counts, type Finding, type FixKind, type Severity } from "@/lib/model"
-import { ago, copy, epss, exact, num } from "@/lib/format"
+import type { EOLInfo, HostStatus, List } from "@/lib/api"
+import type { Advisory, Counts, Severity } from "@/lib/model"
+import { useHosts } from "@/lib/queries"
+import { ago, copy, date, epss, exact, num } from "@/lib/format"
 
 /** Edge-to-edge architectural planes: crisp main canvas beside a warm-stone inspector (and optional filter rail). */
 export function Workspace({ head, children, panel, label, panelClass, bodyClass, rail, railLabel, railClass }: { head?: ReactNode; children: ReactNode; panel?: ReactNode; label?: string; panelClass?: string; bodyClass?: string; rail?: ReactNode; railLabel?: string; railClass?: string }) {
@@ -175,8 +175,16 @@ export const Health = ({ health, children }: { health: HostStatus; children?: Re
 export const KIND: Record<string, string> = { vm: "Linux machine", docker: "Docker host", central: "Registry scan", host: "Host" }
 const KIND_ICON: Record<string, typeof Server> = { vm: Server, docker: Container, central: CloudCog }
 export const KindIcon = ({ kind, className }: { kind: string; className?: string }) => { const I = KIND_ICON[kind] ?? Server; return <I role="img" aria-label={KIND[kind] ?? kind} className={cn("size-3.5 shrink-0 text-muted-foreground", className)} /> }
-const FIX_ICON: Record<FixKind, typeof Server> = { os: Package, app: FileCode2, binary: AppWindow, image: Layers, rebuild: Hammer }
-export const FixIcon = ({ kind, className }: { kind: FixKind; className?: string }) => { const I = FIX_ICON[kind]; return <I aria-hidden className={cn("size-3.5 shrink-0 text-muted-foreground", className)} /> }
+
+const eolMonth = (d: string) => date(d, { month: "short", year: "numeric" })
+export const EolText = ({ eol }: { eol?: EOLInfo }) =>
+  !eol?.eol_from ? (
+    <span className="text-muted-foreground">Not known</span>
+  ) : eol.state === "eol" ? (
+    <span className="font-medium text-critical">Ended {eolMonth(eol.eol_from)}</span>
+  ) : (
+    <span className={eol.state === "approaching" ? "font-medium text-foreground" : "text-muted-foreground"}>{eolMonth(eol.eol_from)}</span>
+  )
 
 export function CopyButton({ text, label, variant = "default", size = "default" }: { text: string; label: string; variant?: "default" | "outline"; size?: "default" | "sm" }) {
   const [done, setDone] = useState(false)
@@ -325,20 +333,6 @@ export function SortHead({ on, order = "desc", onClick, children, className }: {
 /** "3 h ago", with the exact time on hover. */
 export const When = ({ t }: { t: string | number | undefined }) => <time dateTime={t ? new Date(t).toISOString() : undefined} title={t ? exact(t) : undefined}>{ago(t)}</time>
 
-/** Severities, one or several. The value is a comma-separated list. */
-export function PickSeverity({ value, onChange }: { value: string; onChange: (v: string) => void }) {
-  const on = value.split(",").filter(Boolean)
-  const all: Severity[] = ["critical", "high", "medium", "low", "negligible", "unknown"]
-  return (
-    <DropdownMenu>
-      <DropdownMenuTrigger asChild><Button variant="outline" aria-label="Severity" className={cn("font-normal", on.length && "border-foreground/45 font-medium")}>{on.length ? on.map((s) => SEV[s as Severity] ?? s).join(", ") : "Any severity"}<ChevronDown className="text-muted-foreground" /></Button></DropdownMenuTrigger>
-      <DropdownMenuContent align="start" className="w-44">
-        {all.map((s) => <DropdownMenuCheckboxItem key={s} checked={on.includes(s)} onSelect={(e) => e.preventDefault()} onCheckedChange={(c) => onChange(all.filter((x) => (x === s ? c : on.includes(x))).join(","))}>{SEV[s]}</DropdownMenuCheckboxItem>)}
-      </DropdownMenuContent>
-    </DropdownMenu>
-  )
-}
-
 /** A filter set by a link, shown so it can be taken off. */
 export const Narrowed = ({ children, onClear }: { children: ReactNode; onClear: () => void }) => (
   <Button variant="outline" className="max-w-72 border-foreground/45" onClick={onClear}><span className="truncate">{children}</span><X aria-label="Remove this filter" /></Button>
@@ -368,9 +362,6 @@ export const VulnList = ({ vulns }: { vulns: Advisory[] }) => (
     ))}
   </ul>
 )
-
-/** Each vulnerability once, however many packages carry it. */
-export const advisories = (fs: Finding[]) => [...new Map(fs.map((f) => [f.adv.id, f.adv])).values()].sort((a, b) => Number(b.kev) - Number(a.kev) || b.epss - a.epss)
 
 /** Views of one page. They are links, so each can be opened and shared. */
 export const Views = ({ items, label }: { items: { to: string; label: string; count?: number; on: boolean }[]; label: string }) => (
@@ -453,7 +444,7 @@ export const SideSheet = ({ open, onOpenChange, title, children, side = "right" 
 )
 
 export function GroupPick({ value, onChange }: { value: string; onChange: (v: string) => void }) {
-  const { groups } = useModel()
+  const { groups } = useHosts()
   return groups.length > 1 ? <Pick label="Group" value={value || "any"} idle="any" onChange={(v) => onChange(v === "any" ? "" : v)} options={[["any", "Any group"], ...groups.map((g): [string, string] => [g, g])]} /> : null
 }
 
@@ -466,7 +457,7 @@ export const Empty = ({ icon, title, children, action }: { icon: ReactNode; titl
 )
 
 /** Long lists open on demand. */
-export function Capped({ vulns, at = 12 }: { vulns: ReturnType<typeof advisories>; at?: number }) {
+export function Capped({ vulns, at = 12 }: { vulns: Advisory[]; at?: number }) {
   const [all, setAll] = useState(false)
   return <><VulnList vulns={all ? vulns : vulns.slice(0, at)} />{!all && vulns.length > at && <Button variant="outline" size="sm" className="mt-2" onClick={() => setAll(true)}>Show {vulns.length - at} more</Button>}</>
 }

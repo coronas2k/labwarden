@@ -5,8 +5,7 @@ import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
 import { Label } from "@/components/ui/label"
 import { api, ApiError, type Me } from "@/lib/api"
-
-export const insecure = window.location.protocol === "http:" && !["localhost", "127.0.0.1", "[::1]"].includes(window.location.hostname)
+import { insecure } from "@/lib/model"
 
 class SessionCookieError extends Error {}
 

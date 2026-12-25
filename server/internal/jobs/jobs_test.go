@@ -1,6 +1,7 @@
 package jobs
 
 import (
+	"bytes"
 	"context"
 	"database/sql"
 	"errors"
@@ -26,15 +27,15 @@ import (
 	"github.com/coronas2k/labwarden/server/internal/store"
 )
 
-// fakeGrype has a current DB (see writeFakeDB) and answers every scan with the
-// fixture report.
+// fakeGrype has a current DB (see writeFakeDB), answers every scan with the
+// fixture report and logs it to $FAKE_REPORT.calls.
 const fakeGrype = `#!/bin/sh
 case "$1" in
-version) echo '{"version":"0.0.0-fake"}' ;;
+version) echo '{"version":"0.121.2"}' ;;
 db) case "$2" in
   check) echo '{"updateAvailable":false}' ;;
   esac ;;
-*) cat "$FAKE_REPORT" ;;
+*) echo "$1" >> "$FAKE_REPORT.calls"; cat "$FAKE_REPORT" ;;
 esac
 `
 
@@ -44,8 +45,9 @@ echo '{"artifacts":[],"source":{"type":"image"}}'
 `
 
 // writeFakeDB writes a current grype DB: the metadata the scanner reads
-// (db_metadata and import.json, as grype lays them out) and nothing else.
-func writeFakeDB(t *testing.T, cacheDir string) {
+// (db_metadata and import.json, as grype lays them out) and nothing else. It
+// returns the DB's build date.
+func writeFakeDB(t *testing.T, cacheDir string) time.Time {
 	t.Helper()
 	dir := filepath.Join(cacheDir, "6")
 	if err := os.MkdirAll(dir, 0o755); err != nil {
@@ -56,10 +58,10 @@ func writeFakeDB(t *testing.T, cacheDir string) {
 		t.Fatal(err)
 	}
 	defer db.Close()
-	built := time.Now().Add(-time.Hour).UTC().Format("2006-01-02 15:04:05-07:00")
+	built := time.Now().Add(-time.Hour).UTC()
 	for _, q := range []string{
 		"CREATE TABLE `db_metadata` (`build_timestamp` datetime NOT NULL,`model` integer NOT NULL,`revision` integer NOT NULL,`addition` integer NOT NULL)",
-		"INSERT INTO db_metadata VALUES ('" + built + "', 6, 1, 10)",
+		"INSERT INTO db_metadata VALUES ('" + built.Format("2006-01-02 15:04:05-07:00") + "', 6, 1, 10)",
 	} {
 		if _, err := db.Exec(q); err != nil {
 			t.Fatal(err)
@@ -68,12 +70,13 @@ func writeFakeDB(t *testing.T, cacheDir string) {
 	if err := os.WriteFile(filepath.Join(dir, "import.json"), []byte(`{"digest":"xxh64:0123456789abcdef"}`), 0o644); err != nil {
 		t.Fatal(err)
 	}
+	return built
 }
 
 func setup(t *testing.T, withDB bool, opts ...func(*Config)) (*Queue, *store.Store) {
 	t.Helper()
 	dir := t.TempDir()
-	writeFakeDB(t, filepath.Join(dir, "db"))
+	built := writeFakeDB(t, filepath.Join(dir, "db"))
 	bin := filepath.Join(dir, "grype")
 	if !withDB {
 		bin = filepath.Join(dir, "missing-grype")
@@ -84,7 +87,16 @@ func setup(t *testing.T, withDB bool, opts ...func(*Config)) (*Queue, *store.Sto
 	if err := os.WriteFile(filepath.Join(dir, "syft"), []byte(fakeSyft), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	report, _ := filepath.Abs("../grype/testdata/alpine312.json")
+	// The report names the DB it was made with, like grype's own.
+	raw, err := os.ReadFile("../grype/testdata/alpine312.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	report := filepath.Join(dir, "report.json")
+	raw = bytes.ReplaceAll(raw, []byte("2026-11-07T06:18:48Z"), []byte(built.Format(time.RFC3339)))
+	if err := os.WriteFile(report, raw, 0o644); err != nil {
+		t.Fatal(err)
+	}
 	t.Setenv("FAKE_REPORT", report)
 	t.Setenv("GRYPE_DB_CACHE_DIR", filepath.Join(dir, "db"))
 
@@ -217,6 +229,81 @@ func TestSubmittedSBOMIsMatchedAndKept(t *testing.T) {
 	sha, got, err := st.TargetSBOM(ctx, targetID)
 	if err != nil || len(sha) != 64 || got.Host != "vm1" || got.Target != "/" {
 		t.Fatalf("target sbom = %q %+v %v", sha, got, err)
+	}
+}
+
+// grypeRuns counts the scans fakeGrype has answered.
+func grypeRuns(t *testing.T) int {
+	t.Helper()
+	b, err := os.ReadFile(os.Getenv("FAKE_REPORT") + ".calls")
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		t.Fatal(err)
+	}
+	return strings.Count(string(b), "\n")
+}
+
+func TestUnchangedSBOMIsNotMatchedAgain(t *testing.T) {
+	q, st := setup(t, true)
+	ctx := t.Context()
+	match := func(target, sbom string, wantScans, wantGrype int) {
+		t.Helper()
+		sha, size, err := q.sboms.Put(strings.NewReader(sbom))
+		if err != nil {
+			t.Fatal(err)
+		}
+		m := store.IngestMeta{Host: "vm1", Kind: "vm", Target: target, RunID: "r", Source: "agent"}
+		job := &river.Job[MatchSBOMArgs]{JobRow: &rivertype.JobRow{}, Args: MatchSBOMArgs{Host: m.Host, Target: m.Target, SHA256: sha, Size: size, Meta: m}}
+		if err := (&matchSBOMWorker{q: q}).Work(ctx, job); err != nil {
+			t.Fatal(err)
+		}
+		l, err := st.ListScans(ctx, store.ScanFilter{}, store.Page{})
+		if err != nil || l.Total != wantScans {
+			t.Fatalf("scans = %+v, %v; want %d", l, err, wantScans)
+		}
+		if n := grypeRuns(t); n != wantGrype {
+			t.Fatalf("grype ran %d times, want %d", n, wantGrype)
+		}
+	}
+	match("/", `{"artifacts":[]}`, 1, 1)
+	match("/", `{"artifacts":[]}`, 2, 1) // recorded without grype
+	match("/", `{"artifacts": []}`, 3, 2)
+
+	// "Match again" and a new DB run grype on every SBOM, changed or not.
+	ids, err := st.LiveSBOMTargets(ctx)
+	if err != nil || len(ids) != 1 {
+		t.Fatalf("targets = %v, %v", ids, err)
+	}
+	job := &river.Job[RematchArgs]{JobRow: &rivertype.JobRow{}, Args: RematchArgs{TargetID: ids[0]}}
+	if err := (&rematchWorker{q: q}).Work(ctx, job); err != nil {
+		t.Fatal(err)
+	}
+	if n := grypeRuns(t); n != 3 {
+		t.Fatalf("grype ran %d times after a re-match, want 3", n)
+	}
+
+	// An upload that names no target is stored as "sbom".
+	match("", `{"artifacts":[]}`, 5, 4)
+	match("", `{"artifacts":[]}`, 6, 4)
+}
+
+func TestUnchangedCentralScanIsNotMatchedAgain(t *testing.T) {
+	q, st := setup(t, true)
+	ctx := t.Context()
+	c, err := st.CreateCentralTarget(ctx, store.CentralTarget{Ref: "alpine:3.20", HostName: "reg", IntervalMin: 60})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for range 2 {
+		if err := q.sc.ScanCentral(ctx, c.ID); err != nil {
+			t.Fatal(err)
+		}
+	}
+	l, err := st.ListScans(ctx, store.ScanFilter{}, store.Page{})
+	if err != nil || l.Total != 2 {
+		t.Fatalf("scans = %+v, %v; want 2", l, err)
+	}
+	if n := grypeRuns(t); n != 1 {
+		t.Fatalf("grype ran %d times, want 1", n)
 	}
 }
 

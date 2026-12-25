@@ -1,5 +1,20 @@
 # Changelog
 
+## [0.7.2](https://github.com/coronas2k/labwarden/compare/v0.7.1...v0.7.2) (2026-12-25)
+
+
+### Bug Fixes
+
+* never serve a partial Patch page after an interrupted database read ([#147](https://github.com/coronas2k/labwarden/issues/147)) ([e19bade](https://github.com/coronas2k/labwarden/commit/e19badea2cbe0f2fa52a71e47a4a16e9aa3d4b33))
+* stop the Patch page stalling on packages with thousands of findings ([#146](https://github.com/coronas2k/labwarden/issues/146)) ([8f93b5c](https://github.com/coronas2k/labwarden/commit/8f93b5c7ad798ef48213aa16ddbab82712102335))
+
+## [0.7.1](https://github.com/coronas2k/labwarden/compare/v0.7.0...v0.7.1) (2026-12-25)
+
+
+### Performance
+
+* move patch aggregation, findings facets, and pagination server-side ([#141](https://github.com/coronas2k/labwarden/issues/141)) ([af7fadd](https://github.com/coronas2k/labwarden/commit/af7fadde1126dd911102b3a4601b9da6ba9f1b5a))
+
 ## [0.7.0](https://github.com/coronas2k/labwarden/compare/v0.6.0...v0.7.0) (2026-12-24)
 
 

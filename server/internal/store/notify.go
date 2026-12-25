@@ -10,6 +10,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"strconv"
 	"strings"
 
 	"github.com/coronas2k/labwarden/server/internal/registry"
@@ -256,7 +257,7 @@ func (s *Store) DigestSummary(ctx context.Context, days int) (*DigestStats, erro
 		days = 1
 	}
 	out := &DigestStats{Days: days}
-	since := "-" + itoa(days) + " days"
+	since := "-" + strconv.Itoa(days) + " days"
 	err := s.r.QueryRowContext(ctx, `SELECT
 		(SELECT COALESCE(SUM(new_count),0) FROM scans WHERE received_at >= strftime('%Y-%m-%dT%H:%M:%SZ','now',?)),
 		(SELECT COALESCE(SUM(fixed_count),0) FROM scans WHERE received_at >= strftime('%Y-%m-%dT%H:%M:%SZ','now',?)),

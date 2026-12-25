@@ -1,6 +1,6 @@
 import { useMemo, useState, type ReactNode } from "react"
 import { Link, useParams, useSearchParams } from "react-router"
-import { useQuery } from "@tanstack/react-query"
+import { queryOptions, usePrefetchQuery, useQuery } from "@tanstack/react-query"
 import { Clock, ScanLine, ScrollText, X, type LucideIcon } from "lucide-react"
 import {
   Chip,
@@ -27,7 +27,8 @@ import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip
 import { useFilters, useMedia, usePaged } from "@/hooks"
 import { cn } from "@/lib/utils"
 import { api, type DailyStat, type EventRow, type List, type ScanRow } from "@/lib/api"
-import { useModel } from "@/lib/model"
+import { DAY } from "@/lib/model"
+import { useHosts } from "@/lib/queries"
 import { useSheet } from "@/lib/useSheet"
 import { ago, date, exact, num, plural, stamp, time } from "@/lib/format"
 
@@ -82,7 +83,6 @@ function ActivityRail({ on, children }: { on: ActivityView; children?: ReactNode
   )
 }
 
-const DAY = 86_400_000
 const MARKS = [24, 18, 12, 6, 0]
 
 // Pages of scans until one is older than a day.
@@ -134,15 +134,18 @@ function ProblemFeed({ rows }: { rows: (EventRow & { times: number; since: strin
   )
 }
 
+const dayScansQuery = queryOptions({ queryKey: ["scans", "day"], queryFn: lastDay, refetchInterval: 60_000 })
+
 function Day() {
-  const { hosts } = useModel()
   const [sp] = useSearchParams()
   const diff = useSheet("diff", ["scan"])
   const [scan, setScan] = useState<ScanRow | null>(null)
   const scanId = diff.open ? Number(sp.get("scan")) || null : null
   const desktop = useMedia("(min-width: 1024px)")
-  const scans = useQuery({ queryKey: ["scans", "day"], queryFn: lastDay, refetchInterval: 60_000 })
+  usePrefetchQuery(dayScansQuery)
   const errors = usePaged<EventRow>("/events", { level: "error,warn", page: 1, size: 500, sort: "ts", order: "desc" })
+  const { hosts } = useHosts()
+  const scans = useQuery(dayScansQuery)
   const failing = hosts.filter((h) => h.status === "failing")
   const silent = hosts.filter((h) => h.status === "stale")
   const at = (t: string) => 99 - ((Date.now() - Date.parse(t)) / DAY) * 98
@@ -454,7 +457,6 @@ const LOG_KEYS = ["q", "level", "source", "host", "run_id"]
 const LOG_FACET_KEYS = ["level", "source", "host"]
 
 function Logs() {
-  const { hosts } = useModel()
   const f = useFilters({ live: "1", order: "desc" })
   const [filtersOpen, setFiltersOpen] = useState(false)
   const live = f.get("live") === "1" && f.page === 1
@@ -467,6 +469,7 @@ function Logs() {
     { q: f.get("q"), level: f.get("level"), source: f.get("source"), host: f.get("host"), run_id: f.get("run_id"), page: f.page, size: 50, sort: "ts", order: f.get("order") },
     { live: live ? 5_000 : false },
   )
+  const { hosts } = useHosts()
 
   const hostOptions = useMemo(() => {
     const set = new Set<string>(hosts.map((h) => h.name))

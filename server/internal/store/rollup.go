@@ -1,6 +1,9 @@
 package store
 
-import "context"
+import (
+	"context"
+	"database/sql"
+)
 
 // Per-severity counts over a group of current findings, in Counts field order.
 const findingCountsSQL = `SUM(cf.severity='Critical'), SUM(cf.severity='High'), SUM(cf.severity='Medium'), SUM(cf.severity='Low'),
@@ -23,48 +26,73 @@ type HostVulnRow struct {
 	KEV       int     `json:"kev"`
 	MaxRisk   float64 `json:"max_risk"`
 	FirstSeen string  `json:"first_seen"`
+	LastSeen  string  `json:"last_seen"`
 	Counts
 }
 
 var vulnHostSorts = map[string]string{
 	"severity":   findingScoreSQL,
 	"host":       "cf.host_name",
+	"name":       "cf.host_name",
 	"group":      "cf.grp",
 	"critical":   "SUM(cf.severity='Critical')",
 	"high":       "SUM(cf.severity='High')",
 	"total":      "COUNT(*)",
+	"places":     "COUNT(*)",
 	"vulns":      "COUNT(DISTINCT cf.vuln_id)",
 	"risk":       "MAX(cf.risk)",
 	"first_seen": "MIN(cf.first_seen)",
+	"seen":       "MAX(cf.first_seen)",
 }
 
 // ListVulnHosts groups the filtered current findings by host.
 func (s *Store) ListVulnHosts(ctx context.Context, f FindingFilter, p Page) (*List[HostVulnRow], error) {
 	p.norm()
-	var w where
-	f.apply(&w)
-	base := ` FROM current_findings cf JOIN vulns v ON v.id = cf.vuln_id` + w.sql() + ` GROUP BY cf.host_id`
-	out := &List[HostVulnRow]{Items: []HostVulnRow{}, Page: p.Page, Size: p.Size}
-	if err := s.r.QueryRowContext(ctx, `SELECT COUNT(*) FROM (SELECT cf.host_id`+base+`)`, w.args...).Scan(&out.Total); err != nil {
+	tx, err := s.r.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+	if err != nil {
 		return nil, err
 	}
+	defer tx.Rollback()
+
+	out := &List[HostVulnRow]{Items: []HostVulnRow{}, Page: p.Page, Size: p.Size}
+	triaged, err := hasActiveTriage(ctx, tx)
+	if err != nil {
+		return nil, err
+	}
+	if !triaged && emptyWithoutTriage(f.Status) {
+		return out, nil
+	}
+
+	var w where
+	f.applyFor(&w, triaged)
+	base := ` FROM ` + cfView(triaged) + ` cf` + w.sql() + ` GROUP BY cf.host_id`
 	q := `SELECT cf.host_id, cf.host_name, cf.grp, cf.host_kind, COUNT(DISTINCT cf.vuln_id),
-	        COUNT(DISTINCT CASE WHEN cf.kev THEN cf.vuln_id END), MAX(cf.risk), MIN(cf.first_seen), ` + findingCountsSQL +
+	        COUNT(DISTINCT CASE WHEN cf.kev THEN cf.vuln_id END), MAX(cf.risk), MIN(cf.first_seen), MAX(cf.first_seen), ` +
+		findingCountsSQL + `, COUNT(*) OVER()` +
 		base + p.orderBy(vulnHostSorts, "severity", "cf.host_name, cf.host_id") + p.limit()
-	rows, err := s.r.QueryContext(ctx, q, w.args...)
+	rows, err := tx.QueryContext(ctx, q, w.args...)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
 	for rows.Next() {
 		var r HostVulnRow
-		dest := append([]any{&r.HostID, &r.HostName, &r.Group, &r.Kind, &r.Vulns, &r.KEV, &r.MaxRisk, &r.FirstSeen}, r.Counts.dest()...)
+		dest := append([]any{&r.HostID, &r.HostName, &r.Group, &r.Kind, &r.Vulns, &r.KEV, &r.MaxRisk, &r.FirstSeen, &r.LastSeen}, r.Counts.dest()...)
+		dest = append(dest, &out.Total)
 		if err := rows.Scan(dest...); err != nil {
 			return nil, err
 		}
 		out.Items = append(out.Items, r)
 	}
-	return out, rows.Err()
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	if len(out.Items) == 0 && p.Page > 1 { // past the last page: no row to carry the total
+		if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM (SELECT cf.host_id`+base+`)`, w.args...).Scan(&out.Total); err != nil {
+			return nil, err
+		}
+	}
+	return out, nil
 }
 
 // LocationRow is the filtered findings at one package path on one target.
@@ -79,35 +107,52 @@ type LocationRow struct {
 	KEV        int     `json:"kev"`
 	MaxRisk    float64 `json:"max_risk"`
 	FirstSeen  string  `json:"first_seen"`
+	LastSeen   string  `json:"last_seen"`
 	Counts
 }
 
 var locationSorts = map[string]string{
 	"severity":   findingScoreSQL,
 	"location":   "cf.location",
+	"file":       "cf.location",
 	"host":       "cf.host_name",
+	"name":       "cf.host_name",
 	"target":     "cf.target_name",
 	"total":      "COUNT(*)",
+	"places":     "COUNT(*)",
 	"vulns":      "COUNT(DISTINCT cf.vuln_id)",
 	"risk":       "MAX(cf.risk)",
 	"first_seen": "MIN(cf.first_seen)",
+	"seen":       "MAX(cf.first_seen)",
 }
 
 // ListVulnLocations groups the filtered current findings by target and
 // package path, so the same path in two images stays two rows.
 func (s *Store) ListVulnLocations(ctx context.Context, f FindingFilter, p Page) (*List[LocationRow], error) {
 	p.norm()
-	var w where
-	f.apply(&w)
-	base := ` FROM current_findings cf JOIN vulns v ON v.id = cf.vuln_id` + w.sql() + ` GROUP BY cf.target_id, cf.location`
-	out := &List[LocationRow]{Items: []LocationRow{}, Page: p.Page, Size: p.Size}
-	if err := s.r.QueryRowContext(ctx, `SELECT COUNT(*) FROM (SELECT cf.target_id`+base+`)`, w.args...).Scan(&out.Total); err != nil {
+	tx, err := s.r.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+	if err != nil {
 		return nil, err
 	}
+	defer tx.Rollback()
+
+	out := &List[LocationRow]{Items: []LocationRow{}, Page: p.Page, Size: p.Size}
+	triaged, err := hasActiveTriage(ctx, tx)
+	if err != nil {
+		return nil, err
+	}
+	if !triaged && emptyWithoutTriage(f.Status) {
+		return out, nil
+	}
+
+	var w where
+	f.applyFor(&w, triaged)
+	base := ` FROM ` + cfView(triaged) + ` cf` + w.sql() + ` GROUP BY cf.target_id, cf.location`
 	q := `SELECT cf.location, cf.host_id, cf.host_name, cf.target_id, cf.target_name, GROUP_CONCAT(DISTINCT cf.pkg_name),
-	        COUNT(DISTINCT cf.vuln_id), COUNT(DISTINCT CASE WHEN cf.kev THEN cf.vuln_id END), MAX(cf.risk), MIN(cf.first_seen), ` +
-		findingCountsSQL + base + p.orderBy(locationSorts, "severity", "cf.host_name, cf.target_id, cf.location") + p.limit()
-	rows, err := s.r.QueryContext(ctx, q, w.args...)
+	        COUNT(DISTINCT cf.vuln_id), COUNT(DISTINCT CASE WHEN cf.kev THEN cf.vuln_id END), MAX(cf.risk), MIN(cf.first_seen), MAX(cf.first_seen), ` +
+		findingCountsSQL + `, COUNT(*) OVER()` +
+		base + p.orderBy(locationSorts, "severity", "cf.host_name, cf.target_id, cf.location") + p.limit()
+	rows, err := tx.QueryContext(ctx, q, w.args...)
 	if err != nil {
 		return nil, err
 	}
@@ -115,13 +160,22 @@ func (s *Store) ListVulnLocations(ctx context.Context, f FindingFilter, p Page) 
 	for rows.Next() {
 		var r LocationRow
 		dest := append([]any{&r.Location, &r.HostID, &r.HostName, &r.TargetID, &r.TargetName, &r.Packages,
-			&r.Vulns, &r.KEV, &r.MaxRisk, &r.FirstSeen}, r.Counts.dest()...)
+			&r.Vulns, &r.KEV, &r.MaxRisk, &r.FirstSeen, &r.LastSeen}, r.Counts.dest()...)
+		dest = append(dest, &out.Total)
 		if err := rows.Scan(dest...); err != nil {
 			return nil, err
 		}
 		out.Items = append(out.Items, r)
 	}
-	return out, rows.Err()
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	if len(out.Items) == 0 && p.Page > 1 { // past the last page: no row to carry the total
+		if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM (SELECT cf.target_id`+base+`)`, w.args...).Scan(&out.Total); err != nil {
+			return nil, err
+		}
+	}
+	return out, nil
 }
 
 // Per-severity counts for a remediation group, aliased so ORDER BY tiebreaks
@@ -179,21 +233,38 @@ func (s *Store) ListVulnPackages(ctx context.Context, f FindingFilter, p Page) (
 	} else if f.Fix == "all" {
 		f.Fix = ""
 	}
-	var w where
-	f.apply(&w)
-	base := ` FROM current_findings cf JOIN vulns v ON v.id = cf.vuln_id` + w.sql() +
-		` GROUP BY cf.target_id, cf.pkg_name, cf.pkg_version, cf.pkg_type, cf.fix_versions`
-	out := &List[PackageRemediationRow]{Items: []PackageRemediationRow{}, Page: p.Page, Size: p.Size}
-	if err := s.r.QueryRowContext(ctx, `SELECT COUNT(*) FROM (SELECT cf.target_id`+base+`)`, w.args...).Scan(&out.Total); err != nil {
+	tx, err := s.r.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+	if err != nil {
 		return nil, err
 	}
-	q := `SELECT cf.target_id, cf.target_name, cf.host_id, cf.host_name, cf.grp,
-	        cf.pkg_name, cf.pkg_version, cf.pkg_type, cf.fix_versions,
-	        COUNT(DISTINCT cf.vuln_id) vulns, COUNT(*) findings,
-	        COUNT(DISTINCT CASE WHEN cf.kev=1 THEN cf.vuln_id END) kev,
-	        MAX(cf.risk) max_risk, ` + remediationScoreSQL + ` score, ` + remediationCountsSQL +
-		base + p.orderBy(remediationSorts, "severity", "kev DESC, critical DESC, high DESC, max_risk DESC, cf.pkg_name ASC") + p.limit()
-	rows, err := s.r.QueryContext(ctx, q, w.args...)
+	defer tx.Rollback()
+
+	out := &List[PackageRemediationRow]{Items: []PackageRemediationRow{}, Page: p.Page, Size: p.Size}
+	triaged, err := hasActiveTriage(ctx, tx)
+	if err != nil {
+		return nil, err
+	}
+	if !triaged && emptyWithoutTriage(f.Status) {
+		return out, nil
+	}
+
+	var w where
+	f.applyFor(&w, triaged)
+	base := ` FROM ` + cfView(triaged) + ` cf` + w.sql() +
+		` GROUP BY cf.target_id, cf.pkg_name, cf.pkg_version, cf.pkg_type, cf.fix_versions`
+	// Materialize grouped rows once and read COUNT(*) directly from the CTE
+	// instead of COUNT(*) OVER(), which would buffer all ~10k groups a second
+	// time before ORDER BY ... LIMIT.
+	q := `WITH g AS MATERIALIZED (
+		SELECT cf.target_id, cf.target_name, cf.host_id, cf.host_name, cf.grp,
+		       cf.pkg_name, cf.pkg_version, cf.pkg_type, cf.fix_versions,
+		       COUNT(DISTINCT cf.vuln_id) vulns, COUNT(*) findings,
+		       COUNT(DISTINCT CASE WHEN cf.kev=1 THEN cf.vuln_id END) kev,
+		       MAX(cf.risk) max_risk, ` + remediationScoreSQL + ` score, ` + remediationCountsSQL +
+		base + `)
+	SELECT cf.*, (SELECT COUNT(*) FROM g) FROM g cf` +
+		p.orderBy(remediationSorts, "severity", "kev DESC, critical DESC, high DESC, max_risk DESC, cf.pkg_name ASC") + p.limit()
+	rows, err := tx.QueryContext(ctx, q, w.args...)
 	if err != nil {
 		return nil, err
 	}
@@ -203,10 +274,19 @@ func (s *Store) ListVulnPackages(ctx context.Context, f FindingFilter, p Page) (
 		dest := append([]any{&r.TargetID, &r.TargetName, &r.HostID, &r.HostName, &r.Group,
 			&r.PkgName, &r.PkgVersion, &r.PkgType, &r.FixVersions,
 			&r.Vulns, &r.Findings, &r.KEV, &r.MaxRisk, &r.Score}, r.Counts.dest()...)
+		dest = append(dest, &out.Total)
 		if err := rows.Scan(dest...); err != nil {
 			return nil, err
 		}
 		out.Items = append(out.Items, r)
 	}
-	return out, rows.Err()
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	if len(out.Items) == 0 && p.Page > 1 { // past the last page: no row to carry the total
+		if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM (SELECT cf.target_id`+base+`)`, w.args...).Scan(&out.Total); err != nil {
+			return nil, err
+		}
+	}
+	return out, nil
 }

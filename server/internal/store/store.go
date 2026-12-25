@@ -25,9 +25,24 @@ type Store struct {
 	dailyDirty    atomic.Bool
 	dailyMu       sync.Mutex
 	notifyEnabled atomic.Bool
+	gen           atomic.Uint64
+	deadlineMu    sync.Mutex
+	deadlineGen   uint64
+	nextDeadline  time.Time
+	summaryCache  cached[*Summary]
+	metricsCache  cached[*MetricsSnapshot]
+	patchCache    cached[*patchSnapshot]
+	appStayCache  cached[map[string][]string]
+	facetsCache   cached[*facetsSnapshot]
 
 	onIngest func(IngestMeta, *IngestResult)
 }
+
+// DataVersion returns a monotonic counter bumped whenever dashboard-visible
+// data changes in the store.
+func (s *Store) DataVersion() uint64 { return s.gen.Load() }
+
+func (s *Store) bumpGen() { s.gen.Add(1) }
 
 // SetNotificationsEnabled controls whether IngestReport writes fresh findings
 // to notify_pending. Enabled by default; main sets it from the notifier config.
@@ -75,13 +90,14 @@ func sqliteDSN(path string, readOnly bool) (string, error) {
 	if readOnly {
 		q.Set("mode", "ro")
 		q.Set("_query_only", "1")
-		q.Add("_pragma", "cache_size(-8000)")
+		q.Add("_pragma", "cache_size(-32000)")
 	} else {
 		q.Set("_journal_mode", "WAL")
 		q.Set("_foreign_keys", "1")
 		q.Set("_synchronous", "NORMAL")
 		q.Set("_txlock", "immediate")
 		q.Add("_pragma", "cache_size(-16000)")
+		q.Add("_pragma", "journal_size_limit(67108864)")
 	}
 	u := url.URL{Scheme: "file", Path: filepath.ToSlash(abs), RawQuery: q.Encode()}
 	return u.String(), nil
@@ -121,8 +137,11 @@ func Open(path string) (*Store, error) {
 		w.Close()
 		return nil, err
 	}
-	r.SetMaxOpenConns(8)
-	r.SetMaxIdleConns(8)
+	r.SetMaxOpenConns(4)
+	r.SetMaxIdleConns(4)
+	// A connection plans with the statistics it read when it opened: replace the
+	// readers now and then, so that they notice newer ones.
+	r.SetConnMaxLifetime(time.Hour)
 	if err := r.Ping(); err != nil {
 		r.Close()
 		w.Close()
@@ -130,6 +149,7 @@ func Open(path string) (*Store, error) {
 	}
 	st := &Store{path: absPath, w: w, r: r}
 	st.notifyEnabled.Store(true)
+	st.gen.Store(1)
 	return st, nil
 }
 

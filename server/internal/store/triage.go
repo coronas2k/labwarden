@@ -22,21 +22,23 @@ type TriageScope struct {
 
 // TriageRule is one row of triage_rules with its resolved labels.
 type TriageRule struct {
-	ID         int64  `json:"id"`
-	VulnID     string `json:"vuln_id"`
-	Severity   string `json:"severity"`
-	KEV        bool   `json:"kev"`
-	Scope      string `json:"scope"`
-	HostID     int64  `json:"host_id"`
-	TargetID   int64  `json:"target_id"`
-	Group      string `json:"group"`
-	ScopeLabel string `json:"scope_label"`
-	Status     string `json:"status"`
-	Note       string `json:"note"`
-	ExpiresAt  string `json:"expires_at"`
-	Expired    bool   `json:"expired"`
-	CreatedAt  string `json:"created_at"`
-	UpdatedAt  string `json:"updated_at"`
+	ID          int64  `json:"id"`
+	VulnID      string `json:"vuln_id"`
+	Description string `json:"description,omitempty"`
+	Aliases     string `json:"aliases,omitempty"`
+	Severity    string `json:"severity"`
+	KEV         bool   `json:"kev"`
+	Scope       string `json:"scope"`
+	HostID      int64  `json:"host_id"`
+	TargetID    int64  `json:"target_id"`
+	Group       string `json:"group"`
+	ScopeLabel  string `json:"scope_label"`
+	Status      string `json:"status"`
+	Note        string `json:"note"`
+	ExpiresAt   string `json:"expires_at"`
+	Expired     bool   `json:"expired"`
+	CreatedAt   string `json:"created_at"`
+	UpdatedAt   string `json:"updated_at"`
 }
 
 // TriageFilter narrows the triage rules list. Empty values match anything.
@@ -144,6 +146,24 @@ func validTriage(ctx context.Context, q sqler, sc TriageScope, status, expiresAt
 // activeNow matches triage rules that are currently in effect.
 const activeNow = `(expires_at IS NULL OR expires_at > strftime('%Y-%m-%dT%H:%M:%SZ','now'))`
 
+// activeFindingSQL returns a SQL predicate matching findings (alias f) whose
+// effective triage status for (targetCol, hostCol, grpCol) is 'open' or
+// 'acknowledged'. It mirrors the precedence in the current_findings view
+// (migration 17) for queries that read findings directly with INDEXED BY;
+// keep both in sync if precedence changes. triage_rules_vuln must stay.
+func activeFindingSQL(targetCol, hostCol, grpCol string) string {
+	return `(f.vuln_id NOT IN (SELECT a.vuln_id FROM triage_rules a WHERE ` + activeNow + `)
+	    OR COALESCE((
+	      SELECT r.status FROM triage_rules r INDEXED BY triage_rules_vuln
+	      WHERE r.vuln_id = f.vuln_id AND ` + activeNow + ` AND (
+	           (r.scope = 'target' AND r.target_id = ` + targetCol + ` AND r.host_id = 0           AND r.grp = '')
+	        OR (r.scope = 'host'   AND r.target_id = 0            AND r.host_id = ` + hostCol + ` AND r.grp = '')
+	        OR (r.scope = 'group'  AND r.target_id = 0            AND r.host_id = 0           AND r.grp = ` + grpCol + `)
+	        OR (r.scope = 'global' AND r.target_id = 0            AND r.host_id = 0           AND r.grp = ''))
+	      ORDER BY CASE r.scope WHEN 'target' THEN 0 WHEN 'host' THEN 1 WHEN 'group' THEN 2 ELSE 3 END
+	      LIMIT 1), 'open') IN ('open','acknowledged'))`
+}
+
 // broaderRule reports whether an active non-"open" rule on a broader scope
 // covers sc: reopening (status "open" with no note) then writes an explicit
 // override instead of just deleting the narrower rule.
@@ -221,6 +241,7 @@ func (s *Store) SetTriageRule(ctx context.Context, vulnID string, sc TriageScope
 		return err
 	}
 	s.markDailyDirty()
+	s.bumpGen()
 	return nil
 }
 
@@ -273,10 +294,11 @@ func (s *Store) BulkSetTriage(ctx context.Context, vulnIDs []string, sc TriageSc
 		return 0, skipped, err
 	}
 	s.markDailyDirty()
+	s.bumpGen()
 	return applied, skipped, nil
 }
 
-const triageRuleCols = `r.id, r.vuln_id, COALESCE(v.severity,''), COALESCE(v.kev,0), r.scope, r.host_id, r.target_id, r.grp,
+const triageRuleCols = `r.id, r.vuln_id, COALESCE(substr(v.description,1,300),''), COALESCE(v.aliases,''), COALESCE(v.severity,''), COALESCE(v.kev,0), r.scope, r.host_id, r.target_id, r.grp,
 	CASE r.scope
 		WHEN 'global' THEN 'All hosts'
 		WHEN 'group'  THEN 'Group: ' || r.grp
@@ -349,7 +371,7 @@ func (s *Store) ListTriageRules(ctx context.Context, f TriageFilter, p Page) (*L
 	defer rows.Close()
 	for rows.Next() {
 		var r TriageRule
-		if err := rows.Scan(&r.ID, &r.VulnID, &r.Severity, &r.KEV, &r.Scope, &r.HostID, &r.TargetID, &r.Group,
+		if err := rows.Scan(&r.ID, &r.VulnID, &r.Description, &r.Aliases, &r.Severity, &r.KEV, &r.Scope, &r.HostID, &r.TargetID, &r.Group,
 			&r.ScopeLabel, &r.Status, &r.Note, &r.ExpiresAt, &r.Expired, &r.CreatedAt, &r.UpdatedAt); err != nil {
 			return nil, err
 		}
@@ -369,7 +391,7 @@ func (s *Store) VulnTriageRules(ctx context.Context, vulnID string) ([]TriageRul
 	out := []TriageRule{}
 	for rows.Next() {
 		var r TriageRule
-		if err := rows.Scan(&r.ID, &r.VulnID, &r.Severity, &r.KEV, &r.Scope, &r.HostID, &r.TargetID, &r.Group,
+		if err := rows.Scan(&r.ID, &r.VulnID, &r.Description, &r.Aliases, &r.Severity, &r.KEV, &r.Scope, &r.HostID, &r.TargetID, &r.Group,
 			&r.ScopeLabel, &r.Status, &r.Note, &r.ExpiresAt, &r.Expired, &r.CreatedAt, &r.UpdatedAt); err != nil {
 			return nil, err
 		}
@@ -388,6 +410,7 @@ func (s *Store) DeleteTriageRule(ctx context.Context, id int64) error {
 		return ErrNotFound
 	}
 	s.markDailyDirty()
+	s.bumpGen()
 	return nil
 }
 
@@ -434,5 +457,9 @@ func (s *Store) PruneExpiredTriage(ctx context.Context, olderThanDays int) (int6
 	if err != nil {
 		return 0, err
 	}
-	return res.RowsAffected()
+	n, err := res.RowsAffected()
+	if err == nil && n > 0 {
+		s.bumpGen()
+	}
+	return n, err
 }

@@ -405,13 +405,13 @@ func TestIngestSBOMQueuesWithBackpressure(t *testing.T) {
 }
 
 func TestCapReaderFailsInsteadOfTruncating(t *testing.T) {
-	r := &capReader{r: strings.NewReader("0123456789"), n: 5}
+	r := sboms.NewBoundedReader(strings.NewReader("0123456789"), 5, &http.MaxBytesError{})
 	_, err := io.ReadAll(r)
 	var mbe *http.MaxBytesError
 	if !errors.As(err, &mbe) {
 		t.Fatalf("err = %v, want MaxBytesError", err)
 	}
-	got, err := io.ReadAll(&capReader{r: strings.NewReader("01234"), n: 5})
+	got, err := io.ReadAll(sboms.NewBoundedReader(strings.NewReader("01234"), 5, &http.MaxBytesError{}))
 	if err != nil || string(got) != "01234" {
 		t.Fatalf("at the limit: %q, %v", got, err)
 	}
@@ -996,7 +996,7 @@ func TestAPITokenScope(t *testing.T) {
 	}
 
 	// A vxr_ token reads the GET allowlist.
-	for _, p := range []string{"/summary", "/vulnerabilities", "/findings/by-package", "/hosts", "/images", "/scans", "/triage"} {
+	for _, p := range []string{"/summary", "/patch", "/findings/facets", "/vulnerabilities", "/findings/by-package", "/hosts", "/images", "/scans", "/triage"} {
 		if code := get(plain, p); code != http.StatusOK {
 			t.Errorf("GET %s with api token: status %d, want 200", p, code)
 		}
@@ -1642,5 +1642,326 @@ func TestRepeatedGroupFilterPreservesCommas(t *testing.T) {
 	csvText := string(body)
 	if !strings.Contains(csvText, `"prod,east"`) || !strings.Contains(csvText, ",lab,") || strings.Contains(csvText, ",staging,") {
 		t.Fatalf("export.csv did not match repeated comma+lab groups: %s", csvText)
+	}
+}
+
+func TestDataVersionETagGzipAndCanceledStoreErr(t *testing.T) {
+	ts, st := newTestServer(t)
+	c := login(t, ts, testPassword)
+
+	// /system exposes data_version and advances after mutations.
+	var sys1 struct {
+		DataVersion uint64 `json:"data_version"`
+	}
+	if code := getJSON(t, c, ts.URL+"/api/v1/system", &sys1); code != http.StatusOK || sys1.DataVersion == 0 {
+		t.Fatalf("system data_version: status=%d version=%d", code, sys1.DataVersion)
+	}
+
+	// /summary emits ETag and returns 304 on matching If-None-Match.
+	resp, err := c.Get(ts.URL + "/api/v1/summary")
+	if err != nil {
+		t.Fatal(err)
+	}
+	etag1 := resp.Header.Get("ETag")
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusOK || etag1 == "" {
+		t.Fatalf("summary: status=%d etag=%q", resp.StatusCode, etag1)
+	}
+
+	req304, _ := http.NewRequest(http.MethodGet, ts.URL+"/api/v1/summary", nil)
+	req304.Header.Set("If-None-Match", etag1)
+	resp304, err := c.Do(req304)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp304.Body.Close()
+	if resp304.StatusCode != http.StatusNotModified {
+		t.Fatalf("If-None-Match status = %d, want 304", resp304.StatusCode)
+	}
+
+	// Ingest advances data_version and invalidates the previous ETag.
+	rep, err := grype.Parse(bytes.NewReader(fixture(t)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.IngestReport(context.Background(), store.IngestMeta{
+		Host: "etag-host", Kind: "vm", Group: "prod", Target: "/", RunID: "r1", Source: "agent",
+	}, rep); err != nil {
+		t.Fatal(err)
+	}
+	var sys2 struct {
+		DataVersion uint64 `json:"data_version"`
+	}
+	if code := getJSON(t, c, ts.URL+"/api/v1/system", &sys2); code != http.StatusOK || sys2.DataVersion <= sys1.DataVersion {
+		t.Fatalf("system data_version after ingest: status=%d v1=%d v2=%d", code, sys1.DataVersion, sys2.DataVersion)
+	}
+	req200, _ := http.NewRequest(http.MethodGet, ts.URL+"/api/v1/summary", nil)
+	req200.Header.Set("If-None-Match", etag1)
+	resp200, err := c.Do(req200)
+	if err != nil {
+		t.Fatal(err)
+	}
+	etag2 := resp200.Header.Get("ETag")
+	resp200.Body.Close()
+	if resp200.StatusCode != http.StatusOK || etag2 == etag1 {
+		t.Fatalf("summary after mutation: status=%d etag1=%q etag2=%q", resp200.StatusCode, etag1, etag2)
+	}
+
+	// JSON responses compress when Accept-Encoding: gzip is requested.
+	tr := &http.Transport{DisableCompression: true}
+	defer tr.CloseIdleConnections()
+	rawClient := &http.Client{Transport: tr, Jar: c.Jar}
+	gzReq, _ := http.NewRequest(http.MethodGet, ts.URL+"/api/v1/findings", nil)
+	gzReq.Header.Set("Accept-Encoding", "gzip")
+	gzResp, err := rawClient.Do(gzReq)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer gzResp.Body.Close()
+	if got := gzResp.Header.Get("Content-Encoding"); got != "gzip" {
+		t.Fatalf("Content-Encoding = %q, want gzip", got)
+	}
+	gr, err := gzip.NewReader(gzResp.Body)
+	if err != nil {
+		t.Fatalf("gzip reader: %v", err)
+	}
+	defer gr.Close()
+	var findings struct {
+		Total int `json:"total"`
+	}
+	if err := json.NewDecoder(gr).Decode(&findings); err != nil || findings.Total == 0 {
+		t.Fatalf("decode gzipped findings: total=%d err=%v", findings.Total, err)
+	}
+
+	// storeErr treats context.Canceled silently (499, no error log).
+	var logBuf bytes.Buffer
+	srv := &Server{log: slog.New(slog.NewTextHandler(&logBuf, nil))}
+	rec := httptest.NewRecorder()
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	r := httptest.NewRequest(http.MethodGet, "/api/v1/findings", nil).WithContext(ctx)
+	srv.storeErr(rec, r, context.Canceled)
+	if rec.Code != 499 {
+		t.Fatalf("storeErr(context.Canceled) status = %d, want 499", rec.Code)
+	}
+	if logBuf.Len() != 0 {
+		t.Fatalf("storeErr(context.Canceled) logged unexpected output: %s", logBuf.String())
+	}
+}
+
+func TestPatchEndpoints(t *testing.T) {
+	ts, st := newTestServer(t)
+	rep, err := grype.Parse(bytes.NewReader(fixture(t)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	res, err := st.IngestReport(context.Background(), store.IngestMeta{
+		Host: "patch-host", Kind: "vm", Group: "prod", Target: "/", RunID: "r1", Source: "agent",
+	}, rep)
+	if err != nil {
+		t.Fatal(err)
+	}
+	c := login(t, ts, testPassword)
+
+	// GET /api/v1/patch returns fixes, blocks, summary, and ETag.
+	resp, err := c.Get(ts.URL + "/api/v1/patch")
+	if err != nil {
+		t.Fatal(err)
+	}
+	etag := resp.Header.Get("ETag")
+	var patch store.PatchResponse
+	if err := json.NewDecoder(resp.Body).Decode(&patch); err != nil {
+		resp.Body.Close()
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusOK || etag == "" || patch.Summary.Active == 0 || len(patch.Fixes) == 0 {
+		t.Fatalf("GET /patch: status=%d etag=%q summary=%+v fixes=%d", resp.StatusCode, etag, patch.Summary, len(patch.Fixes))
+	}
+
+	// If-None-Match -> 304.
+	req304, _ := http.NewRequest(http.MethodGet, ts.URL+"/api/v1/patch", nil)
+	req304.Header.Set("If-None-Match", etag)
+	resp304, err := c.Do(req304)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp304.Body.Close()
+	if resp304.StatusCode != http.StatusNotModified {
+		t.Fatalf("GET /patch If-None-Match = %d, want 304", resp304.StatusCode)
+	}
+
+	// Host-scoped /patch returns waiting_vulns array and filters fixes.
+	var hostPatch store.PatchResponse
+	if code := getJSON(t, c, fmt.Sprintf("%s/api/v1/patch?host_id=%d", ts.URL, res.HostID), &hostPatch); code != http.StatusOK || len(hostPatch.Fixes) == 0 {
+		t.Fatalf("GET /patch?host_id: status=%d fixes=%d", code, len(hostPatch.Fixes))
+	}
+
+	// GET /api/v1/patch/advisories returns advisories for a fix ID and 400/404 for invalid/missing IDs.
+	var advs store.PatchAdvisoriesResponse
+	advURL := ts.URL + "/api/v1/patch/advisories?id=" + url.QueryEscape(patch.Fixes[0].ID)
+	if code := getJSON(t, c, advURL, &advs); code != http.StatusOK || len(advs.Advisories) == 0 {
+		t.Fatalf("GET /patch/advisories: status=%d count=%d", code, len(advs.Advisories))
+	}
+	if code := getJSON(t, c, ts.URL+"/api/v1/patch/advisories", &advs); code != http.StatusBadRequest {
+		t.Fatalf("GET /patch/advisories without id = %d, want 400", code)
+	}
+	if code := getJSON(t, c, ts.URL+"/api/v1/patch/advisories?id=nonexistent", &advs); code != http.StatusNotFound {
+		t.Fatalf("GET /patch/advisories missing id = %d, want 404", code)
+	}
+}
+
+func TestFindingsFacetsAndVulnDetailEndpoint(t *testing.T) {
+	ts, st := newTestServer(t)
+	rep, err := grype.Parse(bytes.NewReader(fixture(t)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.IngestReport(context.Background(), store.IngestMeta{
+		Host: "facet-host", Kind: "vm", Group: "prod", Target: "/", RunID: "r1", Source: "agent",
+	}, rep); err != nil {
+		t.Fatal(err)
+	}
+	c := login(t, ts, testPassword)
+
+	// GET /api/v1/findings/facets returns queues, facets, and ETag.
+	resp, err := c.Get(ts.URL + "/api/v1/findings/facets?status=active")
+	if err != nil {
+		t.Fatal(err)
+	}
+	etag := resp.Header.Get("ETag")
+	var facets store.FindingsFacets
+	if err := json.NewDecoder(resp.Body).Decode(&facets); err != nil {
+		resp.Body.Close()
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusOK || etag == "" || facets.TotalVulns == 0 || facets.Queues.Needs == 0 {
+		t.Fatalf("GET /findings/facets: status=%d etag=%q facets=%+v", resp.StatusCode, etag, facets)
+	}
+
+	// If-None-Match -> 304.
+	req304, _ := http.NewRequest(http.MethodGet, ts.URL+"/api/v1/findings/facets?status=active", nil)
+	req304.Header.Set("If-None-Match", etag)
+	resp304, err := c.Do(req304)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp304.Body.Close()
+	if resp304.StatusCode != http.StatusNotModified {
+		t.Fatalf("GET /findings/facets If-None-Match = %d, want 304", resp304.StatusCode)
+	}
+
+	// GET /api/v1/vulnerabilities/{id} includes fix_ids and affected rows.
+	var vl store.List[store.VulnRow]
+	if code := getJSON(t, c, ts.URL+"/api/v1/vulnerabilities?fix=fixed&size=5", &vl); code != http.StatusOK || len(vl.Items) == 0 {
+		t.Fatalf("GET /vulnerabilities?fix=fixed: status=%d count=%d", code, len(vl.Items))
+	}
+	var detail struct {
+		Vulnerability   store.VulnDetail        `json:"vulnerability"`
+		Affected        []store.FindingRow      `json:"affected"`
+		Hosts           []store.VulnScopeHost   `json:"hosts"`
+		Targets         []store.VulnScopeTarget `json:"targets"`
+		ActiveCount     int                     `json:"active_count"`
+		EffectiveStatus string                  `json:"effective_status"`
+		FixIDs          []string                `json:"fix_ids"`
+		StayFixIDs      []string                `json:"stay_fix_ids"`
+		StuckCount      int                     `json:"stuck_count"`
+		StuckPackages   []string                `json:"stuck_packages"`
+	}
+	if code := getJSON(t, c, ts.URL+"/api/v1/vulnerabilities/"+url.PathEscape(vl.Items[0].ID), &detail); code != http.StatusOK {
+		t.Fatalf("GET /vulnerabilities/%s = %d, want 200", vl.Items[0].ID, code)
+	}
+	if len(detail.Affected) == 0 || len(detail.FixIDs) == 0 || len(detail.Hosts) != 1 || detail.ActiveCount == 0 || detail.EffectiveStatus != "open" {
+		t.Fatalf("expected affected, hosts, active_count, effective_status, and fix_ids on detail: %+v", detail)
+	}
+
+	// GET /api/v1/vulnerabilities/scopes returns affected hosts/targets and works with a read-only vxr_ token.
+	_, rawTok, err := st.CreateAPIToken(context.Background(), "scopes-ro", 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	reqScopes, _ := http.NewRequest(http.MethodGet, ts.URL+"/api/v1/vulnerabilities/scopes?id="+url.QueryEscape(vl.Items[0].ID), nil)
+	reqScopes.Header.Set("Authorization", "Bearer "+rawTok)
+	respScopes, err := http.DefaultClient.Do(reqScopes)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var scopes store.VulnScopes
+	if err := json.NewDecoder(respScopes.Body).Decode(&scopes); err != nil {
+		respScopes.Body.Close()
+		t.Fatal(err)
+	}
+	respScopes.Body.Close()
+	if respScopes.StatusCode != http.StatusOK || len(scopes.Hosts) != 1 || scopes.Hosts[0].Name != "facet-host" {
+		t.Fatalf("GET /vulnerabilities/scopes (vxr_): status=%d scopes=%+v", respScopes.StatusCode, scopes)
+	}
+
+	// Rejects >200 IDs with 400.
+	q := url.Values{}
+	for i := 0; i < 201; i++ {
+		q.Add("id", fmt.Sprintf("CVE-2026-%04d", i))
+	}
+	if code := getJSON(t, c, ts.URL+"/api/v1/vulnerabilities/scopes?"+q.Encode(), &scopes); code != http.StatusBadRequest {
+		t.Fatalf("GET /vulnerabilities/scopes (>200 ids) = %d, want 400", code)
+	}
+}
+
+func TestETagNotStaleAfterTriageExpiry(t *testing.T) {
+	ts, st := newTestServer(t)
+	rep, err := grype.Parse(bytes.NewReader(fixture(t)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.IngestReport(context.Background(), store.IngestMeta{
+		Host: "exp-host", Kind: "vm", Group: "prod", Target: "/", RunID: "r1", Source: "agent",
+	}, rep); err != nil {
+		t.Fatal(err)
+	}
+	c := login(t, ts, testPassword)
+
+	var vl store.List[store.VulnRow]
+	if code := getJSON(t, c, ts.URL+"/api/v1/vulnerabilities?size=1", &vl); code != http.StatusOK || len(vl.Items) == 0 {
+		t.Fatalf("GET /vulnerabilities = %d, len=%d", code, len(vl.Items))
+	}
+	vid := vl.Items[0].ID
+
+	// Add a triage rule that expires in 2 seconds (UTC RFC3339 whole second).
+	expAt := time.Now().UTC().Truncate(time.Second).Add(2 * time.Second)
+	if err := st.SetTriageRule(context.Background(), vid, store.TriageScope{Scope: "global"}, "ignored", "short", expAt.Format(time.RFC3339)); err != nil {
+		t.Fatal(err)
+	}
+
+	// Fetch /summary while rule is active and record ETag.
+	resp1, err := c.Get(ts.URL + "/api/v1/summary")
+	if err != nil {
+		t.Fatal(err)
+	}
+	etag1 := resp1.Header.Get("ETag")
+	var sum1 store.Summary
+	_ = json.NewDecoder(resp1.Body).Decode(&sum1)
+	resp1.Body.Close()
+	if resp1.StatusCode != http.StatusOK || etag1 == "" {
+		t.Fatalf("initial GET /summary: status=%d etag=%q", resp1.StatusCode, etag1)
+	}
+
+	// Wait until after the rule expires.
+	time.Sleep(time.Until(expAt) + 200*time.Millisecond)
+
+	// Re-fetching with the old ETag must return 200 (not stale 304) with updated counts.
+	req2, _ := http.NewRequest(http.MethodGet, ts.URL+"/api/v1/summary", nil)
+	req2.Header.Set("If-None-Match", etag1)
+	resp2, err := c.Do(req2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var sum2 store.Summary
+	_ = json.NewDecoder(resp2.Body).Decode(&sum2)
+	resp2.Body.Close()
+	if resp2.StatusCode != http.StatusOK {
+		t.Fatalf("GET /summary after triage expiry with old ETag = %d, want 200", resp2.StatusCode)
+	}
+	if sum2.Findings.Total <= sum1.Findings.Total {
+		t.Fatalf("expected finding count to rise after triage expiry: before=%d after=%d", sum1.Findings.Total, sum2.Findings.Total)
 	}
 }
