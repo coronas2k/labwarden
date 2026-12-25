@@ -231,7 +231,7 @@ const imageGroupSQL = `SELECT ci.repository, ci.registry, ci.tag, ci.pinned_dige
 // full ANALYZE statistics exist; findings_scan_key and triage_rules_vuln must
 // therefore stay. The %s takes the same WHERE clause as imageGroupSQL. Column
 // letters match the Counts field order.
-const imageVulnSQL = `WITH gt AS MATERIALIZED (
+var imageVulnSQL = `WITH gt AS MATERIALIZED (
 	SELECT repository, tag, pinned_digest, gkey, target_id, scan_id, host_id, grp,
 		DENSE_RANK() OVER (ORDER BY repository, tag, pinned_digest, gkey) gid,
 		COUNT(*) OVER (PARTITION BY repository, tag, pinned_digest, gkey) = 1
@@ -294,16 +294,7 @@ FROM (
 	FROM gt
 	CROSS JOIN findings f INDEXED BY findings_scan_key ON f.scan_id = gt.scan_id AND f.is_current = 1
 	WHERE NOT gt.use_rollup
-	  AND (f.vuln_id NOT IN (SELECT a.vuln_id FROM triage_rules a WHERE ` + activeNow + `)
-	    OR COALESCE((
-	      SELECT r.status FROM triage_rules r INDEXED BY triage_rules_vuln
-	      WHERE r.vuln_id = f.vuln_id AND ` + activeNow + ` AND (
-	           (r.scope = 'target' AND r.target_id = gt.target_id AND r.host_id = 0          AND r.grp = '')
-	        OR (r.scope = 'host'   AND r.target_id = 0            AND r.host_id = gt.host_id AND r.grp = '')
-	        OR (r.scope = 'group'  AND r.target_id = 0            AND r.host_id = 0          AND r.grp = gt.grp)
-	        OR (r.scope = 'global' AND r.target_id = 0            AND r.host_id = 0          AND r.grp = ''))
-	      ORDER BY CASE r.scope WHEN 'target' THEN 0 WHEN 'host' THEN 1 WHEN 'group' THEN 2 ELSE 3 END
-	      LIMIT 1), 'open') IN ('open','acknowledged'))
+	  AND ` + activeFindingSQL("gt.target_id", "gt.host_id", "gt.grp") + `
 	GROUP BY gt.gid, f.vuln_id, f.pkg_name, f.pkg_type, f.location
 )
 GROUP BY gid`

@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"math"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -464,14 +465,16 @@ func TestPackageInventory(t *testing.T) {
 func TestPackageExactLookupPlan(t *testing.T) {
 	s := openTest(t)
 	q, args := (PackageFilter{Name: "lib", Version: "1"}).inventorySQL()
-	rows, err := s.r.QueryContext(t.Context(), `EXPLAIN QUERY PLAN `+q+packageCountsSQL+`
+	rows, err := s.r.QueryContext(t.Context(), `EXPLAIN QUERY PLAN `+q+`,
+		inv_pkg AS MATERIALIZED (SELECT DISTINCT target_id, scan_id, host_id, grp, name, version, type FROM inventory)`+
+		packageCountsCTE("inv_pkg", true)+`
 		SELECT i.name, i.version, i.type, MAX(i.purl), c.vulns FROM inventory i
 		LEFT JOIN counts c USING(name,version,type) GROUP BY i.name,i.version,i.type`, args...)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer rows.Close()
-	found := false
+	foundInv, foundFindings := false, false
 	for rows.Next() {
 		var id, parent, unused int
 		var detail string
@@ -479,13 +482,15 @@ func TestPackageExactLookupPlan(t *testing.T) {
 			t.Fatal(err)
 		}
 		t.Log(detail)
-		// The four-column membership probe in active is not the outer lookup.
 		if strings.Contains(detail, "SEARCH sp") && strings.Contains(detail, "sbom_packages_name (name=? AND version=?)") {
-			found = true
+			foundInv = true
+		}
+		if strings.Contains(detail, "SEARCH f USING INDEX findings_pkg_lookup") {
+			foundFindings = true
 		}
 	}
-	if err := rows.Err(); err != nil || !found {
-		t.Fatalf("exact lookup did not use the name/version index: %v", err)
+	if err := rows.Err(); err != nil || !foundInv || !foundFindings {
+		t.Fatalf("expected sbom_packages_name (%v) and findings_pkg_lookup (%v): %v", foundInv, foundFindings, err)
 	}
 }
 
@@ -3095,6 +3100,62 @@ func TestListPackagesPaginateFirstParity(t *testing.T) {
 	ranked, err := s.ListPackages(ctx, PackageFilter{Q: "foo"}, Page{Page: 1, Size: 10})
 	if err != nil || len(ranked.Items) != 2 || ranked.Items[0].Name != "foo" {
 		t.Fatalf("ListPackages(Q=foo) ranked = %+v, %v", ranked, err)
+	}
+
+	// Vulnerable filter + past-the-last-page totals (both normal and overflow page).
+	vulnOnly, err := s.ListPackages(ctx, PackageFilter{Vulnerable: true}, Page{Page: 1, Size: 10})
+	if err != nil || vulnOnly.Total != 1 || len(vulnOnly.Items) != 1 || vulnOnly.Items[0].Name != vulnPkg.PkgName {
+		t.Fatalf("ListPackages(Vulnerable=true) = %+v, %v", vulnOnly, err)
+	}
+	for _, tc := range []struct {
+		name string
+		f    PackageFilter
+		want int
+	}{
+		{"all", PackageFilter{}, 5},
+		{"vulnerable", PackageFilter{Vulnerable: true}, 1},
+	} {
+		for _, pg := range []int{99, math.MaxInt} {
+			past, err := s.ListPackages(ctx, tc.f, Page{Page: pg, Size: 2})
+			if err != nil || past.Total != tc.want || len(past.Items) != 0 {
+				t.Fatalf("ListPackages(%s, page=%d) = total %d items %d, err %v; want total %d items 0",
+					tc.name, pg, past.Total, len(past.Items), err, tc.want)
+			}
+		}
+	}
+
+	// Triage precedence parity between paginate-first and vulnerable/vulns-sort paths:
+	// ignore globally, then reopen on target res.TargetID so counts stay active there.
+	if err := s.SetTriageRule(ctx, vulnPkg.VulnID, TriageScope{Scope: "global"}, "ignored", "global ignore", ""); err != nil {
+		t.Fatal(err)
+	}
+	afterGlobal, err := s.ListPackages(ctx, PackageFilter{Vulnerable: true}, Page{Page: 1, Size: 10})
+	if err != nil {
+		t.Fatal(err)
+	}
+	afterGlobalDefault, err := s.ListPackages(ctx, PackageFilter{Name: vulnPkg.PkgName}, Page{Page: 1, Size: 10})
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantAfterGlobal := vulnOnly.Items[0].Vulns - 1
+	if len(afterGlobalDefault.Items) != 1 || afterGlobalDefault.Items[0].Vulns != wantAfterGlobal {
+		t.Fatalf("after global ignore (default path): got %+v, want vulns=%d", afterGlobalDefault.Items, wantAfterGlobal)
+	}
+	if wantAfterGlobal == 0 && afterGlobal.Total != 0 {
+		t.Fatalf("after global ignore (vulnerable path): total=%d, want 0", afterGlobal.Total)
+	} else if wantAfterGlobal > 0 && (afterGlobal.Total != 1 || afterGlobal.Items[0].Vulns != wantAfterGlobal) {
+		t.Fatalf("after global ignore (vulnerable path): %+v, want vulns=%d", afterGlobal, wantAfterGlobal)
+	}
+	if err := s.SetTriageRule(ctx, vulnPkg.VulnID, TriageScope{Scope: "target", TargetID: res.TargetID}, "open", "target reopen", ""); err != nil {
+		t.Fatal(err)
+	}
+	afterReopen, err := s.ListPackages(ctx, PackageFilter{Vulnerable: true}, Page{Page: 1, Size: 10})
+	if err != nil || afterReopen.Total != 1 || afterReopen.Items[0].Vulns != vulnOnly.Items[0].Vulns {
+		t.Fatalf("after target reopen (vulnerable path): %+v, %v; want vulns=%d", afterReopen, err, vulnOnly.Items[0].Vulns)
+	}
+	afterReopenDefault, err := s.ListPackages(ctx, PackageFilter{Name: vulnPkg.PkgName}, Page{Page: 1, Size: 10})
+	if err != nil || len(afterReopenDefault.Items) != 1 || afterReopenDefault.Items[0].Vulns != vulnOnly.Items[0].Vulns {
+		t.Fatalf("after target reopen (default path): %+v, %v; want vulns=%d", afterReopenDefault, err, vulnOnly.Items[0].Vulns)
 	}
 }
 
