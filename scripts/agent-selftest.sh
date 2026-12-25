@@ -179,6 +179,8 @@ EOT
 chmod +x "$WORK/bin/docker"
 want='[{"container":"/c1","ref":"nginx:1.27","image_id":"sha256:c1","repo_digests":["nginx@sha256:d"],"created":"2026-03-01T10:00:00Z"},{"container":"/c2","ref":"nginx:1.27","image_id":"sha256:c2","repo_digests":[],"created":""}]'
 check "docker_inventory lists every container" 0 test "$(PATH="$WORK/bin" docker_inventory)" = "$want"
+want_raw="$(printf 'sha256:c1 c1 nginx:1.27\nsha256:c2 c2 nginx:1.27\n')"
+check "docker_inventory records image rows for scanning" 0 test "$(cat "$WORK/images.raw")" = "$want_raw"
 # A container that cannot be inspected (Docker restarting) fails the whole
 # list, so the dashboard keeps the last one instead of dropping containers.
 mkdir "$WORK/bad"

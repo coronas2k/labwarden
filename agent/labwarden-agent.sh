@@ -265,24 +265,34 @@ docker_images() {
 
 # docker_inventory: a JSON array with every running container, the image
 # reference it was started from and that image's digests and build time, for
-# the Images page. Fails when any container cannot be listed or inspected: the
-# dashboard replaces the host's list with what it gets, so a partial list
-# would drop containers that still run. The next run tries again.
+# the Images page. Also records "<image-id> <container-id> <ref>" lines in
+# $WORK/images.raw so main() does not inspect every container a second time.
+# Fails when any container cannot be listed or inspected: the dashboard
+# replaces the host's list with what it gets, so a partial list would drop
+# containers that still run. The next run tries again.
 docker_inventory() {
 	if command -v jq >/dev/null 2>&1; then
 		_filter=""
 		[ -n "$LABWARDEN_DOCKER_LABEL" ] && _filter="?filters=$(urlenc "{\"label\":[$(json_str "$LABWARDEN_DOCKER_LABEL")]}")"
 		docker_api "/containers/json$_filter" >"$WORK/ps.json" || return 1
 		jq -r '.[].Id' "$WORK/ps.json" >"$WORK/ps.txt" || return 1
+		: >"$WORK/images.raw"
+		mkdir -p "$WORK/img"
 		# A redirected loop, not a pipe, so return leaves the function.
 		while read -r _c; do
 			# Config.Image from the inspect, not the list: the list shows an
 			# image ID once the tag has moved on to a newer image.
 			docker_api "/containers/$_c/json" >"$WORK/ci.json" 2>/dev/null || return 1
-			_id=$(jq -r '.Image' "$WORK/ci.json") || return 1
+			_line=$(jq -r '[.Image, .Id, .Config.Image] | join(" ")' "$WORK/ci.json") || return 1
+			printf '%s\n' "$_line" >>"$WORK/images.raw"
+			_id=${_line%% *}
+			_ikey=${_id#sha256:}
+			case "$_ikey" in "" | *[!a-zA-Z0-9._-]*) _ijson="$WORK/ii.json"; _cached=0 ;; *) _ijson="$WORK/img/$_ikey.json"; _cached=1 ;; esac
 			# A removed image still runs: list the container without digests.
-			docker_api "/images/$_id/json" >"$WORK/ii.json" 2>/dev/null || echo '{}' >"$WORK/ii.json"
-			jq -c --slurpfile i "$WORK/ii.json" '{container: .Name, ref: .Config.Image, image_id: .Image,
+			if [ "$_cached" -eq 0 ] || [ ! -f "$_ijson" ]; then
+				docker_api "/images/$_id/json" >"$_ijson" 2>/dev/null || echo '{}' >"$_ijson"
+			fi
+			jq -c --slurpfile i "$_ijson" '{container: .Name, ref: .Config.Image, image_id: .Image,
 				repo_digests: ($i[0].RepoDigests // []), created: ($i[0].Created // "")}' "$WORK/ci.json" || return 1
 		done <"$WORK/ps.txt" >"$WORK/inventory.ndjson"
 		jq -s -c . "$WORK/inventory.ndjson"
@@ -292,11 +302,16 @@ docker_inventory() {
 		else
 			docker ps -q >"$WORK/ps.txt" </dev/null || return 1
 		fi
+		: >"$WORK/images.raw"
 		_inv="["
 		_sep=""
 		while read -r _c; do
 			_meta=$(docker inspect --format '"container":{{json .Name}},"ref":{{json .Config.Image}},"image_id":{{json .Image}}' "$_c" </dev/null 2>/dev/null) || return 1
-			_id=$(docker inspect --format '{{.Image}}' "$_c" </dev/null 2>/dev/null) || return 1
+			_id=${_meta##*\"image_id\":\"}
+			_id=${_id%%\"*}
+			_ref=${_meta#*\"ref\":\"}
+			_ref=${_ref%%\"*}
+			printf '%s %s %s\n' "$_id" "$_c" "$_ref" >>"$WORK/images.raw"
 			_img=$(docker image inspect --format '"repo_digests":{{json .RepoDigests}},"created":{{json .Created}}' "$_id" </dev/null 2>/dev/null) ||
 				_img='"repo_digests":[],"created":""'
 			_inv="$_inv$_sep{$_meta,$_img}"
@@ -549,20 +564,21 @@ main() {
 	if docker_enabled; then
 		if docker_inventory >"$WORK/inventory.json"; then
 			images=$(cat "$WORK/inventory.json")
+			sort -u -k1,1 "$WORK/images.raw" >"$WORK/images.txt"
 		else
 			log warn "could not list the running containers for the Images page"
+			if ! docker_images >"$WORK/images.txt"; then
+				event error "could not list containers via ${LABWARDEN_DOCKER_URL:-$LABWARDEN_DOCKER_SOCK}"
+				failed=$((failed + 1))
+				: >"$WORK/images.txt"
+			fi
 		fi
-		if docker_images >"$WORK/images.txt"; then
-			while read -r id cid name; do
-				[ -n "$id" ] || continue
-				case "$name" in "" | sha256:*) name=$(printf '%.12s' "${id#sha256:}") ;; esac
-				add_target "$name"
-				if scan_image "$id" "$cid" "$name"; then scanned=$((scanned + 1)); else failed=$((failed + 1)); fi
-			done <"$WORK/images.txt"
-		else
-			event error "could not list containers via ${LABWARDEN_DOCKER_URL:-$LABWARDEN_DOCKER_SOCK}"
-			failed=$((failed + 1))
-		fi
+		while read -r id cid name; do
+			[ -n "$id" ] || continue
+			case "$name" in "" | sha256:*) name=$(printf '%.12s' "${id#sha256:}") ;; esac
+			add_target "$name"
+			if scan_image "$id" "$cid" "$name"; then scanned=$((scanned + 1)); else failed=$((failed + 1)); fi
+		done <"$WORK/images.txt"
 	fi
 
 	msg="scanned $scanned target(s) in $(($(date +%s) - _t0))s"
