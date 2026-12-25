@@ -3159,6 +3159,69 @@ func TestListPackagesPaginateFirstParity(t *testing.T) {
 	}
 }
 
+func TestRollupPaginationAndTotals(t *testing.T) {
+	ctx := t.Context()
+	s := openTest(t)
+	for _, host := range []string{"rollup-h1", "rollup-h2"} {
+		if _, err := s.IngestReport(ctx, IngestMeta{Host: host, Kind: "vm"}, fixture(t, "app-dir.json")); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	check := func(name string, query func(FindingFilter, Page) (total, n int, err error)) {
+		t.Helper()
+		fullTotal, fullN, err := query(FindingFilter{}, Page{Page: 1, Size: 500})
+		if err != nil || fullTotal < 2 || fullN != fullTotal {
+			t.Fatalf("%s full: total=%d n=%d err=%v (want >=2)", name, fullTotal, fullN, err)
+		}
+		p1Total, p1N, err := query(FindingFilter{}, Page{Page: 1, Size: 1})
+		if err != nil || p1Total != fullTotal || p1N != 1 {
+			t.Fatalf("%s page 1: total=%d n=%d err=%v (want total=%d n=1)", name, p1Total, p1N, err, fullTotal)
+		}
+		p2Total, p2N, err := query(FindingFilter{}, Page{Page: 2, Size: 1})
+		if err != nil || p2Total != fullTotal || p2N != 1 {
+			t.Fatalf("%s page 2: total=%d n=%d err=%v (want total=%d n=1)", name, p2Total, p2N, err, fullTotal)
+		}
+		for _, pg := range []int{fullTotal + 10, math.MaxInt} {
+			pastTotal, pastN, err := query(FindingFilter{}, Page{Page: pg, Size: 1})
+			if err != nil || pastTotal != fullTotal || pastN != 0 {
+				t.Fatalf("%s page %d: total=%d n=%d err=%v (want total=%d n=0)", name, pg, pastTotal, pastN, err, fullTotal)
+			}
+		}
+		emptyTotal, emptyN, err := query(FindingFilter{HostID: 999999}, Page{Page: 1, Size: 10})
+		if err != nil || emptyTotal != 0 || emptyN != 0 {
+			t.Fatalf("%s empty: total=%d n=%d err=%v (want 0, 0)", name, emptyTotal, emptyN, err)
+		}
+		emptyPastTotal, emptyPastN, err := query(FindingFilter{HostID: 999999}, Page{Page: 2, Size: 10})
+		if err != nil || emptyPastTotal != 0 || emptyPastN != 0 {
+			t.Fatalf("%s empty page 2: total=%d n=%d err=%v (want 0, 0)", name, emptyPastTotal, emptyPastN, err)
+		}
+	}
+
+	check("ListVulnHosts", func(f FindingFilter, p Page) (int, int, error) {
+		l, err := s.ListVulnHosts(ctx, f, p)
+		if err != nil {
+			return 0, 0, err
+		}
+		return l.Total, len(l.Items), nil
+	})
+	check("ListVulnLocations", func(f FindingFilter, p Page) (int, int, error) {
+		l, err := s.ListVulnLocations(ctx, f, p)
+		if err != nil {
+			return 0, 0, err
+		}
+		return l.Total, len(l.Items), nil
+	})
+	check("ListVulnPackages", func(f FindingFilter, p Page) (int, int, error) {
+		f.Fix = "all"
+		l, err := s.ListVulnPackages(ctx, f, p)
+		if err != nil {
+			return 0, 0, err
+		}
+		return l.Total, len(l.Items), nil
+	})
+}
+
 func TestStreamFindingsSnapshotAndCancellation(t *testing.T) {
 	ctx := t.Context()
 	s := openTest(t)
