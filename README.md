@@ -70,7 +70,7 @@ The enrollment token is only used on the first run. Revoking it later does not a
 Docker agent image for this release:
 
 ```text
-ghcr.io/coronas2k/labwarden-agent:0.7.1@sha256:22369a6ae0a73e6a9702dda5769cf3e37b533985dff4e4f4db1c89dfcc360f1d
+ghcr.io/coronas2k/labwarden-agent:0.7.2@sha256:1a609943978d9d0985a72318451e5824da400073111336aececdbedd1e650454
 ```
 
 ## How it works
