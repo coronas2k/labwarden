@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.7.1](https://github.com/coronas2k/labwarden/compare/v0.7.0...v0.7.1) (2026-12-25)
+
+
+### Performance
+
+* move patch aggregation, findings facets, and pagination server-side ([#141](https://github.com/coronas2k/labwarden/issues/141)) ([af7fadd](https://github.com/coronas2k/labwarden/commit/af7fadde1126dd911102b3a4601b9da6ba9f1b5a))
+
 ## [0.7.0](https://github.com/coronas2k/labwarden/compare/v0.6.0...v0.7.0) (2026-12-24)
 
 
