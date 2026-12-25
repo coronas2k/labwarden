@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"math"
 	"slices"
 	"strings"
 	"testing"
@@ -469,6 +470,11 @@ func TestImageTargetLinkingAndCounts(t *testing.T) {
 				t.Errorf("filter %+v Order=asc not ascending: %s after %s", f, asc.Items[i].Repository, asc.Items[i-1].Repository)
 			}
 		}
+	}
+	// Huge page numbers must return an empty page rather than overflowing offset calculation.
+	huge, err := s.ListImages(ctx, ImageFilter{}, Page{Page: math.MaxInt, Size: 500})
+	if err != nil || huge.Total != 6 || len(huge.Items) != 0 {
+		t.Errorf("huge page = %+v, %v; want total=6, empty items", huge, err)
 	}
 }
 

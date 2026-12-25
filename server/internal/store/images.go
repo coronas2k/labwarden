@@ -351,6 +351,9 @@ func (s *Store) ListImages(ctx context.Context, f ImageFilter, p Page) (*List[Im
 		return out, nil
 	}
 	sortImageRows(filtered, p)
+	if p.Page-1 > len(filtered)/p.Size {
+		return out, nil
+	}
 	start := (p.Page - 1) * p.Size
 	if start >= len(filtered) {
 		return out, nil
