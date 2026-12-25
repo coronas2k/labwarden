@@ -3,6 +3,7 @@ package api
 
 import (
 	"bytes"
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -21,11 +22,11 @@ import (
 	"github.com/go-chi/chi/v5"
 	"github.com/go-chi/chi/v5/middleware"
 
-	"github.com/amanahlab/labwarden/server/internal/jobs"
-	"github.com/amanahlab/labwarden/server/internal/notify"
-	"github.com/amanahlab/labwarden/server/internal/sboms"
-	"github.com/amanahlab/labwarden/server/internal/scanner"
-	"github.com/amanahlab/labwarden/server/internal/store"
+	"github.com/coronas2k/labwarden/server/internal/jobs"
+	"github.com/coronas2k/labwarden/server/internal/notify"
+	"github.com/coronas2k/labwarden/server/internal/sboms"
+	"github.com/coronas2k/labwarden/server/internal/scanner"
+	"github.com/coronas2k/labwarden/server/internal/store"
 )
 
 type Config struct {
@@ -107,6 +108,7 @@ func (s *Server) Handler() http.Handler {
 	r.Get("/agent/labwarden-agent.sh", s.agentFile("labwarden-agent.sh"))
 
 	r.Route("/api/v1", func(r chi.Router) {
+		r.Use(middleware.Compress(5, "application/json", "text/csv"))
 		r.Post("/auth/login", s.login)
 		r.Post("/auth/logout", s.logout)
 		r.Get("/auth/me", s.me)
@@ -128,13 +130,17 @@ func (s *Server) Handler() http.Handler {
 		r.Group(func(r chi.Router) {
 			r.Use(s.requireRead)
 			r.Get("/summary", s.summary)
+			r.Get("/patch", s.patchModel)
+			r.Get("/patch/advisories", s.patchAdvisories)
 			r.Get("/eol", s.eolOverview)
 			r.Get("/trends", s.trends)
 			r.Get("/vulnerabilities", s.listVulns)
 			r.Get("/vulnerabilities/export.csv", s.exportVulns)
+			r.Get("/vulnerabilities/scopes", s.vulnScopes)
 			r.Get("/vulnerabilities/{id}", s.getVuln)
 			r.Get("/triage", s.listTriage)
 			r.Get("/findings", s.listFindings)
+			r.Get("/findings/facets", s.findingsFacets)
 			r.Get("/findings/by-host", s.listVulnHosts)
 			r.Get("/findings/by-location", s.listVulnLocations)
 			r.Get("/findings/by-package", s.listVulnPackages)
@@ -305,6 +311,10 @@ func writeErr(w http.ResponseWriter, code int, msg string) {
 
 // storeErr maps store errors onto HTTP responses without leaking internals.
 func (s *Server) storeErr(w http.ResponseWriter, r *http.Request, err error) {
+	if errors.Is(err, context.Canceled) || r.Context().Err() != nil {
+		w.WriteHeader(499)
+		return
+	}
 	switch {
 	case errors.Is(err, store.ErrNotFound):
 		writeErr(w, http.StatusNotFound, "not found")
@@ -316,6 +326,23 @@ func (s *Server) storeErr(w http.ResponseWriter, r *http.Request, err error) {
 		s.log.Error("request failed", "path", r.URL.Path, "err", err)
 		writeErr(w, http.StatusInternalServerError, "internal error")
 	}
+}
+
+func notModified(w http.ResponseWriter, r *http.Request, etag string) bool {
+	w.Header().Set("ETag", etag)
+	inm := strings.TrimSpace(r.Header.Get("If-None-Match"))
+	if inm == "" {
+		return false
+	}
+	want := strings.TrimPrefix(etag, "W/")
+	for _, cand := range strings.Split(inm, ",") {
+		cand = strings.TrimSpace(cand)
+		if cand == "*" || strings.TrimPrefix(cand, "W/") == want {
+			w.WriteHeader(http.StatusNotModified)
+			return true
+		}
+	}
+	return false
 }
 
 func decodeJSON(r *http.Request, v any) error {
@@ -342,6 +369,16 @@ func qInt64(r *http.Request, key string) int64 {
 	return v
 }
 
+func qInt64List(r *http.Request, key string) []int64 {
+	var out []int64
+	for _, s := range qList(r, key) {
+		if v, err := strconv.ParseInt(s, 10, 64); err == nil && v > 0 {
+			out = append(out, v)
+		}
+	}
+	return out
+}
+
 func qList(r *http.Request, key string) []string {
 	var out []string
 	for _, v := range r.URL.Query()[key] {
@@ -349,6 +386,16 @@ func qList(r *http.Request, key string) []string {
 			if p = strings.TrimSpace(p); p != "" {
 				out = append(out, p)
 			}
+		}
+	}
+	return out
+}
+
+func qExactList(r *http.Request, key string) []string {
+	var out []string
+	for _, v := range r.URL.Query()[key] {
+		if v = strings.TrimSpace(v); v != "" {
+			out = append(out, v)
 		}
 	}
 	return out

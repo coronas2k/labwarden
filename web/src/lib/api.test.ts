@@ -15,19 +15,21 @@ describe("qs", () => {
     ).toBe("")
   })
 
-  it("serializes strings, numbers including zero, true, and non-empty arrays", () => {
+  it("serializes strings, numbers including zero, true, and repeated array parameters", () => {
     const out = qs({
       q: "openssl",
       page: 0,
       kev: true,
       severity: ["Critical", "High"],
+      group: ["prod,east", "lab"],
     })
     const params = new URLSearchParams(out.slice(1))
     expect(out.startsWith("?")).toBe(true)
     expect(params.get("q")).toBe("openssl")
     expect(params.get("page")).toBe("0")
     expect(params.get("kev")).toBe("true")
-    expect(params.get("severity")).toBe("Critical,High")
+    expect(params.getAll("severity")).toEqual(["Critical", "High"])
+    expect(params.getAll("group")).toEqual(["prod,east", "lab"])
   })
 })
 
@@ -176,5 +178,25 @@ describe("api client", () => {
 
     await expect(api.get("/hosts")).rejects.toMatchObject({ status: 401 })
     expect(onUnauthorized).toHaveBeenCalledTimes(1)
+  })
+
+  it("forwards AbortSignal to fetch when provided", async () => {
+    const fetchMock = vi.fn().mockResolvedValue(
+      new Response(JSON.stringify({ ok: true }), {
+        status: 200,
+        headers: { "Content-Type": "application/json" },
+      }),
+    )
+    vi.stubGlobal("fetch", fetchMock)
+    const ac = new AbortController()
+
+    await api.get<{ ok: boolean }>("/findings", { page: 1 }, ac.signal)
+    expect(fetchMock).toHaveBeenCalledWith("/api/v1/findings?page=1", {
+      method: "GET",
+      credentials: "same-origin",
+      headers: undefined,
+      body: undefined,
+      signal: ac.signal,
+    })
   })
 })

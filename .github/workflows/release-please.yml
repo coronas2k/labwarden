@@ -7,6 +7,16 @@ name: release-please
 # release.yml then publishes the images, adds them to the notes and publishes
 # the draft.
 #
+# release-please tags a merged release PR only when that PR still has the
+# autorelease: pending label. GitHub can fail the label write with a GraphQL
+# node race right after the PR is opened, which leaves an unlabeled release PR
+# that merges without a tag. This job restores that label on the open PR, and
+# on a merged release commit whose tag is still missing. If the manifest
+# version still has no tag, it runs release-please only on that release
+# commit or when the merged release PR has autorelease: pending again, then
+# fails if the tag is still missing so a later push cannot bootstrap a bogus
+# bump.
+#
 # Tags and PRs made with GITHUB_TOKEN start no workflows, except a
 # workflow_dispatch. So this job dispatches release.yml on the new tag and
 # ci.yml on the release PR branch. The repository setting "Allow GitHub Actions
@@ -16,6 +26,7 @@ name: release-please
 on:
   push:
     branches: [main]
+  workflow_dispatch:
 
 concurrency:
   group: release-please
@@ -31,26 +42,168 @@ jobs:
       pull-requests: write
       issues: write # autorelease labels
       actions: write # dispatch release.yml and ci.yml
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
     steps:
+      - name: "Relabel a merged release PR that never got autorelease: pending"
+        env:
+          SHA: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+
+          add_pending_label() {
+            local n=$1 i
+            for i in 1 2 3 4 5; do
+              if gh pr edit "$n" --repo "$GH_REPO" --add-label 'autorelease: pending'; then
+                return 0
+              fi
+              sleep "$i"
+            done
+            echo "::error::could not add autorelease: pending to #$n"
+            return 1
+          }
+
+          msg=$(gh api "repos/$GH_REPO/commits/$SHA" --jq '.commit.message' | head -n 1)
+          if [[ ! "$msg" =~ ^chore:\ release\ ([0-9]+\.[0-9]+\.[0-9]+)\ \(#([0-9]+)\)$ ]]; then
+            exit 0
+          fi
+          version="${BASH_REMATCH[1]}"
+          pr="${BASH_REMATCH[2]}"
+          if gh api "repos/$GH_REPO/git/ref/tags/v${version}" >/dev/null 2>&1; then
+            echo "v${version} is already tagged"
+            exit 0
+          fi
+          labels=$(gh api "repos/$GH_REPO/issues/$pr/labels" --jq '.[].name')
+          if grep -qx 'autorelease: pending' <<< "$labels" || grep -qx 'autorelease: tagged' <<< "$labels"; then
+            echo "merged release PR #$pr already has an autorelease label"
+            exit 0
+          fi
+          echo "::warning::merged release PR #$pr is missing autorelease: pending; restoring it so this run can tag v${version}"
+          add_pending_label "$pr"
+
+      - name: Refuse to run release-please while the manifest version is untagged
+        env:
+          SHA: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          version=$(gh api "repos/$GH_REPO/contents/.release-please-manifest.json?ref=main" --jq '.content' | base64 -d | jq -r '."."')
+          if [[ ! "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "::error::manifest version '$version' is not X.Y.Z"
+            exit 1
+          fi
+          if gh api "repos/$GH_REPO/git/ref/tags/v${version}" >/dev/null 2>&1; then
+            echo "manifest $version matches tag v${version}"
+            exit 0
+          fi
+
+          escaped=${version//./\\.}
+          msg=$(gh api "repos/$GH_REPO/commits/$SHA" --jq '.commit.message' | head -n 1)
+          if [[ "$msg" =~ ^chore:\ release\ ${escaped}\ \(#[0-9]+\)$ ]]; then
+            echo "manifest $version has no tag yet; this release commit will create v${version}"
+            exit 0
+          fi
+
+          merged=$(gh pr list --repo "$GH_REPO" --state merged --base main --limit 100 \
+            --json number,title,labels,mergedAt)
+          pending=$(jq -r --arg title "chore: release ${version}" '
+            [.[] | select(.title == $title)]
+            | sort_by(.mergedAt) | reverse | .[0] // empty
+            | select(.labels | map(.name) | index("autorelease: pending"))
+            | .number // empty
+          ' <<< "$merged")
+          if [ -n "$pending" ]; then
+            echo "manifest $version has no tag; merged release PR #$pending still has autorelease: pending, so this run may tag"
+            exit 0
+          fi
+          echo "::error::manifest is $version but tag v${version} is missing; refusing to run release-please so it cannot bootstrap a bogus next release. Restore autorelease: pending on the merged release PR and re-run this workflow."
+          exit 1
+
       - id: rp
-        uses: googleapis/release-please-action@45996ed1f6d02564a971a2fa1b5860e934307cf7 # v5.0.0
+        continue-on-error: true
+        uses: googleapis/release-please-action@27f1e904f8f8f51ba798e71484ab92895a74d0dc # v5.0.4
+
+      - name: "Ensure the open release PR has autorelease: pending"
+        if: ${{ !cancelled() }}
+        run: |
+          set -euo pipefail
+
+          add_pending_label() {
+            local n=$1 i
+            for i in 1 2 3 4 5; do
+              if gh pr edit "$n" --repo "$GH_REPO" --add-label 'autorelease: pending'; then
+                return 0
+              fi
+              sleep "$i"
+            done
+            echo "::error::could not add autorelease: pending to #$n"
+            return 1
+          }
+
+          matches=$(gh pr list --repo "$GH_REPO" --state open --head release-please--branches--main \
+            --json number,title,headRefName,labels)
+          count=$(jq 'length' <<< "$matches")
+          if [ "$count" -eq 0 ]; then
+            echo "no open release PR"
+            exit 0
+          fi
+          if [ "$count" -ne 1 ]; then
+            echo "::error::expected one open release PR, found $count"
+            exit 1
+          fi
+          number=$(jq -r '.[0].number' <<< "$matches")
+          title=$(jq -r '.[0].title' <<< "$matches")
+          if [[ ! "$title" =~ ^chore:\ release\ [0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "::error::open release PR #$number has unexpected title: $title"
+            exit 1
+          fi
+          if jq -e '.[0].labels | map(.name) | index("autorelease: pending")' <<< "$matches" >/dev/null; then
+            echo "release PR #$number already has autorelease: pending"
+            exit 0
+          fi
+          echo "::warning::release PR #$number is missing autorelease: pending; restoring it"
+          add_pending_label "$number"
+          labels=$(gh api "repos/$GH_REPO/issues/$number/labels" --jq '.[].name')
+          if ! grep -qx 'autorelease: pending' <<< "$labels"; then
+            echo "::error::release PR #$number still lacks autorelease: pending; do not merge it"
+            exit 1
+          fi
+
+      - name: Require a tag for the manifest version
+        if: ${{ !cancelled() }}
+        run: |
+          set -euo pipefail
+          version=$(gh api "repos/$GH_REPO/contents/.release-please-manifest.json?ref=main" --jq '.content' | base64 -d | jq -r '."."')
+          if [[ ! "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "::error::manifest version '$version' is not X.Y.Z"
+            exit 1
+          fi
+          if ! gh api "repos/$GH_REPO/git/ref/tags/v${version}" >/dev/null 2>&1; then
+            echo "::error::manifest is $version but tag v${version} is missing; release-please will not treat this as released. Restore autorelease: pending on the merged release PR and re-run this workflow."
+            exit 1
+          fi
+          echo "manifest $version matches tag v${version}"
+
+      - name: Fail if release-please failed
+        if: ${{ !cancelled() && steps.rp.outcome == 'failure' }}
+        run: |
+          echo "::error::release-please failed; labels and tags were checked above"
+          exit 1
+
       - name: Publish the release (release.yml on the new tag)
         if: steps.rp.outputs.release_created == 'true'
         env:
-          GH_TOKEN: ${{ github.token }}
-          GH_REPO: ${{ github.repository }}
           TAG: ${{ steps.rp.outputs.tag_name }}
         run: gh workflow run release.yml --ref "$TAG"
+
       - name: Run CI on the release PR
-        if: steps.rp.outputs.prs_created == 'true'
-        env:
-          GH_TOKEN: ${{ github.token }}
-          GH_REPO: ${{ github.repository }}
-          PR: ${{ steps.rp.outputs.pr }}
+        if: ${{ !cancelled() }}
         run: |
-          branch=$(jq -r '.headBranchName // empty' <<< "$PR")
+          set -euo pipefail
+          branch=$(gh pr list --repo "$GH_REPO" --state open --head release-please--branches--main \
+            --json headRefName --jq '.[0].headRefName // empty')
           if [ -z "$branch" ]; then
-            echo "::warning::release-please reported a PR but no branch name; CI not dispatched"
+            echo "no open release PR; CI not dispatched"
             exit 0
           fi
           gh workflow run ci.yml --ref "$branch"

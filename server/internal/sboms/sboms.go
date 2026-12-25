@@ -98,7 +98,7 @@ func (f *Files) Open(sha string, maxBytes int64) (io.ReadCloser, error) {
 	}
 	var r io.Reader = gz
 	if maxBytes > 0 {
-		r = &boundedReader{r: gz, n: maxBytes}
+		r = NewBoundedReader(gz, maxBytes, ErrTooLarge)
 	}
 	return struct {
 		io.Reader
@@ -106,15 +106,22 @@ func (f *Files) Open(sha string, maxBytes int64) (io.ReadCloser, error) {
 	}{r, gzFile{gz: gz, f: in}}, nil
 }
 
-// boundedReader fails with ErrTooLarge once more than n bytes are read.
+// NewBoundedReader returns a reader that fails with tooLarge once more than
+// limit bytes are read, rather than silently truncating like io.LimitReader.
+func NewBoundedReader(r io.Reader, limit int64, tooLarge error) io.Reader {
+	return &boundedReader{r: r, n: limit, err: tooLarge}
+}
+
+// boundedReader fails with err once more than n bytes are read.
 type boundedReader struct {
-	r io.Reader
-	n int64
+	r   io.Reader
+	n   int64
+	err error
 }
 
 func (b *boundedReader) Read(p []byte) (int, error) {
 	if b.n < 0 {
-		return 0, ErrTooLarge
+		return 0, b.err
 	}
 	if int64(len(p)) > b.n+1 {
 		p = p[:b.n+1]
@@ -122,7 +129,7 @@ func (b *boundedReader) Read(p []byte) (int, error) {
 	n, err := b.r.Read(p)
 	b.n -= int64(n)
 	if b.n < 0 {
-		return n, ErrTooLarge
+		return n, b.err
 	}
 	return n, err
 }
@@ -152,6 +159,7 @@ func (f *Files) Extract(sha string) (string, error) {
 	if err != nil {
 		return "", err
 	}
+	defer gz.Close()
 	out, err := os.CreateTemp("", "labwarden-sbom-*.json")
 	if err != nil {
 		return "", err

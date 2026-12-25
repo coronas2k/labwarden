@@ -4,16 +4,21 @@
 // A release build embeds the agent image published with it (release.yml passes
 // AGENT_IMAGE to the Dockerfile). Other builds use this pin of the latest
 // release: tag + multi-arch index digest (docker buildx imagetools inspect).
-export const agentImage = import.meta.env.VITE_AGENT_IMAGE || "ghcr.io/amanahlab/labwarden-agent:0.5.0@sha256:f0d986f650086000ac36bfb198f3382a9731033d8eb82a8162347669c4000184"
+export const agentImage = import.meta.env.VITE_AGENT_IMAGE || "ghcr.io/coronas2k/labwarden-agent:0.7.2@sha256:1a609943978d9d0985a72318451e5824da400073111336aececdbedd1e650454"
 
 export const TTL_OPTIONS: [string, string][] = [
-  ["1", "Expires in 1 hour"],
-  ["24", "Expires in 24 hours"],
-  ["168", "Expires in 7 days"],
-  ["0", "Never expires"],
+  ["1", "1 hour"],
+  ["24", "24 hours"],
+  ["168", "7 days"],
+  ["0", "No end"],
 ]
 
 export type AgentKind = "vm" | "docker" | "compose"
+export const AGENT_KINDS: { value: AgentKind; label: string; help: string }[] = [
+  { value: "vm", label: "Linux machine", help: "A VM or bare metal. Installs the agent and a systemd timer." },
+  { value: "docker", label: "Docker host", help: "One container that scans the image of every running container through the Docker socket." },
+  { value: "compose", label: "Docker Compose", help: "The same agent behind a read-only proxy, so it never holds the socket itself." },
+]
 
 // Download install.sh and check it against the SHA-256 from GET /system.
 function installerDownload(sha256?: string): string {

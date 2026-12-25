@@ -9,12 +9,18 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"unicode/utf8"
 
-	"github.com/amanahlab/labwarden/server/internal/jobs"
-	"github.com/amanahlab/labwarden/server/internal/store"
+	"github.com/coronas2k/labwarden/server/internal/jobs"
+	"github.com/coronas2k/labwarden/server/internal/sboms"
+	"github.com/coronas2k/labwarden/server/internal/store"
 )
 
 var hostnameRe = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$`)
+
+// maxTargets caps the target names one run may report; rejecting instead of
+// truncating avoids retiring live targets beyond the limit.
+const maxTargets = 2000
 
 // hostKinds an agent may report; "central" hosts belong to the server.
 var hostKinds = map[string]bool{"vm": true, "docker": true, "host": true}
@@ -56,6 +62,7 @@ func validateMeta(m *store.IngestMeta) error {
 }
 
 func clean(s string, max int) string {
+	s = strings.ToValidUTF8(s, "")
 	s = strings.TrimSpace(strings.Map(func(r rune) rune {
 		if r < 32 || r == 127 {
 			return -1
@@ -63,6 +70,9 @@ func clean(s string, max int) string {
 		return r
 	}, s))
 	if len(s) > max {
+		for max > 0 && !utf8.RuneStart(s[max]) {
+			max--
+		}
 		s = s[:max]
 	}
 	return s
@@ -81,30 +91,9 @@ func (s *Server) body(w http.ResponseWriter, r *http.Request) (io.ReadCloser, er
 		return struct {
 			io.Reader
 			io.Closer
-		}{&capReader{r: gz, n: limit * 4}, gz}, nil
+		}{sboms.NewBoundedReader(gz, limit*4, &http.MaxBytesError{}), gz}, nil
 	}
 	return rc, nil
-}
-
-// capReader fails with *http.MaxBytesError once more than n bytes are read.
-type capReader struct {
-	r io.Reader
-	n int64
-}
-
-func (c *capReader) Read(p []byte) (int, error) {
-	if c.n < 0 {
-		return 0, &http.MaxBytesError{}
-	}
-	if int64(len(p)) > c.n+1 {
-		p = p[:c.n+1]
-	}
-	n, err := c.r.Read(p)
-	c.n -= int64(n)
-	if c.n < 0 {
-		return n, &http.MaxBytesError{}
-	}
-	return n, err
 }
 
 // ingestSBOM accepts a Syft JSON SBOM and queues it for matching, so agents
@@ -214,6 +203,10 @@ func (s *Server) ingestRun(w http.ResponseWriter, r *http.Request) {
 		s.event(r, "info", "agent", m.Host, m.RunID, orDefault(msg, "scan run started"))
 		writeJSON(w, http.StatusAccepted, map[string]any{"ok": true})
 	case "ok", "error":
+		if in.Status == "ok" && len(in.Targets) > maxTargets {
+			writeErr(w, http.StatusBadRequest, fmt.Sprintf("at most %d targets per run", maxTargets))
+			return
+		}
 		// nil = the agent sent no target list (retire nothing); an empty list
 		// means the run succeeded and found no targets (retire them all).
 		var targets []string
@@ -238,7 +231,7 @@ func (s *Server) ingestRun(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 		}
-		retired, err := s.st.CompleteRun(r.Context(), m, in.Status, targets)
+		retired, err := s.st.CompleteRunWithImages(r.Context(), m, in.Status, targets, imgs)
 		if err != nil {
 			s.storeErr(w, r, err)
 			return
@@ -246,10 +239,6 @@ func (s *Server) ingestRun(w http.ResponseWriter, r *http.Request) {
 		// Listing containers does not depend on the scans, so even a failed
 		// run reports what is running.
 		if imgs != nil {
-			if err := s.st.ReplaceHostImages(r.Context(), m.Host, imgs); err != nil {
-				s.storeErr(w, r, err)
-				return
-			}
 			// New images get their upstream status within minutes, not at
 			// the next sweep. The run is stored either way.
 			if _, err := s.jobs.EnqueueImageChecks(r.Context(), m.Host); err != nil {

@@ -9,7 +9,7 @@ import (
 
 	"github.com/go-chi/chi/v5"
 
-	"github.com/amanahlab/labwarden/server/internal/store"
+	"github.com/coronas2k/labwarden/server/internal/store"
 )
 
 func findingFilter(r *http.Request) store.FindingFilter {
@@ -29,7 +29,7 @@ func findingFilter(r *http.Request) store.FindingFilter {
 		TargetID: qInt64(r, "target_id"),
 		VulnID:   q.Get("vuln_id"),
 		Location: q.Get("location"),
-		Group:    q.Get("group"),
+		Groups:   qExactList(r, "group"),
 		PkgType:    q.Get("pkg_type"),
 		PkgName:    strings.TrimSpace(q.Get("pkg_name")),
 		PkgVersion: strings.TrimSpace(q.Get("pkg_version")),
@@ -40,9 +40,52 @@ func findingFilter(r *http.Request) store.FindingFilter {
 }
 
 func (s *Server) summary(w http.ResponseWriter, r *http.Request) {
-	out, err := s.st.Summary(r.Context())
+	if etag := s.st.SummaryETag(r.Context()); etag != "" && notModified(w, r, etag) {
+		return
+	}
+	out, etag, err := s.st.SummaryWithETag(r.Context())
 	if err != nil {
 		s.storeErr(w, r, err)
+		return
+	}
+	if etag != "" && notModified(w, r, etag) {
+		return
+	}
+	writeJSON(w, http.StatusOK, out)
+}
+
+func (s *Server) patchModel(w http.ResponseWriter, r *http.Request) {
+	if etag := s.st.PatchETag(r.Context()); etag != "" && notModified(w, r, etag) {
+		return
+	}
+	out, etag, err := s.st.PatchWithETag(r.Context(), qInt64(r, "host_id"), r.URL.Query().Get("q"))
+	if err != nil {
+		s.storeErr(w, r, err)
+		return
+	}
+	if etag != "" && notModified(w, r, etag) {
+		return
+	}
+	writeJSON(w, http.StatusOK, out)
+}
+
+func (s *Server) patchAdvisories(w http.ResponseWriter, r *http.Request) {
+	q := r.URL.Query()
+	id, imageKey := strings.TrimSpace(q.Get("id")), strings.TrimSpace(q.Get("image_key"))
+	if id == "" && imageKey == "" {
+		writeErr(w, http.StatusBadRequest, "id or image_key is required")
+		return
+	}
+	if etag := s.st.PatchETag(r.Context()); etag != "" && notModified(w, r, etag) {
+		return
+	}
+	stay := q.Get("stay") == "true" || q.Get("stay") == "1"
+	out, etag, err := s.st.PatchAdvisoriesWithETag(r.Context(), id, stay, imageKey)
+	if err != nil {
+		s.storeErr(w, r, err)
+		return
+	}
+	if etag != "" && notModified(w, r, etag) {
 		return
 	}
 	writeJSON(w, http.StatusOK, out)
@@ -67,29 +110,22 @@ func (s *Server) listVulns(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) exportVulns(w http.ResponseWriter, r *http.Request) {
-	p := pageFrom(r)
-	p.Page, p.Size = 1, 500
 	w.Header().Set("Content-Type", "text/csv; charset=utf-8")
 	w.Header().Set("Content-Disposition", `attachment; filename="labwarden-findings.csv"`)
 	cw := csv.NewWriter(w)
 	_ = cw.Write([]string{"host", "group", "target", "vulnerability", "severity", "cvss", "epss", "kev", "package", "version", "type", "fix_state", "fix_versions", "status", "first_seen"})
-	for {
-		page, err := s.st.ListFindings(r.Context(), findingFilter(r), p)
-		if err != nil {
-			s.log.Error("export", "err", err)
-			break
-		}
-		for _, f := range page.Items {
-			_ = cw.Write(csvRow(f.HostName, f.Group, f.TargetName, f.VulnID, f.Severity, fmt.Sprintf("%.1f", f.CVSS),
-				fmt.Sprintf("%.4f", f.EPSS), strconv.FormatBool(f.KEV), f.PkgName, f.PkgVersion, f.PkgType, f.FixState,
-				f.FixVersions, f.Status, f.FirstSeen))
-		}
-		if p.Page*p.Size >= page.Total {
-			break
-		}
-		p.Page++
+	err := s.st.StreamFindings(r.Context(), findingFilter(r), pageFrom(r), func(f store.FindingRow) error {
+		return cw.Write(csvRow(f.HostName, f.Group, f.TargetName, f.VulnID, f.Severity, fmt.Sprintf("%.1f", f.CVSS),
+			fmt.Sprintf("%.4f", f.EPSS), strconv.FormatBool(f.KEV), f.PkgName, f.PkgVersion, f.PkgType, f.FixState,
+			f.FixVersions, f.Status, f.FirstSeen))
+	})
+	if err != nil {
+		s.log.Error("export", "err", err)
 	}
 	cw.Flush()
+	if err := cw.Error(); err != nil {
+		s.log.Error("export flush", "err", err)
+	}
 }
 
 // csvRow neutralizes spreadsheet formulas: host and package names come from
@@ -103,6 +139,30 @@ func csvRow(cells ...string) []string {
 	return cells
 }
 
+func (s *Server) findingsFacets(w http.ResponseWriter, r *http.Request) {
+	if etag := s.st.FacetsETag(r.Context()); etag != "" && notModified(w, r, etag) {
+		return
+	}
+	out, etag, err := s.st.FindingsFacetsWithETag(r.Context(), r.URL.Query().Get("status"))
+	if err != nil {
+		s.storeErr(w, r, err)
+		return
+	}
+	if etag != "" && notModified(w, r, etag) {
+		return
+	}
+	writeJSON(w, http.StatusOK, out)
+}
+
+func (s *Server) vulnScopes(w http.ResponseWriter, r *http.Request) {
+	out, err := s.st.VulnScopes(r.Context(), qList(r, "id"))
+	if err != nil {
+		s.storeErr(w, r, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, out)
+}
+
 func (s *Server) getVuln(w http.ResponseWriter, r *http.Request) {
 	id := chi.URLParam(r, "id")
 	v, err := s.st.GetVuln(r.Context(), id)
@@ -110,19 +170,41 @@ func (s *Server) getVuln(w http.ResponseWriter, r *http.Request) {
 		s.storeErr(w, r, err)
 		return
 	}
-	affected, err := s.st.ListFindings(r.Context(), store.FindingFilter{VulnID: id, Status: "all"},
+	affected, err := s.st.ListFindings(r.Context(), store.FindingFilter{VulnID: v.ID, Status: "all"},
 		store.Page{Page: 1, Size: 500, Sort: "host", Order: "asc"})
 	if err != nil {
 		s.storeErr(w, r, err)
 		return
 	}
-	rules, err := s.st.VulnTriageRules(r.Context(), id)
+	meta, err := s.st.VulnDetailMeta(r.Context(), v.ID, v.Status)
 	if err != nil {
 		s.storeErr(w, r, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"vulnerability": v, "affected": affected.Items,
-		"affected_total": affected.Total, "triage_rules": rules})
+	rules, err := s.st.VulnTriageRules(r.Context(), v.ID)
+	if err != nil {
+		s.storeErr(w, r, err)
+		return
+	}
+	patchInfo, err := s.st.PatchVulnInfo(r.Context(), v.ID)
+	if err != nil {
+		s.storeErr(w, r, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"vulnerability":    v,
+		"affected":         affected.Items,
+		"affected_total":   affected.Total,
+		"hosts":            meta.Hosts,
+		"targets":          meta.Targets,
+		"active_count":     meta.ActiveCount,
+		"effective_status": meta.EffectiveStatus,
+		"triage_rules":     rules,
+		"fix_ids":          patchInfo.FixIDs,
+		"stay_fix_ids":     patchInfo.StayFixIDs,
+		"stuck_count":      patchInfo.StuckCount,
+		"stuck_packages":   patchInfo.StuckPackages,
+	})
 }
 
 func (s *Server) setTriage(w http.ResponseWriter, r *http.Request) {
@@ -267,7 +349,7 @@ func (s *Server) listPackages(w http.ResponseWriter, r *http.Request) {
 	q := r.URL.Query()
 	out, err := s.st.ListPackages(r.Context(), store.PackageFilter{
 		Q: strings.TrimSpace(q.Get("q")), Name: q.Get("name"), Version: q.Get("version"),
-		PkgType: q.Get("pkg_type"), Group: q.Get("group"), HostID: qInt64(r, "host_id"),
+		PkgType: q.Get("pkg_type"), Groups: qExactList(r, "group"), HostIDs: qInt64List(r, "host_id"),
 		TargetID: qInt64(r, "target_id"), Vulnerable: q.Get("vulnerable") == "true",
 	}, pageFrom(r))
 	if err != nil {
@@ -310,7 +392,7 @@ func (s *Server) listHosts(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	out, err := s.st.ListHosts(r.Context(), store.HostFilter{
-		Q: strings.TrimSpace(q.Get("q")), Group: q.Get("group"), Kind: q.Get("kind"), Status: q.Get("status"),
+		Q: strings.TrimSpace(q.Get("q")), Groups: qExactList(r, "group"), Kind: q.Get("kind"), Status: q.Get("status"),
 		EOL: filter,
 	}, pageFrom(r))
 	if err != nil {
@@ -561,6 +643,7 @@ func (s *Server) system(w http.ResponseWriter, r *http.Request) {
 		"notify":         s.notify.Status(),
 		"install_sha256": s.agents.installSum,
 		"agent_version":  s.agents.version,
+		"data_version":   s.st.SyncDataVersion(r.Context()),
 	})
 }
 

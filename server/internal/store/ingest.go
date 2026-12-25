@@ -9,7 +9,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/amanahlab/labwarden/server/internal/grype"
+	"github.com/coronas2k/labwarden/server/internal/grype"
 )
 
 // IngestMeta describes where a report came from.
@@ -118,47 +118,67 @@ func (s *Store) IngestReport(ctx context.Context, m IngestMeta, rep *grype.Repor
 
 	var targetID int64
 	var prevScan sql.NullInt64
+	var isLive bool
 	err = tx.QueryRowContext(ctx, `
 		INSERT INTO targets(host_id, name, type, distro, first_seen, last_scanned)
 		VALUES (?,?,?,?,?,?)
 		ON CONFLICT(host_id, name) DO UPDATE SET
 		  type=excluded.type, distro=excluded.distro, last_scanned=excluded.last_scanned,
 		  retired_at=CASE WHEN ? THEN targets.retired_at ELSE NULL END
-		RETURNING id, latest_scan_id`,
-		hostID, targetName, rep.TargetType(), rep.DistroString(), ts, ts, m.Rematch).Scan(&targetID, &prevScan)
+		RETURNING id, latest_scan_id, retired_at IS NULL`,
+		hostID, targetName, rep.TargetType(), rep.DistroString(), ts, ts, m.Rematch).Scan(&targetID, &prevScan, &isLive)
 	if err != nil {
 		return nil, fmt.Errorf("upsert target: %w", err)
 	}
 
 	// Carry first_seen forward and compute new/fixed against the previous scan.
-	prev := map[string]string{}
+	type findingKey struct {
+		vulnID, pkgName, pkgType, location string
+	}
+	prev := make(map[findingKey]string, len(findings))
 	if prevScan.Valid {
 		rows, err := tx.QueryContext(ctx, `SELECT vuln_id, pkg_name, pkg_type, location, first_seen FROM findings WHERE scan_id=?`, prevScan.Int64)
 		if err != nil {
 			return nil, err
 		}
 		for rows.Next() {
-			var v, n, t, l, fs string
-			if err := rows.Scan(&v, &n, &t, &l, &fs); err != nil {
+			var k findingKey
+			var fs string
+			if err := rows.Scan(&k.vulnID, &k.pkgName, &k.pkgType, &k.location, &fs); err != nil {
 				rows.Close()
 				return nil, err
 			}
-			prev[v+"|"+n+"|"+t+"|"+l] = fs
+			prev[k] = fs
+		}
+		if err := rows.Err(); err != nil {
+			rows.Close()
+			return nil, err
 		}
 		rows.Close()
 	}
 
+	type dedupVal struct {
+		maxRank int
+		fixable bool
+	}
 	counts := map[string]int{}
 	fixable, newCount := 0, 0
-	current := map[string]bool{}
+	current := make(map[findingKey]dedupVal, len(findings))
 	var fresh []NewFinding
 	for _, f := range findings {
 		counts[f.Severity]++
-		if f.FixState == "fixed" {
+		fixed := f.FixState == "fixed"
+		if fixed {
 			fixable++
 		}
-		k := f.VulnID + "|" + f.PkgName + "|" + f.PkgType + "|" + f.Location
-		current[k] = true
+		k := findingKey{f.VulnID, f.PkgName, f.PkgType, f.Location}
+		rank := grype.SeverityRank(f.Severity)
+		v, seen := current[k]
+		if !seen || rank > v.maxRank {
+			v.maxRank = rank
+		}
+		v.fixable = v.fixable || fixed
+		current[k] = v
 		if _, ok := prev[k]; !ok {
 			if prevScan.Valid {
 				newCount++
@@ -167,9 +187,19 @@ func (s *Store) IngestReport(ctx context.Context, m IngestMeta, rep *grype.Repor
 				PkgName: f.PkgName, PkgVersion: f.PkgVersion, FixVersion: f.FixVersions, FixState: f.FixState})
 		}
 	}
+	var dedup Counts
+	dedupVulns := make(map[string]struct{}, len(vulns))
+	for k, v := range current {
+		dedup.Total++
+		dedup.addRank(v.maxRank)
+		if v.fixable {
+			dedup.Fixable++
+		}
+		dedupVulns[k.vulnID] = struct{}{}
+	}
 	fixedCount := 0
 	for k := range prev {
-		if !current[k] {
+		if _, ok := current[k]; !ok {
 			fixedCount++
 		}
 	}
@@ -183,11 +213,13 @@ func (s *Store) IngestReport(ctx context.Context, m IngestMeta, rep *grype.Repor
 	var scanID int64
 	err = tx.QueryRowContext(ctx, `
 		INSERT INTO scans(target_id, host_id, source, run_id, grype_version, db_built, scanned_at, received_at, duration_ms,
-		  critical, high, medium, low, negligible, unknown, total, fixable, new_count, fixed_count)
-		VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) RETURNING id`,
+		  critical, high, medium, low, negligible, unknown, total, fixable, new_count, fixed_count,
+		  dedup_critical, dedup_high, dedup_medium, dedup_low, dedup_negligible, dedup_unknown, dedup_total, dedup_fixable, dedup_vulns)
+		VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) RETURNING id`,
 		targetID, hostID, m.Source, m.RunID, rep.Descriptor.Version, rep.DBBuilt(), scannedAt, ts, m.DurationMS,
 		counts["Critical"], counts["High"], counts["Medium"], counts["Low"], counts["Negligible"], counts["Unknown"],
-		len(findings), fixable, newCount, fixedCount).Scan(&scanID)
+		len(findings), fixable, newCount, fixedCount,
+		dedup.Critical, dedup.High, dedup.Medium, dedup.Low, dedup.Negligible, dedup.Unknown, dedup.Total, dedup.Fixable, len(dedupVulns)).Scan(&scanID)
 	if err != nil {
 		return nil, fmt.Errorf("insert scan: %w", err)
 	}
@@ -215,20 +247,27 @@ func (s *Store) IngestReport(ctx context.Context, m IngestMeta, rep *grype.Repor
 		}
 	}
 
+	if prevScan.Valid {
+		if _, err := tx.ExecContext(ctx, `UPDATE findings SET is_current = 0 WHERE scan_id = ? AND is_current = 1`, prevScan.Int64); err != nil {
+			return nil, fmt.Errorf("clear previous current findings: %w", err)
+		}
+	}
+
+	isCurrent := b2i(isLive)
 	fstmt, err := tx.PrepareContext(ctx, `
-		INSERT INTO findings(scan_id, vuln_id, severity, sev_rank, pkg_name, pkg_version, pkg_type, purl, location, fix_state, fix_versions, risk, epss, kev, cvss_score, first_seen)
-		VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`)
+		INSERT INTO findings(scan_id, vuln_id, severity, sev_rank, pkg_name, pkg_version, pkg_type, purl, location, fix_state, fix_versions, risk, epss, kev, cvss_score, first_seen, is_current)
+		VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`)
 	if err != nil {
 		return nil, err
 	}
 	defer fstmt.Close()
 	for _, f := range findings {
 		fs := ts
-		if p, ok := prev[f.VulnID+"|"+f.PkgName+"|"+f.PkgType+"|"+f.Location]; ok {
+		if p, ok := prev[findingKey{f.VulnID, f.PkgName, f.PkgType, f.Location}]; ok {
 			fs = p
 		}
 		if _, err := fstmt.ExecContext(ctx, scanID, f.VulnID, f.Severity, grype.SeverityRank(f.Severity), f.PkgName, f.PkgVersion,
-			f.PkgType, f.PURL, f.Location, f.FixState, f.FixVersions, f.Risk, f.EPSS, b2i(f.KEV), f.CVSSScore, fs); err != nil {
+			f.PkgType, f.PURL, f.Location, f.FixState, f.FixVersions, f.Risk, f.EPSS, b2i(f.KEV), f.CVSSScore, fs, isCurrent); err != nil {
 			return nil, fmt.Errorf("insert finding: %w", err)
 		}
 	}
@@ -238,7 +277,7 @@ func (s *Store) IngestReport(ctx context.Context, m IngestMeta, rep *grype.Repor
 	if m.Rematch {
 		kind = "rematch"
 	}
-	if len(fresh) > 0 {
+	if len(fresh) > 0 && s.notifyEnabled.Load() {
 		pstmt, err := tx.PrepareContext(ctx, `
 			INSERT INTO notify_pending(host_id, host, target_id, target, kind, vuln_id, severity, kev,
 			  pkg_name, pkg_version, fix_state, fix_versions, attempts, created_at)
@@ -258,25 +297,10 @@ func (s *Store) IngestReport(ctx context.Context, m IngestMeta, rep *grype.Repor
 	if _, err := tx.ExecContext(ctx, `UPDATE targets SET latest_scan_id=? WHERE id=?`, scanID, targetID); err != nil {
 		return nil, err
 	}
-	// Link running containers to this target: the agent names an image
-	// target after the container's ref (Config.Image), or the 12-char
-	// image_id prefix when started from a bare ID. Sibling containers
-	// sharing the scanned image_id (deduplicated to one scan by the agent)
-	// point at the same target.
-	if _, err := tx.ExecContext(ctx, `
-		UPDATE container_images SET target_id = ?
-		WHERE host_id = ? AND (
-		  ref = ? OR substr(replace(image_id,'sha256:',''),1,12) = ?
-		  OR image_id IN (SELECT image_id FROM container_images WHERE host_id = ?
-		    AND (ref = ? OR substr(replace(image_id,'sha256:',''),1,12) = ?)))`,
-		targetID, hostID, targetName, targetName, hostID, targetName, targetName); err != nil {
-		return nil, fmt.Errorf("link container images: %w", err)
+	if err := linkContainerImagesTx(ctx, tx, hostID, targetID, targetName, rep.TargetType()); err != nil {
+		return nil, err
 	}
-	// Only the latest two scans per target keep their findings (current + diff base).
-	if _, err := tx.ExecContext(ctx, `
-		DELETE FROM findings WHERE scan_id IN (
-		  SELECT id FROM scans WHERE target_id=? AND id NOT IN (SELECT id FROM scans WHERE target_id=? ORDER BY id DESC LIMIT 2))`,
-		targetID, targetID); err != nil {
+	if err := pruneTargetFindingsTx(ctx, tx, targetID); err != nil {
 		return nil, err
 	}
 	var needsPackageIndex bool
@@ -288,18 +312,48 @@ func (s *Store) IngestReport(ctx context.Context, m IngestMeta, rep *grype.Repor
 			return nil, fmt.Errorf("record target sbom: %w", err)
 		}
 	}
-	if err := refreshDaily(ctx, tx); err != nil {
-		return nil, fmt.Errorf("daily stats: %w", err)
-	}
 	if err := tx.Commit(); err != nil {
 		return nil, err
 	}
+	s.markDailyDirty()
+	s.bumpGen()
 	res := &IngestResult{HostID: hostID, TargetID: targetID, ScanID: scanID, Target: targetName,
 		Findings: len(findings), New: newCount, Fixed: fixedCount, NeedsPackageIndex: needsPackageIndex, NewFindings: fresh}
 	if s.onIngest != nil {
 		s.onIngest(m, res)
 	}
 	return res, nil
+}
+
+// linkContainerImagesTx links running containers to a scanned target: the
+// agent names an image target after the container's ref (Config.Image), or the
+// 12-char image_id prefix when started from a bare ID. Sibling containers
+// sharing the scanned image_id (deduplicated to one scan by the agent) point
+// at the same target.
+func linkContainerImagesTx(ctx context.Context, tx *sql.Tx, hostID, targetID int64, target, targetType string) error {
+	if targetType == "filesystem" {
+		return nil
+	}
+	if _, err := tx.ExecContext(ctx, `
+		UPDATE container_images SET target_id = ?
+		WHERE host_id = ? AND (
+		  ref = ? OR substr(replace(image_id,'sha256:',''),1,12) = ?
+		  OR image_id IN (SELECT image_id FROM container_images WHERE host_id = ?
+		    AND (ref = ? OR substr(replace(image_id,'sha256:',''),1,12) = ?)))`,
+		targetID, hostID, target, target, hostID, target, target); err != nil {
+		return fmt.Errorf("link container images: %w", err)
+	}
+	return nil
+}
+
+// pruneTargetFindingsTx keeps the findings of a target's latest two scans only
+// (current + diff base).
+func pruneTargetFindingsTx(ctx context.Context, tx *sql.Tx, targetID int64) error {
+	_, err := tx.ExecContext(ctx, `
+		DELETE FROM findings WHERE scan_id IN (
+		  SELECT id FROM scans WHERE target_id=? AND id NOT IN (SELECT id FROM scans WHERE target_id=? ORDER BY id DESC LIMIT 2))`,
+		targetID, targetID)
+	return err
 }
 
 func upsertHost(ctx context.Context, tx *sql.Tx, m IngestMeta, ts string) (int64, error) {
@@ -341,13 +395,26 @@ func (s *Store) Heartbeat(ctx context.Context, m IngestMeta) (int64, error) {
 	if err != nil {
 		return 0, err
 	}
-	return id, tx.Commit()
+	if err := tx.Commit(); err != nil {
+		return 0, err
+	}
+	s.bumpGen()
+	return id, nil
 }
 
 // CompleteRun marks the end of an agent run. Targets the agent no longer
 // reports (removed containers, deleted images) are retired so they stop
 // counting. A nil list retires nothing; an empty list retires every target.
 func (s *Store) CompleteRun(ctx context.Context, m IngestMeta, status string, targets []string) (retired int64, err error) {
+	return s.CompleteRunWithImages(ctx, m, status, targets, nil)
+}
+
+// CompleteRunWithImages atomically records the end of an agent run, retires
+// any omitted targets (when targets != nil), and replaces the host's running
+// container image inventory (when imgs != nil, after retirement so retired
+// targets are never linked). A nil imgs leaves existing images unchanged; a
+// non-nil empty slice clears them.
+func (s *Store) CompleteRunWithImages(ctx context.Context, m IngestMeta, status string, targets []string, imgs []ContainerImage) (retired int64, err error) {
 	tx, err := s.w.BeginTx(ctx, nil)
 	if err != nil {
 		return 0, err
@@ -364,10 +431,12 @@ func (s *Store) CompleteRun(ctx context.Context, m IngestMeta, status string, ta
 		q := `UPDATE targets SET retired_at=? WHERE host_id=? AND retired_at IS NULL`
 		args := []any{now(), hostID}
 		if len(targets) > 0 { // an empty list retires every target
-			q += ` AND name NOT IN (` + strings.TrimSuffix(strings.Repeat("?,", len(targets)), ",") + `)`
-			for _, t := range targets {
-				args = append(args, t)
+			raw, err := json.Marshal(targets)
+			if err != nil {
+				return 0, err
 			}
+			q += ` AND name NOT IN (SELECT value FROM json_each(?))`
+			args = append(args, string(raw))
 		}
 		res, err := tx.ExecContext(ctx, q, args...)
 		if err != nil {
@@ -375,29 +444,45 @@ func (s *Store) CompleteRun(ctx context.Context, m IngestMeta, status string, ta
 		}
 		retired, _ = res.RowsAffected()
 		if retired > 0 {
-			// Forget the indexed SHA too: the same SBOM must be indexed again
-			// if the target comes back after its package rows are gone.
-			if _, err := tx.ExecContext(ctx, `DELETE FROM target_packages WHERE target_id IN
-				(SELECT id FROM targets WHERE host_id=? AND retired_at IS NOT NULL)`, hostID); err != nil {
+			if _, err := tx.ExecContext(ctx, `DELETE FROM findings WHERE scan_id IN (
+				SELECT s.id FROM scans s JOIN targets t ON t.id = s.target_id
+				WHERE t.host_id = ? AND t.retired_at IS NOT NULL)`, hostID); err != nil {
 				return 0, err
 			}
+			// Forget the indexed SHA on retired targets and reclaim any
+			// sbom_package_sets no longer referenced by a live target.
 			if _, err := tx.ExecContext(ctx, `UPDATE target_sboms SET pkgs_sha='', pkgs_status='pending', pkgs_error=''
 				WHERE target_id IN (SELECT id FROM targets WHERE host_id=? AND retired_at IS NOT NULL)`, hostID); err != nil {
 				return 0, err
 			}
-			// Containers still running under a retired target's image lose
-			// their findings link.
-			if _, err := tx.ExecContext(ctx, `UPDATE container_images SET target_id = NULL
-				WHERE host_id = ? AND target_id IN (SELECT id FROM targets WHERE host_id = ? AND retired_at IS NOT NULL)`,
-				hostID, hostID); err != nil {
+			if _, err := pruneOrphanSBOMPackagesTx(ctx, tx); err != nil {
 				return 0, err
 			}
-			if err := refreshDaily(ctx, tx); err != nil {
-				return 0, err
+			// Containers still running under a retired target's image lose
+			// their findings link (skipped when imgs != nil since replaceHostImagesTx
+			// immediately overwrites target_id for all running containers).
+			if imgs == nil {
+				if _, err := tx.ExecContext(ctx, `UPDATE container_images SET target_id = NULL
+					WHERE host_id = ? AND target_id IN (SELECT id FROM targets WHERE host_id = ? AND retired_at IS NOT NULL)`,
+					hostID, hostID); err != nil {
+					return 0, err
+				}
 			}
 		}
 	}
-	return retired, tx.Commit()
+	if imgs != nil {
+		if err := replaceHostImagesTx(ctx, tx, hostID, imgs); err != nil {
+			return 0, err
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		return 0, err
+	}
+	if retired > 0 {
+		s.markDailyDirty()
+	}
+	s.bumpGen()
+	return retired, nil
 }
 
 // refreshDaily snapshots today's active exposure for trend charts.
@@ -416,18 +501,31 @@ func refreshDaily(ctx context.Context, tx *sql.Tx) error {
 	return err
 }
 
-// RefreshDaily is called after triage changes and on a daily tick so the
-// trend line has a point for every day even without new reports.
+// RefreshDaily is called on a periodic tick so the trend line has a point for
+// every day even without new reports.
 func (s *Store) RefreshDaily(ctx context.Context) error {
+	s.dailyMu.Lock()
+	defer s.dailyMu.Unlock()
+	return s.refreshDailyLocked(ctx)
+}
+
+func (s *Store) refreshDailyLocked(ctx context.Context) error {
+	s.dailyDirty.Store(false)
 	tx, err := s.w.BeginTx(ctx, nil)
 	if err != nil {
+		s.dailyDirty.Store(true)
 		return err
 	}
 	defer tx.Rollback()
 	if err := refreshDaily(ctx, tx); err != nil {
+		s.dailyDirty.Store(true)
 		return err
 	}
-	return tx.Commit()
+	if err := tx.Commit(); err != nil {
+		s.dailyDirty.Store(true)
+		return err
+	}
+	return nil
 }
 
 func b2i(b bool) int {

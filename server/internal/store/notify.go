@@ -8,10 +8,12 @@ package store
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
+	"strconv"
 	"strings"
 
-	"github.com/amanahlab/labwarden/server/internal/registry"
+	"github.com/coronas2k/labwarden/server/internal/registry"
 )
 
 // PendingAlert is one queued notification row, with the host's current group
@@ -68,8 +70,11 @@ func (s *Store) DeletePendingAlerts(ctx context.Context, ids []int64) error {
 	if len(ids) == 0 {
 		return nil
 	}
-	_, err := s.w.ExecContext(ctx, `DELETE FROM notify_pending WHERE id IN (`+
-		strings.TrimSuffix(strings.Repeat("?,", len(ids)), ",")+`)`, int64s(ids)...)
+	raw, err := json.Marshal(ids)
+	if err != nil {
+		return err
+	}
+	_, err = s.w.ExecContext(ctx, `DELETE FROM notify_pending WHERE id IN (SELECT value FROM json_each(?))`, string(raw))
 	return err
 }
 
@@ -79,30 +84,25 @@ func (s *Store) BumpPendingAlertAttempts(ctx context.Context, ids []int64, maxAt
 	if len(ids) == 0 {
 		return 0, nil
 	}
-	ph := strings.TrimSuffix(strings.Repeat("?,", len(ids)), ",")
+	raw, err := json.Marshal(ids)
+	if err != nil {
+		return 0, err
+	}
 	tx, err := s.w.BeginTx(ctx, nil)
 	if err != nil {
 		return 0, err
 	}
 	defer tx.Rollback()
-	if _, err := tx.ExecContext(ctx, `UPDATE notify_pending SET attempts=attempts+1 WHERE id IN (`+ph+`)`, int64s(ids)...); err != nil {
+	if _, err := tx.ExecContext(ctx, `UPDATE notify_pending SET attempts=attempts+1 WHERE id IN (SELECT value FROM json_each(?))`, string(raw)); err != nil {
 		return 0, err
 	}
-	res, err := tx.ExecContext(ctx, `DELETE FROM notify_pending WHERE attempts>=? AND id IN (`+ph+`)`,
-		append([]any{maxAttempts}, int64s(ids)...)...)
+	res, err := tx.ExecContext(ctx, `DELETE FROM notify_pending WHERE attempts>=? AND id IN (SELECT value FROM json_each(?))`,
+		maxAttempts, string(raw))
 	if err != nil {
 		return 0, err
 	}
 	dropped, _ = res.RowsAffected()
 	return dropped, tx.Commit()
-}
-
-func int64s(ids []int64) []any {
-	out := make([]any, len(ids))
-	for i, id := range ids {
-		out[i] = id
-	}
-	return out
 }
 
 // GetOpState returns the recorded state of an operational alert subject
@@ -257,7 +257,7 @@ func (s *Store) DigestSummary(ctx context.Context, days int) (*DigestStats, erro
 		days = 1
 	}
 	out := &DigestStats{Days: days}
-	since := "-" + itoa(days) + " days"
+	since := "-" + strconv.Itoa(days) + " days"
 	err := s.r.QueryRowContext(ctx, `SELECT
 		(SELECT COALESCE(SUM(new_count),0) FROM scans WHERE received_at >= strftime('%Y-%m-%dT%H:%M:%SZ','now',?)),
 		(SELECT COALESCE(SUM(fixed_count),0) FROM scans WHERE received_at >= strftime('%Y-%m-%dT%H:%M:%SZ','now',?)),

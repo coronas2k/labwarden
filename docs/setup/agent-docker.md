@@ -8,7 +8,7 @@ The Docker agent scans **containers only**, not the host's own packages. To scan
 
 - A Docker host with **Docker Compose v2**, on amd64 or arm64.
 - Network access to the dashboard. Use its **`https://`** address: set up HTTPS first (see the [Compose guide](server-docker-compose.md), [Caddy](reverse-proxy-caddy.md) or [nginx](reverse-proxy-nginx.md)).
-- An enrollment token from **Settings → Enrollment tokens**, with a short expiry and a host limit.
+- An enrollment token from **Settings → Enrollment** (or **Add host** in the top bar), with a short expiry and a host limit.
 - Room for a scan. Each image takes seconds to about half a minute and up to about 1 GB of memory for a large image, and free disk in the agent's volume about the size of the largest image.
 
 ## How it reaches Docker safely
@@ -48,9 +48,9 @@ services:
     # No "ports:" here: only the agent, on this Compose network, can reach the proxy.
 
   labwarden-agent:
-    # Release tag + multi-arch index digest. The Settings snippet always has
+    # Release tag + multi-arch index digest. The Add host snippet always has
     # the one that matches your dashboard.
-    image: ghcr.io/amanahlab/labwarden-agent:0.5.0@sha256:f0d986f650086000ac36bfb198f3382a9731033d8eb82a8162347669c4000184
+    image: ghcr.io/coronas2k/labwarden-agent:0.7.2@sha256:1a609943978d9d0985a72318451e5824da400073111336aececdbedd1e650454
     restart: unless-stopped
     depends_on: [docker-proxy]
     read_only: true
@@ -74,7 +74,7 @@ volumes:
   labwarden-agent-db: {}
 ```
 
-Set `LABWARDEN_URL` to your dashboard's address and `LABWARDEN_HOST` to the name you want in the dashboard. **Settings → Connect a host → Docker Compose** shows the same file with your address filled in.
+Set `LABWARDEN_URL` to your dashboard's address and `LABWARDEN_HOST` to the name you want in the dashboard. **Add host → Docker Compose** shows the same file with your address filled in.
 
 ## 3. Start it
 
@@ -122,7 +122,7 @@ Put the CA certificate next to `compose.yaml` as `ca.pem`, then add to the `labw
 
 ## Updating
 
-Set `image:` to the line from **Settings → Connect a host → Docker Compose** after you update the dashboard, then:
+Set `image:` to the line from **Add host → Docker Compose** after you update the dashboard, then:
 
 ```bash
 docker compose pull
@@ -131,7 +131,7 @@ docker compose up -d
 
 ## Without Compose
 
-**Settings → Connect a host → Docker host** shows a one-line `docker run` command. It mounts the Docker socket read-only into the agent instead of using a proxy. That is simpler, but it gives the agent root-equivalent access to the host. Prefer the Compose setup above.
+**Add host → Docker host** shows a one-line `docker run` command. It mounts the Docker socket read-only into the agent instead of using a proxy. That is simpler, but it gives the agent root-equivalent access to the host. Prefer the Compose setup above.
 
 ## Secure setup checklist
 

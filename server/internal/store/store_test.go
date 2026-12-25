@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"math"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -13,8 +14,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/amanahlab/labwarden/server/internal/eol"
-	"github.com/amanahlab/labwarden/server/internal/grype"
+	"github.com/coronas2k/labwarden/server/internal/eol"
+	"github.com/coronas2k/labwarden/server/internal/grype"
 )
 
 func openTest(t *testing.T) *Store {
@@ -353,7 +354,7 @@ func TestPackageIndexLifecycle(t *testing.T) {
 			t.Fatalf("index status = %+v, %v; want %+v", got, err, want)
 		}
 		var n int
-		if err := s.r.QueryRowContext(ctx, `SELECT COUNT(*) FROM target_packages`).Scan(&n); err != nil || n != rows {
+		if err := s.r.QueryRowContext(ctx, `SELECT COUNT(*) FROM sbom_packages`).Scan(&n); err != nil || n != rows {
 			t.Fatalf("stored packages = %d, %v; want %d", n, err, rows)
 		}
 	}
@@ -451,19 +452,29 @@ func TestPackageInventory(t *testing.T) {
 		len(got.Items[0].Targets) != 2 || got.Items[0].Targets[0].HostName != "west" {
 		t.Fatalf("filtered = %+v, %v", got, err)
 	}
+	multi, err := s.ListPackages(ctx, PackageFilter{PkgType: "deb,rpm", Groups: []string{"west", "east"}}, Page{})
+	if err != nil || multi.Total != 3 {
+		t.Fatalf("multi pkg_type+group = %+v, %v; want total 3", multi, err)
+	}
+	byHostIDs, err := s.ListPackages(ctx, PackageFilter{HostIDs: []int64{got.Items[0].Targets[0].HostID}}, Page{})
+	if err != nil || byHostIDs.Total != 3 || byHostIDs.Items[0].Hosts != 1 {
+		t.Fatalf("multi host_ids = %+v, %v", byHostIDs, err)
+	}
 }
 
 func TestPackageExactLookupPlan(t *testing.T) {
 	s := openTest(t)
 	q, args := (PackageFilter{Name: "lib", Version: "1"}).inventorySQL()
-	rows, err := s.r.QueryContext(t.Context(), `EXPLAIN QUERY PLAN `+q+packageCountsSQL+`
+	rows, err := s.r.QueryContext(t.Context(), `EXPLAIN QUERY PLAN `+q+`,
+		inv_pkg AS MATERIALIZED (SELECT DISTINCT target_id, scan_id, host_id, grp, name, version, type FROM inventory)`+
+		packageCountsCTE("inv_pkg", true)+`
 		SELECT i.name, i.version, i.type, MAX(i.purl), c.vulns FROM inventory i
 		LEFT JOIN counts c USING(name,version,type) GROUP BY i.name,i.version,i.type`, args...)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer rows.Close()
-	found := false
+	foundInv, foundFindings := false, false
 	for rows.Next() {
 		var id, parent, unused int
 		var detail string
@@ -471,13 +482,15 @@ func TestPackageExactLookupPlan(t *testing.T) {
 			t.Fatal(err)
 		}
 		t.Log(detail)
-		// The four-column membership probe in active is not the outer lookup.
-		if strings.Contains(detail, "SEARCH tp") && strings.Contains(detail, "target_packages_name (name=? AND version=?)") {
-			found = true
+		if strings.Contains(detail, "SEARCH sp") && strings.Contains(detail, "sbom_packages_name (name=? AND version=?)") {
+			foundInv = true
+		}
+		if strings.Contains(detail, "SEARCH f USING INDEX findings_pkg_lookup") {
+			foundFindings = true
 		}
 	}
-	if err := rows.Err(); err != nil || !found {
-		t.Fatalf("exact lookup did not use the name/version index: %v", err)
+	if err := rows.Err(); err != nil || !foundInv || !foundFindings {
+		t.Fatalf("expected sbom_packages_name (%v) and findings_pkg_lookup (%v): %v", foundInv, foundFindings, err)
 	}
 }
 
@@ -690,7 +703,7 @@ func TestCurrentFindingsPrecedenceAndExpiry(t *testing.T) {
 	}
 	vid := fl.Items[0].VulnID
 
-	// Verify current_findings uses the triage_rules_scope index for all four scopes.
+	// Rules are looked up by vulnerability, never by reading all of them per finding.
 	planRows, err := s.r.QueryContext(ctx, `EXPLAIN QUERY PLAN SELECT status FROM current_findings WHERE target_id=? AND vuln_id=?`, r1.TargetID, vid)
 	if err != nil {
 		t.Fatal(err)
@@ -706,8 +719,8 @@ func TestCurrentFindingsPrecedenceAndExpiry(t *testing.T) {
 		planLines = append(planLines, detail)
 	}
 	planRows.Close()
-	if hits := strings.Count(strings.Join(planLines, "\n"), "triage_rules_scope"); hits != 4 {
-		t.Fatalf("expected 4 triage_rules_scope index lookups, got %d:\n%s", hits, strings.Join(planLines, "\n"))
+	if joined := strings.Join(planLines, "\n"); !strings.Contains(joined, "SEARCH r USING INDEX triage_rules_vuln") {
+		t.Fatalf("triage rules are not looked up by vulnerability:\n%s", joined)
 	}
 
 	statusFor := func(targetID int64) string {
@@ -1402,6 +1415,111 @@ func TestFindingFilterNewDaysAndPkgName(t *testing.T) {
 	}
 }
 
+func TestFindingFilterQueryMatchesHostAndTarget(t *testing.T) {
+	ctx := context.Background()
+	s := openTest(t)
+	if _, err := s.IngestReport(ctx, IngestMeta{Host: "alpha-edge", Kind: "vm", Target: "/srv/api"}, fixture(t, "app-dir.json")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.IngestReport(ctx, IngestMeta{Host: "beta-db", Kind: "vm", Target: "/var/data"}, fixture(t, "app-dir.json")); err != nil {
+		t.Fatal(err)
+	}
+
+	byHost, err := s.ListFindings(ctx, FindingFilter{Q: "alpha-edge"}, Page{Size: 500})
+	if err != nil || byHost.Total == 0 {
+		t.Fatalf("Q=alpha-edge: total=%d err=%v", byHost.Total, err)
+	}
+	for _, r := range byHost.Items {
+		if r.HostName != "alpha-edge" {
+			t.Fatalf("Q=alpha-edge returned host %q", r.HostName)
+		}
+	}
+
+	byTarget, err := s.ListFindings(ctx, FindingFilter{Q: "/var/data"}, Page{Size: 500})
+	if err != nil || byTarget.Total == 0 {
+		t.Fatalf("Q=/var/data: total=%d err=%v", byTarget.Total, err)
+	}
+	for _, r := range byTarget.Items {
+		if r.TargetName != "/var/data" {
+			t.Fatalf("Q=/var/data returned target %q", r.TargetName)
+		}
+	}
+
+	var streamed int
+	if err := s.StreamFindings(ctx, FindingFilter{Q: "alpha-edge"}, Page{}, func(r FindingRow) error {
+		if r.HostName != "alpha-edge" {
+			t.Fatalf("StreamFindings Q=alpha-edge returned host %q", r.HostName)
+		}
+		streamed++
+		return nil
+	}); err != nil || streamed != byHost.Total {
+		t.Fatalf("StreamFindings Q=alpha-edge: count=%d want=%d err=%v", streamed, byHost.Total, err)
+	}
+}
+
+func TestFindingFilterMultiSelectGroupPkgTypeAndFix(t *testing.T) {
+	ctx := context.Background()
+	s := openTest(t)
+	if _, err := s.IngestReport(ctx, IngestMeta{Host: "h-edge", Kind: "vm", Group: "edge", Target: "/"}, fixture(t, "app-dir.json")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.IngestReport(ctx, IngestMeta{Host: "h-core", Kind: "vm", Group: "core", Target: "/"}, fixture(t, "alpine312.json")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.IngestReport(ctx, IngestMeta{Host: "h-lab", Kind: "vm", Group: "lab", Target: "/"}, fixture(t, "app-dir.json")); err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err := s.IngestReport(ctx, IngestMeta{Host: "h-comma", Kind: "vm", Group: "prod,east", Target: "/"}, fixture(t, "app-dir.json")); err != nil {
+		t.Fatal(err)
+	}
+
+	multiGrp, err := s.ListFindings(ctx, FindingFilter{Groups: []string{"edge", "core"}}, Page{Size: 500})
+	if err != nil || multiGrp.Total == 0 {
+		t.Fatalf("Groups=[edge core]: total=%d err=%v", multiGrp.Total, err)
+	}
+	seenGrp := map[string]bool{}
+	for _, r := range multiGrp.Items {
+		if r.Group != "edge" && r.Group != "core" {
+			t.Fatalf("unexpected group %q", r.Group)
+		}
+		seenGrp[r.Group] = true
+	}
+	if !seenGrp["edge"] || !seenGrp["core"] {
+		t.Fatalf("expected both edge and core groups, got %v", seenGrp)
+	}
+
+	commaGrp, err := s.ListFindings(ctx, FindingFilter{Groups: []string{"prod,east"}}, Page{Size: 500})
+	if err != nil || commaGrp.Total == 0 {
+		t.Fatalf("Groups=[prod,east]: total=%d err=%v", commaGrp.Total, err)
+	}
+	for _, r := range commaGrp.Items {
+		if r.Group != "prod,east" {
+			t.Fatalf("unexpected group %q for literal comma filter", r.Group)
+		}
+	}
+
+	multiPkg, err := s.ListFindings(ctx, FindingFilter{PkgType: "npm,apk"}, Page{Size: 500})
+	if err != nil || multiPkg.Total == 0 {
+		t.Fatalf("PkgType=npm,apk: total=%d err=%v", multiPkg.Total, err)
+	}
+	for _, r := range multiPkg.Items {
+		if r.PkgType != "npm" && r.PkgType != "apk" {
+			t.Fatalf("unexpected pkg_type %q", r.PkgType)
+		}
+	}
+
+	multiFix, err := s.ListFindings(ctx, FindingFilter{Fix: "not-fixed,wont-fix,unknown"}, Page{Size: 500})
+	if err != nil {
+		t.Fatalf("Fix multi: %v", err)
+	}
+	for _, r := range multiFix.Items {
+		if r.FixState == "fixed" {
+			t.Fatalf("unexpected fixed state in unfixable filter")
+		}
+	}
+}
+
 func TestListVulnPackages(t *testing.T) {
 	ctx := context.Background()
 	s := openTest(t)
@@ -1427,8 +1545,8 @@ func TestListVulnPackages(t *testing.T) {
 	}
 	addFinding := func(scanID int64, vulnID, sev string, rank int, pkg, ver, fixState, fixVers string, kev int, risk float64) {
 		t.Helper()
-		exec(`INSERT INTO findings(scan_id,vuln_id,severity,sev_rank,pkg_name,pkg_version,pkg_type,fix_state,fix_versions,risk,kev,first_seen)
-			VALUES (?,?,?,?,?,?,'deb',?,?,?,?,?)`, scanID, vulnID, sev, rank, pkg, ver, fixState, fixVers, risk, kev, ts)
+		exec(`INSERT INTO findings(scan_id,vuln_id,severity,sev_rank,pkg_name,pkg_version,pkg_type,fix_state,fix_versions,risk,kev,first_seen,is_current)
+			VALUES (?,?,?,?,?,?,'deb',?,?,?,?,?,1)`, scanID, vulnID, sev, rank, pkg, ver, fixState, fixVers, risk, kev, ts)
 	}
 	// Three CVEs on img-a fixed by the same openssl bump: one row.
 	addFinding(100, "CVE-A", "Critical", 5, "openssl", "1.0", "fixed", "1.1", 0, 50)
@@ -1501,11 +1619,9 @@ func TestListVulnPackages(t *testing.T) {
 		}
 	}
 
-	// The grouped query must keep using the triage_rules_scope index for each
-	// of the four scopes and must not fall back to full scans of triage_rules
-	// or targets.
+	// The grouped query must not read all targets or triage rules per finding.
 	planRows, err := s.r.QueryContext(ctx, `EXPLAIN QUERY PLAN
-		SELECT cf.target_id, cf.pkg_name, cf.pkg_version, cf.pkg_type, cf.fix_versions, COUNT(*)
+		SELECT cf.target_id, cf.pkg_name, cf.pkg_version, cf.pkg_type, cf.fix_versions, COUNT(*), MAX(cf.status)
 		FROM current_findings cf JOIN vulns v ON v.id = cf.vuln_id
 		GROUP BY cf.target_id, cf.pkg_name, cf.pkg_version, cf.pkg_type, cf.fix_versions`)
 	if err != nil {
@@ -1523,13 +1639,8 @@ func TestListVulnPackages(t *testing.T) {
 	}
 	planRows.Close()
 	joined := strings.Join(planLines, "\n")
-	if hits := strings.Count(joined, "triage_rules_scope"); hits != 4 {
-		t.Fatalf("expected 4 triage_rules_scope index lookups, got %d:\n%s", hits, joined)
-	}
-	for _, line := range planLines {
-		if strings.Contains(line, "SCAN triage_rules") || strings.Contains(line, "SCAN targets") {
-			t.Fatalf("unintended full scan:\n%s", joined)
-		}
+	if !strings.Contains(joined, "SEARCH r USING INDEX triage_rules_vuln") || strings.Contains(joined, "SCAN t ") || strings.HasSuffix(joined, "SCAN t") {
+		t.Fatalf("unintended full scan:\n%s", joined)
 	}
 }
 
@@ -1776,6 +1887,54 @@ func TestMetricsSnapshot(t *testing.T) {
 	}
 	if snap.Images["local"] != 1 {
 		t.Fatalf("images: %+v", snap.Images)
+	}
+
+	// Repeated scrapes at the same DataVersion hit the cache.
+	snap2, err := s.MetricsSnapshot(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if snap2 != snap {
+		t.Fatalf("expected cached MetricsSnapshot pointer reuse")
+	}
+
+	// Triage mutation invalidates the cache immediately.
+	vulns, err := s.ListVulns(ctx, FindingFilter{}, Page{Page: 1, Size: 1})
+	if err != nil || len(vulns.Items) == 0 {
+		t.Fatalf("ListVulns: %+v, %v", vulns, err)
+	}
+	vulnID := vulns.Items[0].ID
+	if err := s.SetTriageRule(ctx, vulnID, TriageScope{Scope: "global"}, "ignored", "metrics test", ""); err != nil {
+		t.Fatal(err)
+	}
+	snapTriaged, err := s.MetricsSnapshot(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if snapTriaged == snap || snapTriaged.Findings.Total >= snap.Findings.Total {
+		t.Fatalf("expected MetricsSnapshot invalidation after triage: before=%d after=%d", snap.Findings.Total, snapTriaged.Findings.Total)
+	}
+
+	// Expiring triage rule invalidates the cache once its deadline passes.
+	exp := time.Now().UTC().Add(2 * time.Second).Format(time.RFC3339)
+	if err := s.SetTriageRule(ctx, vulnID, TriageScope{Scope: "global"}, "ignored", "short expiry", exp); err != nil {
+		t.Fatal(err)
+	}
+	snapBeforeExp, err := s.MetricsSnapshot(ctx)
+	if err != nil || snapBeforeExp.Findings.Total != snapTriaged.Findings.Total {
+		t.Fatalf("before expiry: %+v, %v", snapBeforeExp, err)
+	}
+	// Backdate the rule's expires_at and force SyncDataVersion's deadline to fire.
+	past := time.Now().UTC().Add(-time.Second).Format(time.RFC3339)
+	if _, err := s.w.ExecContext(ctx, `UPDATE triage_rules SET expires_at = ? WHERE vuln_id = ?`, past, vulnID); err != nil {
+		t.Fatal(err)
+	}
+	s.deadlineMu.Lock()
+	s.nextDeadline = time.Now().UTC().Add(-time.Second)
+	s.deadlineMu.Unlock()
+	snapAfterExp, err := s.MetricsSnapshot(ctx)
+	if err != nil || snapAfterExp.Findings.Total != snap.Findings.Total {
+		t.Fatalf("after triage expiry: got %d findings, want %d (err=%v)", snapAfterExp.Findings.Total, snap.Findings.Total, err)
 	}
 }
 
@@ -2187,6 +2346,38 @@ func TestPruneEvents(t *testing.T) {
 	}
 }
 
+func TestListEventsAndScansMultiSelect(t *testing.T) {
+	ctx := t.Context()
+	st := openTest(t)
+	for _, ev := range []Event{
+		{Level: "error", Source: "agent", Host: "web-01", Message: "m1"},
+		{Level: "warn", Source: "scanner", Host: "db-01", Message: "m2"},
+		{Level: "info", Source: "auth", Host: "cache-01", Message: "m3"},
+	} {
+		if err := st.AddEvent(ctx, ev); err != nil {
+			t.Fatal(err)
+		}
+	}
+	evList, err := st.ListEvents(ctx, EventFilter{Source: "agent,scanner", Host: "web-01,db-01"}, Page{Size: 20})
+	if err != nil || evList.Total != 2 {
+		t.Fatalf("ListEvents CSV filter: total=%d err=%v", evList.Total, err)
+	}
+
+	for _, src := range []string{"agent", "server"} {
+		if _, err := st.IngestReport(ctx, IngestMeta{Host: "web-01", Kind: "vm", Group: "prod", Target: "/", Source: src}, fixture(t, "alpine312.json")); err != nil {
+			t.Fatal(err)
+		}
+	}
+	scans, err := st.ListScans(ctx, ScanFilter{Source: "agent,server"}, Page{Size: 20})
+	if err != nil || scans.Total != 2 {
+		t.Fatalf("ListScans CSV source: total=%d err=%v", scans.Total, err)
+	}
+	onlyAgent, err := st.ListScans(ctx, ScanFilter{Source: "agent"}, Page{Size: 20})
+	if err != nil || onlyAgent.Total != 1 {
+		t.Fatalf("ListScans single source: total=%d err=%v", onlyAgent.Total, err)
+	}
+}
+
 func TestCentralTargetLifecycle(t *testing.T) {
 	ctx := t.Context()
 	st := openTest(t)
@@ -2239,5 +2430,1286 @@ func TestCentralTargetLifecycle(t *testing.T) {
 	}
 	if _, err := st.GetCentralTarget(ctx, c.ID); !errors.Is(err, sql.ErrNoRows) {
 		t.Fatalf("GetCentralTarget after delete: err = %v, want ErrNoRows", err)
+	}
+}
+
+func TestOpenPragmasPoolAndURIEncoding(t *testing.T) {
+	ctx := t.Context()
+	dir := filepath.Join(t.TempDir(), "dir #1 %20?q")
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	dbPath := filepath.Join(dir, "labwarden.db")
+	st, err := Open(dbPath)
+	if err != nil {
+		t.Fatalf("Open(%q): %v", dbPath, err)
+	}
+	defer st.Close()
+	if _, err := os.Stat(dbPath); err != nil {
+		t.Fatalf("db file not created at exact URI-encoded path %q: %v", dbPath, err)
+	}
+
+	var mode string
+	var busy, fk, syncMode, tempStore, cacheSize int
+	if err := st.w.QueryRowContext(ctx, `PRAGMA journal_mode`).Scan(&mode); err != nil || mode != "wal" {
+		t.Fatalf("writer journal_mode = %q (%v), want wal", mode, err)
+	}
+	if err := st.w.QueryRowContext(ctx, `PRAGMA busy_timeout`).Scan(&busy); err != nil || busy != 10000 {
+		t.Fatalf("writer busy_timeout = %d (%v), want 10000", busy, err)
+	}
+	if err := st.w.QueryRowContext(ctx, `PRAGMA foreign_keys`).Scan(&fk); err != nil || fk != 1 {
+		t.Fatalf("writer foreign_keys = %d (%v), want 1", fk, err)
+	}
+	if err := st.w.QueryRowContext(ctx, `PRAGMA synchronous`).Scan(&syncMode); err != nil || syncMode != 1 {
+		t.Fatalf("writer synchronous = %d (%v), want 1", syncMode, err)
+	}
+	if err := st.w.QueryRowContext(ctx, `PRAGMA temp_store`).Scan(&tempStore); err != nil || tempStore != 2 {
+		t.Fatalf("writer temp_store = %d (%v), want 2 (MEMORY)", tempStore, err)
+	}
+	if err := st.w.QueryRowContext(ctx, `PRAGMA cache_size`).Scan(&cacheSize); err != nil || cacheSize != -16000 {
+		t.Fatalf("writer cache_size = %d (%v), want -16000", cacheSize, err)
+	}
+	// _dqs=false rejects double-quoted string literals.
+	var dqsTest string
+	if err := st.w.QueryRowContext(ctx, `SELECT "not_a_column"`).Scan(&dqsTest); err == nil {
+		t.Fatalf("expected _dqs=false to reject double-quoted string literal, got %q", dqsTest)
+	}
+	// _defensive=true turns PRAGMA writable_schema=ON into a no-op.
+	if _, err := st.w.ExecContext(ctx, `PRAGMA writable_schema = ON`); err != nil {
+		t.Fatalf("PRAGMA writable_schema: %v", err)
+	}
+	var writable int
+	if err := st.w.QueryRowContext(ctx, `PRAGMA writable_schema`).Scan(&writable); err != nil || writable != 0 {
+		t.Fatalf("writer writable_schema = %d (%v), want 0 (_defensive=true)", writable, err)
+	}
+
+	// Reader PRAGMAs and read-only enforcement.
+	var qOnly, rBusy, rTemp, rCache int
+	if err := st.r.QueryRowContext(ctx, `PRAGMA query_only`).Scan(&qOnly); err != nil || qOnly != 1 {
+		t.Fatalf("reader query_only = %d (%v), want 1", qOnly, err)
+	}
+	if err := st.r.QueryRowContext(ctx, `PRAGMA busy_timeout`).Scan(&rBusy); err != nil || rBusy != 10000 {
+		t.Fatalf("reader busy_timeout = %d (%v), want 10000", rBusy, err)
+	}
+	if err := st.r.QueryRowContext(ctx, `PRAGMA temp_store`).Scan(&rTemp); err != nil || rTemp != 2 {
+		t.Fatalf("reader temp_store = %d (%v), want 2", rTemp, err)
+	}
+	if err := st.r.QueryRowContext(ctx, `PRAGMA cache_size`).Scan(&rCache); err != nil || rCache != -32000 {
+		t.Fatalf("reader cache_size = %d (%v), want -32000", rCache, err)
+	}
+	if _, err := st.r.ExecContext(ctx, `INSERT INTO events(ts, level, source, message) VALUES ('2026-01-01T00:00:00Z','info','test','ro')`); err == nil {
+		t.Fatal("expected write on reader pool to fail")
+	}
+
+	// Reader pool keeps idle connections after parallel bursts (SetMaxIdleConns(4)).
+	const conns = 4
+	ready := make(chan struct{}, conns)
+	release := make(chan struct{})
+	var wg sync.WaitGroup
+	wg.Add(conns)
+	for range conns {
+		go func() {
+			defer wg.Done()
+			c, err := st.r.Conn(ctx)
+			if err != nil {
+				return
+			}
+			defer c.Close()
+			var one int
+			_ = c.QueryRowContext(ctx, `SELECT 1`).Scan(&one)
+			ready <- struct{}{}
+			<-release
+		}()
+	}
+	for range conns {
+		<-ready
+	}
+	close(release)
+	wg.Wait()
+	if idle := st.r.Stats().Idle; idle < conns {
+		t.Fatalf("reader idle conns = %d, want >= %d (SetMaxIdleConns(4))", idle, conns)
+	}
+}
+
+func TestCompleteRunExceedsSQLiteVarLimit(t *testing.T) {
+	ctx := t.Context()
+	s := openTest(t)
+	rep := fixture(t, "app-dir.json")
+	if _, err := s.IngestReport(ctx, IngestMeta{Host: "docker-big", Kind: "docker", Target: "keep-me"}, rep); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.IngestReport(ctx, IngestMeta{Host: "docker-big", Kind: "docker", Target: "retire-me"}, rep); err != nil {
+		t.Fatal(err)
+	}
+	targets := make([]string, 35000)
+	targets[0] = "keep-me"
+	for i := 1; i < len(targets); i++ {
+		targets[i] = fmt.Sprintf("t-%d", i)
+	}
+	retired, err := s.CompleteRun(ctx, IngestMeta{Host: "docker-big", Kind: "docker"}, "ok", targets)
+	if err != nil {
+		t.Fatalf("CompleteRun(%d targets): %v", len(targets), err)
+	}
+	if retired != 1 {
+		t.Fatalf("retired = %d, want 1", retired)
+	}
+}
+
+func TestSummaryNewLast7dNoConcatCollision(t *testing.T) {
+	ctx := t.Context()
+	s := openTest(t)
+	ts := now()
+	if _, err := s.w.ExecContext(ctx, `INSERT INTO hosts(id, name, kind, grp, first_seen, last_seen) VALUES (1, 'vm-1', 'vm', 'lab', ?, ?)`, ts, ts); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.w.ExecContext(ctx, `INSERT INTO targets(id, host_id, name, type, latest_scan_id, first_seen, last_scanned) VALUES (1, 1, '/', 'filesystem', 1, ?, ?)`, ts, ts); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.w.ExecContext(ctx, `INSERT INTO scans(id, target_id, host_id, scanned_at, received_at) VALUES (1, 1, 1, ?, ?)`, ts, ts); err != nil {
+		t.Fatal(err)
+	}
+	for _, id := range []string{"CVE-1", "CVE-1a"} {
+		if _, err := s.w.ExecContext(ctx, `INSERT INTO vulns(id, severity, risk, first_seen, updated_at) VALUES (?, 'High', 5.0, ?, ?)`, id, ts, ts); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := s.w.ExecContext(ctx, `INSERT INTO findings(scan_id, vuln_id, severity, sev_rank, pkg_name, pkg_version, pkg_type, location, fix_state, first_seen, is_current)
+		VALUES (1, 'CVE-1', 'High', 4, 'ab', '1.0', 'deb', '/a', 'fixed', ?, 1),
+		       (1, 'CVE-1a', 'High', 4, 'b', '1.0', 'deb', '/b', 'fixed', ?, 1)`, ts, ts); err != nil {
+		t.Fatal(err)
+	}
+	sum, err := s.Summary(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if sum.NewLast7d != 2 {
+		t.Fatalf("Summary.NewLast7d = %d, want 2 (no string-concat collision)", sum.NewLast7d)
+	}
+}
+
+func TestCloseOptimizesAndCheckpointsWAL(t *testing.T) {
+	ctx := t.Context()
+	dbPath := filepath.Join(t.TempDir(), "close.db")
+	st, err := Open(dbPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.IngestReport(ctx, IngestMeta{Host: "vm-1", Kind: "vm"}, fixture(t, "app-dir.json")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.Summary(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.Close(); err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+	if info, err := os.Stat(dbPath + "-wal"); err == nil && info.Size() > 0 {
+		t.Fatalf("WAL file not truncated on Close: %d bytes", info.Size())
+	}
+	roDSN, err := sqliteDSN(dbPath, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw, err := sql.Open("sqlite", roDSN)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer raw.Close()
+	var statRows int
+	if err := raw.QueryRowContext(ctx, `SELECT COUNT(*) FROM sqlite_stat1`).Scan(&statRows); err != nil || statRows == 0 {
+		t.Fatalf("expected PRAGMA optimize on Close to populate sqlite_stat1: rows=%d err=%v", statRows, err)
+	}
+}
+
+func TestOpenRelativePath(t *testing.T) {
+	t.Chdir(t.TempDir())
+	if err := os.MkdirAll("data", 0o700); err != nil {
+		t.Fatal(err)
+	}
+	st, err := Open(filepath.Join("data", "labwarden.db"))
+	if err != nil {
+		t.Fatalf("Open(relative path): %v", err)
+	}
+	defer st.Close()
+	if err := st.Ping(t.Context()); err != nil {
+		t.Fatalf("Ping: %v", err)
+	}
+}
+
+func TestStatsDailyDeferredAndFreshOnTrends(t *testing.T) {
+	ctx := t.Context()
+	s := openTest(t)
+	res, err := s.IngestReport(ctx, IngestMeta{Host: "vm-daily", Kind: "vm"}, fixture(t, "app-dir.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var rows int
+	if err := s.r.QueryRowContext(ctx, `SELECT COUNT(*) FROM stats_daily`).Scan(&rows); err != nil {
+		t.Fatal(err)
+	}
+	if rows != 0 {
+		t.Fatalf("stats_daily rows right after IngestReport = %d, want 0 (deferred off write tx)", rows)
+	}
+	trends, err := s.Trends(ctx, 30)
+	if err != nil || len(trends) != 1 || trends[0].Hosts != 1 || trends[0].Total == 0 {
+		t.Fatalf("Trends after ingest = %+v, %v", trends, err)
+	}
+	before := trends[0].Total
+
+	// Triage marks dirty without updating synchronously; Trends refreshes on demand.
+	vid := res.NewFindings[0].VulnID
+	if err := s.SetTriageRule(ctx, vid, TriageScope{Scope: "global"}, "ignored", "test", ""); err != nil {
+		t.Fatal(err)
+	}
+	var staleTotal int
+	if err := s.r.QueryRowContext(ctx, `SELECT total FROM stats_daily`).Scan(&staleTotal); err != nil {
+		t.Fatal(err)
+	}
+	if staleTotal != before {
+		t.Fatalf("stats_daily updated synchronously on SetTriageRule: %d -> %d", before, staleTotal)
+	}
+	trends, err = s.Trends(ctx, 30)
+	if err != nil || len(trends) != 1 || trends[0].Total >= before {
+		t.Fatalf("Trends after triage = %+v (before=%d), %v", trends, before, err)
+	}
+
+	// Group change in UpdateHost affects group-scoped triage rules and must mark stats_daily dirty.
+	if _, err := s.Heartbeat(ctx, IngestMeta{Host: "vm-silenced-seed", Kind: "vm", Group: "silenced"}); err != nil {
+		t.Fatal(err)
+	}
+	vid2 := res.NewFindings[1].VulnID
+	if err := s.SetTriageRule(ctx, vid2, TriageScope{Scope: "group", Group: "silenced"}, "ignored", "grp", ""); err != nil {
+		t.Fatal(err)
+	}
+	trends, err = s.Trends(ctx, 30)
+	if err != nil || len(trends) != 1 {
+		t.Fatalf("Trends before group move = %+v, %v", trends, err)
+	}
+	beforeMove := trends[0].Total
+	grp := "silenced"
+	if err := s.UpdateHost(ctx, res.HostID, &grp, nil); err != nil {
+		t.Fatal(err)
+	}
+	trends, err = s.Trends(ctx, 30)
+	if err != nil || len(trends) != 1 || trends[0].Total >= beforeMove {
+		t.Fatalf("Trends after UpdateHost grp change = %+v (before=%d), %v", trends, beforeMove, err)
+	}
+
+	// DeleteHost also refreshes via Trends.
+	if err := s.DeleteHost(ctx, res.HostID); err != nil {
+		t.Fatal(err)
+	}
+	trends, err = s.Trends(ctx, 30)
+	if err != nil || len(trends) != 1 || trends[0].Hosts != 0 || trends[0].Total != 0 {
+		t.Fatalf("Trends after DeleteHost = %+v, %v", trends, err)
+	}
+}
+
+func TestTrendsServesCachedRowsWhenWriterBusy(t *testing.T) {
+	ctx := t.Context()
+	s := openTest(t)
+	if _, err := s.IngestReport(ctx, IngestMeta{Host: "vm-busy-trends", Kind: "vm"}, fixture(t, "app-dir.json")); err != nil {
+		t.Fatal(err)
+	}
+	// Populate an initial cached row and confirm RefreshDaily clears dailyDirty.
+	if err := s.RefreshDaily(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if s.dailyDirty.Load() {
+		t.Fatalf("expected RefreshDaily to clear dailyDirty")
+	}
+	s.markDailyDirty()
+
+	// Hold s.w exclusively while calling Trends with a bounded caller context.
+	locked := make(chan struct{})
+	release := make(chan struct{})
+	done := make(chan error, 1)
+	go func() {
+		tx, err := s.w.BeginTx(ctx, nil)
+		if err != nil {
+			done <- err
+			return
+		}
+		close(locked)
+		<-release
+		done <- tx.Rollback()
+	}()
+	<-locked
+	defer func() {
+		close(release)
+		if err := <-done; err != nil {
+			t.Errorf("release writer lock: %v", err)
+		}
+	}()
+
+	callCtx, cancel := context.WithTimeout(ctx, 1*time.Second)
+	defer cancel()
+	trends, err := s.Trends(callCtx, 30)
+	if err != nil {
+		t.Fatalf("Trends under busy writer failed: %v (want graceful fallback to cached stats_daily)", err)
+	}
+	if len(trends) != 1 || trends[0].Hosts != 1 {
+		t.Fatalf("Trends under busy writer = %+v, want 1 cached row", trends)
+	}
+	if !s.dailyDirty.Load() {
+		t.Fatalf("dailyDirty should stay true when writer-busy refresh was skipped")
+	}
+}
+
+func TestTrendsReturnsImmediatelyWhenDailyMuHeld(t *testing.T) {
+	ctx := t.Context()
+	s := openTest(t)
+	if _, err := s.IngestReport(ctx, IngestMeta{Host: "vm-trylock", Kind: "vm"}, fixture(t, "app-dir.json")); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.RefreshDaily(ctx); err != nil {
+		t.Fatal(err)
+	}
+	s.markDailyDirty()
+
+	// Simulate an in-progress housekeeping refresh holding dailyMu.
+	s.dailyMu.Lock()
+	done := make(chan struct{})
+	var trends []DailyStat
+	var err error
+	go func() {
+		trends, err = s.Trends(ctx, 30)
+		close(done)
+	}()
+	select {
+	case <-done:
+		s.dailyMu.Unlock()
+	case <-time.After(150 * time.Millisecond):
+		s.dailyMu.Unlock()
+		<-done
+		t.Fatalf("Trends blocked while dailyMu was held by another refresh (want immediate fallback via TryLock)")
+	}
+	if err != nil || len(trends) != 1 {
+		t.Fatalf("Trends = (%+v, %v), want 1 cached row", trends, err)
+	}
+}
+
+func TestMigrateV13ToCurrent(t *testing.T) {
+	ctx := t.Context()
+	dbPath := filepath.Join(t.TempDir(), "v13.db")
+	dsn, err := sqliteDSN(dbPath, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw, err := sql.Open("sqlite", dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := raw.Exec(`CREATE TABLE schema_migrations (version INTEGER PRIMARY KEY)`); err != nil {
+		t.Fatal(err)
+	}
+	for i := 0; i < 13; i++ {
+		if _, err := raw.Exec(migrations[i]); err != nil {
+			t.Fatalf("apply v%d: %v", i+1, err)
+		}
+		if _, err := raw.Exec(`INSERT INTO schema_migrations(version) VALUES (?)`, i+1); err != nil {
+			t.Fatal(err)
+		}
+	}
+	ts := "2026-01-15T12:00:00Z"
+	seeds := []string{
+		`INSERT INTO hosts(id, name, kind, grp, first_seen, last_seen) VALUES (1, 'vm-1', 'vm', 'lab', '` + ts + `', '` + ts + `')`,
+		`INSERT INTO targets(id, host_id, name, type, latest_scan_id, first_seen, last_scanned) VALUES (10, 1, '/', 'filesystem', 100, '` + ts + `', '` + ts + `')`,
+		`INSERT INTO scans(id, target_id, host_id, scanned_at, received_at) VALUES (100, 10, 1, '` + ts + `', '` + ts + `')`,
+		`INSERT INTO vulns(id, severity, first_seen, updated_at) VALUES ('CVE-1', 'High', '` + ts + `', '` + ts + `')`,
+		`INSERT INTO findings(scan_id, vuln_id, severity, sev_rank, pkg_name, pkg_version, pkg_type, location, fix_state, first_seen) VALUES (100, 'CVE-1', 'High', 4, 'openssl', '3.0', 'deb', '/usr/lib', 'fixed', '` + ts + `')`,
+		`INSERT INTO target_sboms(target_id, sha256, size_bytes, meta, received_at, pkgs_sha, pkgs_status) VALUES (10, 'sha-v13', 100, '{}', '` + ts + `', 'sha-v13', 'indexed')`,
+		`INSERT INTO target_packages(target_id, seq, name, version, type) VALUES (10, 0, 'openssl', '3.0', 'deb')`,
+		`INSERT INTO notify_pending(host_id, host, target_id, target, kind, vuln_id, severity, pkg_name, pkg_version, created_at)
+			VALUES (1, 'vm-1', 10, '/', 'scan', 'CVE-1', 'High', 'openssl', '3.0', '` + ts + `')`,
+		`INSERT INTO sessions(id_hash, created_at, expires_at, last_seen, ip, user_agent, pw_fp)
+			VALUES ('h1', '` + ts + `', '2027-01-15T12:00:00Z', '` + ts + `', '10.0.0.1', 'test', 'fp')`,
+		`INSERT INTO events(ts, level, source, host, message) VALUES ('` + ts + `', 'info', 'ingest', 'vm-1', 'ok')`,
+	}
+	for _, stmt := range seeds {
+		if _, err := raw.Exec(stmt); err != nil {
+			t.Fatalf("seed: %v\n%s", err, stmt)
+		}
+	}
+	if err := raw.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	s, err := Open(dbPath)
+	if err != nil {
+		t.Fatalf("migrate v13 -> current: %v", err)
+	}
+	defer s.Close()
+
+	var ver int
+	if err := s.r.QueryRowContext(ctx, `SELECT MAX(version) FROM schema_migrations`).Scan(&ver); err != nil || ver < 14 {
+		t.Fatalf("schema version = %d (err %v), want >= 14", ver, err)
+	}
+	for _, tbl := range []string{"hosts", "targets", "scans", "findings", "sbom_packages", "notify_pending", "sessions", "events"} {
+		var n int
+		if err := s.r.QueryRowContext(ctx, `SELECT COUNT(*) FROM `+tbl).Scan(&n); err != nil || n != 1 {
+			t.Fatalf("%s count = %d (err %v), want 1", tbl, n, err)
+		}
+	}
+	wantIndexes := []string{
+		"targets_latest_live",
+		"scans_received",
+		"findings_scan_key",
+		"findings_pkg_lookup",
+		"sbom_packages_name",
+		"sbom_packages_type",
+		"target_sboms_pkgs_sha",
+		"notify_pending_host",
+		"notify_pending_target",
+		"sessions_last_seen",
+		"events_host",
+		"events_level",
+		"events_source",
+	}
+	for _, idx := range wantIndexes {
+		var exists int
+		if err := s.r.QueryRowContext(ctx, `SELECT COUNT(*) FROM sqlite_master WHERE type='index' AND name=?`, idx).Scan(&exists); err != nil || exists != 1 {
+			t.Errorf("expected index %s to exist (count=%d, err=%v)", idx, exists, err)
+		}
+	}
+	for _, dropped := range []string{"events_ts", "notify_pending_created", "findings_scan"} {
+		var exists int
+		if err := s.r.QueryRowContext(ctx, `SELECT COUNT(*) FROM sqlite_master WHERE type='index' AND name=?`, dropped).Scan(&exists); err != nil || exists != 0 {
+			t.Errorf("expected redundant/unused index %s to be dropped (count=%d, err=%v)", dropped, exists, err)
+		}
+	}
+}
+
+func TestQueryPlansUseMigration14Indexes(t *testing.T) {
+	ctx := t.Context()
+	s := openTest(t)
+	res, err := s.IngestReport(ctx, IngestMeta{Host: "vm-plan", Kind: "vm"}, fixture(t, "app-dir.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.ReplaceTargetPackages(ctx, res.TargetID, "sha-plan", []PackageEntry{
+		{Name: "openssl", Version: "3.0", Type: "deb"},
+		{Name: "stdlib", Version: "1.24", Type: "go-module"},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	_ = s.AddEvent(ctx, Event{Level: "info", Source: "ingest", Host: "vm-plan", RunID: "r1", Message: "ok"})
+	if _, err := s.w.ExecContext(ctx, `ANALYZE`); err != nil {
+		t.Fatal(err)
+	}
+
+	planOf := func(q string, args ...any) string {
+		rows, err := s.r.QueryContext(ctx, "EXPLAIN QUERY PLAN "+q, args...)
+		if err != nil {
+			t.Fatalf("EXPLAIN %s: %v", q, err)
+		}
+		defer rows.Close()
+		var parts []string
+		for rows.Next() {
+			var id, parent, notused int
+			var detail string
+			if err := rows.Scan(&id, &parent, &notused, &detail); err != nil {
+				t.Fatal(err)
+			}
+			parts = append(parts, detail)
+		}
+		return strings.Join(parts, " | ")
+	}
+
+	cases := []struct {
+		name      string
+		query     string
+		args      []any
+		wantIndex string
+	}{
+		{
+			name:      "scans received_at range",
+			query:     `SELECT COUNT(*) FROM scans WHERE received_at >= ?`,
+			args:      []any{"2026-01-01T00:00:00Z"},
+			wantIndex: "scans_received",
+		},
+		{
+			name:      "sbom_packages distinct ecosystems",
+			query:     `SELECT DISTINCT type FROM sbom_packages WHERE type <> '' ORDER BY type`,
+			wantIndex: "sbom_packages_type",
+		},
+		{
+			name:      "live targets by latest_scan_id",
+			query:     `SELECT host_id FROM targets WHERE latest_scan_id = ? AND retired_at IS NULL`,
+			args:      []any{res.ScanID},
+			wantIndex: "targets_latest_live",
+		},
+		{
+			name:      "events by host ordered by id desc",
+			query:     `SELECT id, message FROM events WHERE host = ? ORDER BY id DESC LIMIT 50`,
+			args:      []any{"vm-plan"},
+			wantIndex: "events_host",
+		},
+		{
+			name:      "events by level ordered by id desc",
+			query:     `SELECT id, message FROM events WHERE level = ? ORDER BY id DESC LIMIT 50`,
+			args:      []any{"info"},
+			wantIndex: "events_level",
+		},
+		{
+			name:      "events by source ordered by id desc",
+			query:     `SELECT id, message FROM events WHERE source = ? ORDER BY id DESC LIMIT 50`,
+			args:      []any{"ingest"},
+			wantIndex: "events_source",
+		},
+		{
+			name:      "scan diff findings key probe",
+			query:     `SELECT 1 FROM findings p WHERE p.scan_id=? AND p.vuln_id=? AND p.pkg_name=? AND p.pkg_type=? AND p.location=?`,
+			args:      []any{res.ScanID, "CVE-1", "openssl", "deb", "/usr/lib"},
+			wantIndex: "findings_scan_key",
+		},
+		{
+			name:      "findings package lookup",
+			query:     `SELECT scan_id FROM findings WHERE pkg_name=? AND pkg_version=? AND pkg_type=?`,
+			args:      []any{"openssl", "3.0", "deb"},
+			wantIndex: "findings_pkg_lookup",
+		},
+		{
+			name:      "notify_pending host cascade",
+			query:     `DELETE FROM notify_pending WHERE host_id = ?`,
+			args:      []any{res.HostID},
+			wantIndex: "notify_pending_host",
+		},
+		{
+			name:      "notify_pending target cascade",
+			query:     `DELETE FROM notify_pending WHERE target_id = ?`,
+			args:      []any{res.TargetID},
+			wantIndex: "notify_pending_target",
+		},
+		{
+			name:      "sessions prune by last_seen",
+			query:     `DELETE FROM sessions WHERE last_seen <= ?`,
+			args:      []any{"2026-01-01T00:00:00Z"},
+			wantIndex: "sessions_last_seen",
+		},
+	}
+	for _, tc := range cases {
+		plan := planOf(tc.query, tc.args...)
+		if !strings.Contains(plan, tc.wantIndex) {
+			t.Errorf("%s: plan %q does not use %s", tc.name, plan, tc.wantIndex)
+		}
+	}
+}
+
+func TestTriageAtomicAgainstConcurrentDeleteHost(t *testing.T) {
+	ctx := t.Context()
+	s := openTest(t)
+	rep := fixture(t, "app-dir.json")
+	for i := range 30 {
+		host := fmt.Sprintf("race-host-%d", i)
+		res, err := s.IngestReport(ctx, IngestMeta{Host: host, Kind: "vm"}, rep)
+		if err != nil {
+			t.Fatal(err)
+		}
+		vid := res.NewFindings[0].VulnID
+		start := make(chan struct{})
+		done := make(chan struct{}, 2)
+		go func() {
+			<-start
+			if i%2 == 0 {
+				_ = s.SetTriageRule(ctx, vid, TriageScope{Scope: "host", HostID: res.HostID}, "ignored", "race", "")
+			} else {
+				_, _, _ = s.BulkSetTriage(ctx, []string{vid}, TriageScope{Scope: "host", HostID: res.HostID}, "ignored", "race", "")
+			}
+			done <- struct{}{}
+		}()
+		go func() {
+			<-start
+			_ = s.DeleteHost(ctx, res.HostID)
+			done <- struct{}{}
+		}()
+		close(start)
+		<-done
+		<-done
+	}
+	var orphans int
+	if err := s.r.QueryRowContext(ctx, `SELECT COUNT(*) FROM triage_rules WHERE scope='host' AND host_id NOT IN (SELECT id FROM hosts)`).Scan(&orphans); err != nil {
+		t.Fatal(err)
+	}
+	if orphans != 0 {
+		t.Fatalf("orphaned host triage_rules after concurrent SetTriage/BulkSetTriage + DeleteHost = %d, want 0", orphans)
+	}
+}
+
+func TestDueCentralTargetsSingleQuery(t *testing.T) {
+	ctx := t.Context()
+	s := openTest(t)
+
+	neverRun, err := s.CreateCentralTarget(ctx, CentralTarget{Ref: "a/never:1", HostName: "central", IntervalMin: 60})
+	if err != nil {
+		t.Fatal(err)
+	}
+	recent, err := s.CreateCentralTarget(ctx, CentralTarget{Ref: "b/recent:1", HostName: "central", IntervalMin: 60})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.MarkCentralRun(ctx, recent.ID, "ok"); err != nil {
+		t.Fatal(err)
+	}
+	elapsed, err := s.CreateCentralTarget(ctx, CentralTarget{Ref: "c/elapsed:1", HostName: "central", IntervalMin: 30})
+	if err != nil {
+		t.Fatal(err)
+	}
+	oldTS := time.Now().UTC().Add(-2 * time.Hour).Format(time.RFC3339)
+	if _, err := s.w.ExecContext(ctx, `UPDATE central_targets SET last_run=? WHERE id=?`, oldTS, elapsed.ID); err != nil {
+		t.Fatal(err)
+	}
+	disabled, err := s.CreateCentralTarget(ctx, CentralTarget{Ref: "d/disabled:1", HostName: "central", IntervalMin: 15})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.SetCentralTargetEnabled(ctx, disabled.ID, false); err != nil {
+		t.Fatal(err)
+	}
+	corrupt, err := s.CreateCentralTarget(ctx, CentralTarget{Ref: "e/corrupt:1", HostName: "central", IntervalMin: 60})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.w.ExecContext(ctx, `UPDATE central_targets SET last_run='not-a-timestamp' WHERE id=?`, corrupt.ID); err != nil {
+		t.Fatal(err)
+	}
+
+	due, err := s.DueCentralTargets(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(due) != 3 || due[0].ID != neverRun.ID || due[1].ID != elapsed.ID || due[2].ID != corrupt.ID {
+		t.Fatalf("DueCentralTargets = %+v, want [%d, %d, %d]", due, neverRun.ID, elapsed.ID, corrupt.ID)
+	}
+}
+
+func TestListPackagesPaginateFirstParity(t *testing.T) {
+	ctx := t.Context()
+	s := openTest(t)
+	res, err := s.IngestReport(ctx, IngestMeta{Host: "vm-pkg-opt", Kind: "vm", SBOMSHA: "sha-opt", SBOMSize: 10}, fixture(t, "app-dir.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	vulnPkg := res.NewFindings[0]
+	if _, err := s.ReplaceTargetPackages(ctx, res.TargetID, "sha-opt", []PackageEntry{
+		{Name: "aaa-clean", Version: "1.0", Type: "deb"},
+		{Name: vulnPkg.PkgName, Version: vulnPkg.PkgVersion, Type: "python"},
+		{Name: "zzz-clean", Version: "2.0", Type: "deb"},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	// Exact Q match should rank first on paginate-first path.
+	qRes, err := s.ListPackages(ctx, PackageFilter{Q: "zzz-clean"}, Page{Page: 1, Size: 10, Sort: "name", Order: "asc"})
+	if err != nil || qRes.Total != 1 || len(qRes.Items) != 1 || qRes.Items[0].Name != "zzz-clean" {
+		t.Fatalf("ListPackages(Q=zzz-clean) = %+v, %v", qRes, err)
+	}
+	// Paginated default path vs vulns-sort path should agree on Total and per-package vuln counts.
+	p1, err := s.ListPackages(ctx, PackageFilter{}, Page{Page: 1, Size: 2, Sort: "name", Order: "asc"})
+	if err != nil || p1.Total != 3 || len(p1.Items) != 2 {
+		t.Fatalf("ListPackages page 1 = %+v, %v", p1, err)
+	}
+	p2, err := s.ListPackages(ctx, PackageFilter{}, Page{Page: 2, Size: 2, Sort: "name", Order: "asc"})
+	if err != nil || p2.Total != 3 || len(p2.Items) != 1 {
+		t.Fatalf("ListPackages page 2 = %+v, %v", p2, err)
+	}
+	byVulns, err := s.ListPackages(ctx, PackageFilter{}, Page{Page: 1, Size: 10, Sort: "vulns", Order: "desc"})
+	if err != nil || byVulns.Total != 3 || len(byVulns.Items) != 3 {
+		t.Fatalf("ListPackages(sort=vulns) = %+v, %v", byVulns, err)
+	}
+	gotVulns := map[string]int{}
+	for _, it := range append(p1.Items, p2.Items...) {
+		gotVulns[it.Name] = it.Vulns
+	}
+	for _, it := range byVulns.Items {
+		if gotVulns[it.Name] != it.Vulns {
+			t.Fatalf("vuln count mismatch for %s: paginate-first=%d, vulns-sort=%d", it.Name, gotVulns[it.Name], it.Vulns)
+		}
+	}
+	// Verify all non-vulns sort keys (hosts, version, type) and Q exact-match ranking work on the paginate-first path.
+	for _, sort := range []string{"hosts", "version", "type"} {
+		for _, ord := range []string{"asc", "desc"} {
+			got, err := s.ListPackages(ctx, PackageFilter{}, Page{Page: 1, Size: 10, Sort: sort, Order: ord})
+			if err != nil || got.Total != 3 || len(got.Items) != 3 {
+				t.Fatalf("ListPackages(sort=%s, order=%s) = %+v, %v", sort, ord, got, err)
+			}
+		}
+	}
+	// Q ranking: exact name match ranks before substring match.
+	res2, err := s.IngestReport(ctx, IngestMeta{Host: "vm-pkg-opt-2", Kind: "vm", SBOMSHA: "sha-opt-2", SBOMSize: 10}, fixture(t, "app-dir.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.ReplaceTargetPackages(ctx, res2.TargetID, "sha-opt-2", []PackageEntry{
+		{Name: "foo-lib", Version: "1.0", Type: "deb"},
+		{Name: "foo", Version: "2.0", Type: "deb"},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	ranked, err := s.ListPackages(ctx, PackageFilter{Q: "foo"}, Page{Page: 1, Size: 10})
+	if err != nil || len(ranked.Items) != 2 || ranked.Items[0].Name != "foo" {
+		t.Fatalf("ListPackages(Q=foo) ranked = %+v, %v", ranked, err)
+	}
+
+	// Vulnerable filter + past-the-last-page totals (both normal and overflow page).
+	vulnOnly, err := s.ListPackages(ctx, PackageFilter{Vulnerable: true}, Page{Page: 1, Size: 10})
+	if err != nil || vulnOnly.Total != 1 || len(vulnOnly.Items) != 1 || vulnOnly.Items[0].Name != vulnPkg.PkgName {
+		t.Fatalf("ListPackages(Vulnerable=true) = %+v, %v", vulnOnly, err)
+	}
+	for _, tc := range []struct {
+		name string
+		f    PackageFilter
+		want int
+	}{
+		{"all", PackageFilter{}, 5},
+		{"vulnerable", PackageFilter{Vulnerable: true}, 1},
+	} {
+		for _, pg := range []int{99, math.MaxInt} {
+			past, err := s.ListPackages(ctx, tc.f, Page{Page: pg, Size: 2})
+			if err != nil || past.Total != tc.want || len(past.Items) != 0 {
+				t.Fatalf("ListPackages(%s, page=%d) = total %d items %d, err %v; want total %d items 0",
+					tc.name, pg, past.Total, len(past.Items), err, tc.want)
+			}
+		}
+	}
+
+	// Triage precedence parity between paginate-first and vulnerable/vulns-sort paths:
+	// ignore globally, then reopen on target res.TargetID so counts stay active there.
+	if err := s.SetTriageRule(ctx, vulnPkg.VulnID, TriageScope{Scope: "global"}, "ignored", "global ignore", ""); err != nil {
+		t.Fatal(err)
+	}
+	afterGlobal, err := s.ListPackages(ctx, PackageFilter{Vulnerable: true}, Page{Page: 1, Size: 10})
+	if err != nil {
+		t.Fatal(err)
+	}
+	afterGlobalDefault, err := s.ListPackages(ctx, PackageFilter{Name: vulnPkg.PkgName}, Page{Page: 1, Size: 10})
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantAfterGlobal := vulnOnly.Items[0].Vulns - 1
+	if len(afterGlobalDefault.Items) != 1 || afterGlobalDefault.Items[0].Vulns != wantAfterGlobal {
+		t.Fatalf("after global ignore (default path): got %+v, want vulns=%d", afterGlobalDefault.Items, wantAfterGlobal)
+	}
+	if wantAfterGlobal == 0 && afterGlobal.Total != 0 {
+		t.Fatalf("after global ignore (vulnerable path): total=%d, want 0", afterGlobal.Total)
+	} else if wantAfterGlobal > 0 && (afterGlobal.Total != 1 || afterGlobal.Items[0].Vulns != wantAfterGlobal) {
+		t.Fatalf("after global ignore (vulnerable path): %+v, want vulns=%d", afterGlobal, wantAfterGlobal)
+	}
+	if err := s.SetTriageRule(ctx, vulnPkg.VulnID, TriageScope{Scope: "target", TargetID: res.TargetID}, "open", "target reopen", ""); err != nil {
+		t.Fatal(err)
+	}
+	afterReopen, err := s.ListPackages(ctx, PackageFilter{Vulnerable: true}, Page{Page: 1, Size: 10})
+	if err != nil || afterReopen.Total != 1 || afterReopen.Items[0].Vulns != vulnOnly.Items[0].Vulns {
+		t.Fatalf("after target reopen (vulnerable path): %+v, %v; want vulns=%d", afterReopen, err, vulnOnly.Items[0].Vulns)
+	}
+	afterReopenDefault, err := s.ListPackages(ctx, PackageFilter{Name: vulnPkg.PkgName}, Page{Page: 1, Size: 10})
+	if err != nil || len(afterReopenDefault.Items) != 1 || afterReopenDefault.Items[0].Vulns != vulnOnly.Items[0].Vulns {
+		t.Fatalf("after target reopen (default path): %+v, %v; want vulns=%d", afterReopenDefault, err, vulnOnly.Items[0].Vulns)
+	}
+}
+
+func TestRollupPaginationAndTotals(t *testing.T) {
+	ctx := t.Context()
+	s := openTest(t)
+	for _, host := range []string{"rollup-h1", "rollup-h2"} {
+		if _, err := s.IngestReport(ctx, IngestMeta{Host: host, Kind: "vm"}, fixture(t, "app-dir.json")); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	check := func(name string, query func(FindingFilter, Page) (total, n int, err error)) {
+		t.Helper()
+		fullTotal, fullN, err := query(FindingFilter{}, Page{Page: 1, Size: 500})
+		if err != nil || fullTotal < 2 || fullN != fullTotal {
+			t.Fatalf("%s full: total=%d n=%d err=%v (want >=2)", name, fullTotal, fullN, err)
+		}
+		p1Total, p1N, err := query(FindingFilter{}, Page{Page: 1, Size: 1})
+		if err != nil || p1Total != fullTotal || p1N != 1 {
+			t.Fatalf("%s page 1: total=%d n=%d err=%v (want total=%d n=1)", name, p1Total, p1N, err, fullTotal)
+		}
+		p2Total, p2N, err := query(FindingFilter{}, Page{Page: 2, Size: 1})
+		if err != nil || p2Total != fullTotal || p2N != 1 {
+			t.Fatalf("%s page 2: total=%d n=%d err=%v (want total=%d n=1)", name, p2Total, p2N, err, fullTotal)
+		}
+		for _, pg := range []int{fullTotal + 10, math.MaxInt} {
+			pastTotal, pastN, err := query(FindingFilter{}, Page{Page: pg, Size: 1})
+			if err != nil || pastTotal != fullTotal || pastN != 0 {
+				t.Fatalf("%s page %d: total=%d n=%d err=%v (want total=%d n=0)", name, pg, pastTotal, pastN, err, fullTotal)
+			}
+		}
+		emptyTotal, emptyN, err := query(FindingFilter{HostID: 999999}, Page{Page: 1, Size: 10})
+		if err != nil || emptyTotal != 0 || emptyN != 0 {
+			t.Fatalf("%s empty: total=%d n=%d err=%v (want 0, 0)", name, emptyTotal, emptyN, err)
+		}
+		emptyPastTotal, emptyPastN, err := query(FindingFilter{HostID: 999999}, Page{Page: 2, Size: 10})
+		if err != nil || emptyPastTotal != 0 || emptyPastN != 0 {
+			t.Fatalf("%s empty page 2: total=%d n=%d err=%v (want 0, 0)", name, emptyPastTotal, emptyPastN, err)
+		}
+	}
+
+	check("ListVulnHosts", func(f FindingFilter, p Page) (int, int, error) {
+		l, err := s.ListVulnHosts(ctx, f, p)
+		if err != nil {
+			return 0, 0, err
+		}
+		return l.Total, len(l.Items), nil
+	})
+	check("ListVulnLocations", func(f FindingFilter, p Page) (int, int, error) {
+		l, err := s.ListVulnLocations(ctx, f, p)
+		if err != nil {
+			return 0, 0, err
+		}
+		return l.Total, len(l.Items), nil
+	})
+	check("ListVulnPackages", func(f FindingFilter, p Page) (int, int, error) {
+		f.Fix = "all"
+		l, err := s.ListVulnPackages(ctx, f, p)
+		if err != nil {
+			return 0, 0, err
+		}
+		return l.Total, len(l.Items), nil
+	})
+}
+
+func TestStreamFindingsSnapshotAndCancellation(t *testing.T) {
+	ctx := t.Context()
+	s := openTest(t)
+	rep := fixture(t, "app-dir.json")
+	if _, err := s.IngestReport(ctx, IngestMeta{Host: "vm-stream-1", Kind: "vm"}, rep); err != nil {
+		t.Fatal(err)
+	}
+	want, err := s.ListFindings(ctx, FindingFilter{}, Page{Page: 1, Size: 500, Sort: "severity", Order: "desc"})
+	if err != nil || want.Total < 2 {
+		t.Fatalf("ListFindings = %+v, %v", want, err)
+	}
+
+	// Single-snapshot isolation: ingesting a second host mid-stream must not
+	// leak into the already-open ReadOnly transaction.
+	var streamed []FindingRow
+	ingestedMidStream := false
+	err = s.StreamFindings(ctx, FindingFilter{}, Page{Sort: "severity", Order: "desc"}, func(r FindingRow) error {
+		streamed = append(streamed, r)
+		if !ingestedMidStream {
+			ingestedMidStream = true
+			if _, err := s.IngestReport(ctx, IngestMeta{Host: "vm-stream-2", Kind: "vm"}, rep); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatalf("StreamFindings: %v", err)
+	}
+	if len(streamed) != want.Total {
+		t.Fatalf("streamed %d rows across concurrent ingest, want %d (initial snapshot)", len(streamed), want.Total)
+	}
+	for i := range streamed {
+		if streamed[i].ID != want.Items[i].ID {
+			t.Fatalf("row %d ID = %d, want %d", i, streamed[i].ID, want.Items[i].ID)
+		}
+	}
+
+	// Early stop from callback error stops iteration immediately.
+	stopErr := errors.New("stop early")
+	seen := 0
+	if err := s.StreamFindings(ctx, FindingFilter{}, Page{}, func(r FindingRow) error {
+		seen++
+		return stopErr
+	}); !errors.Is(err, stopErr) || seen != 1 {
+		t.Fatalf("early stop = (%v, seen=%d), want (stopErr, 1)", err, seen)
+	}
+
+	// Context cancellation stops iteration cleanly.
+	cctx, cancel := context.WithCancel(ctx)
+	seen = 0
+	if err := s.StreamFindings(cctx, FindingFilter{}, Page{}, func(r FindingRow) error {
+		seen++
+		cancel()
+		return nil
+	}); !errors.Is(err, context.Canceled) || seen != 1 {
+		t.Fatalf("canceled stream = (%v, seen=%d), want (context.Canceled, 1)", err, seen)
+	}
+}
+
+func TestMigrateV14ToV15DeduplicatesPackages(t *testing.T) {
+	ctx := t.Context()
+	dbPath := filepath.Join(t.TempDir(), "v14.db")
+	raw, err := sql.Open("sqlite", dbPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := raw.Exec(`CREATE TABLE schema_migrations (version INTEGER PRIMARY KEY)`); err != nil {
+		t.Fatal(err)
+	}
+	for i := range 14 {
+		if _, err := raw.Exec(migrations[i]); err != nil {
+			t.Fatalf("seed migration %d: %v", i+1, err)
+		}
+		if _, err := raw.Exec(`INSERT INTO schema_migrations(version) VALUES (?)`, i+1); err != nil {
+			t.Fatal(err)
+		}
+	}
+	ts := "2026-01-15T12:00:00Z"
+	seeds := []string{
+		`INSERT INTO hosts(id, name, kind, grp, first_seen, last_seen) VALUES (1, 'docker-1', 'docker', 'lab', '` + ts + `', '` + ts + `')`,
+		`INSERT INTO hosts(id, name, kind, grp, first_seen, last_seen) VALUES (2, 'docker-2', 'docker', 'lab', '` + ts + `', '` + ts + `')`,
+		`INSERT INTO targets(id, host_id, name, type, first_seen, last_scanned) VALUES (10, 1, 'nginx:1', 'image', '` + ts + `', '` + ts + `')`,
+		`INSERT INTO targets(id, host_id, name, type, first_seen, last_scanned) VALUES (11, 2, 'nginx:1', 'image', '` + ts + `', '` + ts + `')`,
+		`INSERT INTO targets(id, host_id, name, type, first_seen, last_scanned) VALUES (12, 2, 'redis:7', 'image', '` + ts + `', '` + ts + `')`,
+		`INSERT INTO target_sboms(target_id, sha256, size_bytes, meta, received_at, pkgs_sha, pkgs_status) VALUES (10, 'sha-nginx', 100, '{}', '` + ts + `', 'sha-nginx', 'indexed')`,
+		`INSERT INTO target_sboms(target_id, sha256, size_bytes, meta, received_at, pkgs_sha, pkgs_status) VALUES (11, 'sha-nginx', 100, '{}', '` + ts + `', 'sha-nginx', 'indexed')`,
+		`INSERT INTO target_sboms(target_id, sha256, size_bytes, meta, received_at, pkgs_sha, pkgs_status) VALUES (12, 'sha-redis', 100, '{}', '` + ts + `', 'sha-redis', 'indexed')`,
+		`INSERT INTO target_packages(target_id, seq, name, version, type, purl, location) VALUES (10, 1, 'openssl', '3.0', 'deb', 'pkg:deb/openssl@3.0', '/var/lib/dpkg')`,
+		`INSERT INTO target_packages(target_id, seq, name, version, type, purl, location) VALUES (11, 1, 'openssl', '3.0', 'deb', 'pkg:deb/openssl@3.0', '/var/lib/dpkg')`,
+		`INSERT INTO target_packages(target_id, seq, name, version, type, purl, location) VALUES (12, 1, 'musl', '1.2', 'apk', 'pkg:apk/musl@1.2', '/lib/apk')`,
+	}
+	for _, stmt := range seeds {
+		if _, err := raw.Exec(stmt); err != nil {
+			t.Fatalf("seed: %v\n%s", err, stmt)
+		}
+	}
+	if err := raw.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	s, err := Open(dbPath)
+	if err != nil {
+		t.Fatalf("migrate v14 -> current: %v", err)
+	}
+	defer s.Close()
+
+	var ver int
+	if err := s.r.QueryRowContext(ctx, `SELECT MAX(version) FROM schema_migrations`).Scan(&ver); err != nil || ver < 15 {
+		t.Fatalf("schema version = %d (err %v), want >= 15", ver, err)
+	}
+	var oldExists int
+	if err := s.r.QueryRowContext(ctx, `SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name='target_packages'`).Scan(&oldExists); err != nil || oldExists != 0 {
+		t.Fatalf("target_packages should be dropped, count=%d err=%v", oldExists, err)
+	}
+	var rows int
+	if err := s.r.QueryRowContext(ctx, `SELECT COUNT(*) FROM sbom_packages`).Scan(&rows); err != nil || rows != 2 {
+		t.Fatalf("deduplicated sbom_packages rows = %d (err %v), want 2", rows, err)
+	}
+	list, err := s.ListPackages(ctx, PackageFilter{Name: "openssl"}, Page{Page: 1, Size: 10})
+	if err != nil || list.Total != 1 || list.Items[0].Hosts != 2 || len(list.Items[0].Targets) != 2 {
+		t.Fatalf("ListPackages(openssl) after v15 migration = %+v, %v; want 2 hosts/targets", list, err)
+	}
+}
+
+func TestSBOMPackagesSharedAndGarbageCollected(t *testing.T) {
+	ctx := t.Context()
+	s := openTest(t)
+	rep := fixture(t, "app-dir.json")
+	sha := strings.Repeat("a", 64)
+
+	m1 := IngestMeta{Host: "docker-a", Kind: "docker", Target: "nginx:1", SBOMSHA: sha, SBOMSize: 100}
+	r1, err := s.IngestReport(ctx, m1, rep)
+	if err != nil || !r1.NeedsPackageIndex {
+		t.Fatalf("host 1 ingest = (%+v, %v), want NeedsPackageIndex=true", r1, err)
+	}
+	ok, err := s.ReplaceTargetPackages(ctx, r1.TargetID, sha, []PackageEntry{
+		{Name: "openssl", Version: "3.0", Type: "deb", Location: "/var/lib/dpkg"},
+		{Name: "zlib", Version: "1.3", Type: "deb", Location: "/var/lib/dpkg"},
+	})
+	if err != nil || !ok {
+		t.Fatalf("ReplaceTargetPackages host 1 = (%v, %v)", ok, err)
+	}
+
+	// Second host ingesting the exact same SBOM SHA reuses sbom_packages immediately.
+	m2 := IngestMeta{Host: "docker-b", Kind: "docker", Target: "nginx:1", SBOMSHA: sha, SBOMSize: 100}
+	r2, err := s.IngestReport(ctx, m2, rep)
+	if err != nil || r2.NeedsPackageIndex {
+		t.Fatalf("host 2 ingest with cached SHA = (%+v, %v), want NeedsPackageIndex=false", r2, err)
+	}
+	var pkgRows int
+	if err := s.r.QueryRowContext(ctx, `SELECT COUNT(*) FROM sbom_packages`).Scan(&pkgRows); err != nil || pkgRows != 2 {
+		t.Fatalf("sbom_packages rows = %d (err %v), want 2 (deduplicated)", pkgRows, err)
+	}
+	list, err := s.ListPackages(ctx, PackageFilter{Name: "openssl"}, Page{Page: 1, Size: 10})
+	if err != nil || list.Total != 1 || list.Items[0].Hosts != 2 {
+		t.Fatalf("ListPackages across shared hosts = %+v, %v; want Hosts=2", list, err)
+	}
+
+	// Retiring host 1 must preserve shared packages for live host 2.
+	if _, err := s.CompleteRun(ctx, m1, "ok", []string{}); err != nil {
+		t.Fatal(err)
+	}
+	list, err = s.ListPackages(ctx, PackageFilter{Name: "openssl"}, Page{Page: 1, Size: 10})
+	if err != nil || list.Total != 1 || list.Items[0].Hosts != 1 {
+		t.Fatalf("ListPackages after retiring host 1 = %+v, %v; want Hosts=1", list, err)
+	}
+
+	// Retiring host 2 leaves no live reference; packages are reclaimed.
+	if _, err := s.CompleteRun(ctx, m2, "ok", []string{}); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.r.QueryRowContext(ctx, `SELECT COUNT(*) FROM sbom_packages`).Scan(&pkgRows); err != nil || pkgRows != 0 {
+		t.Fatalf("sbom_packages after retiring last holder = %d (err %v), want 0", pkgRows, err)
+	}
+
+	// Explicit PruneOrphanSBOMPackages reclaims any orphaned SHA left behind by a direct delete.
+	if _, err := s.w.ExecContext(ctx, `INSERT INTO sbom_package_sets(sha256) VALUES ('orphan-sha')`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.w.ExecContext(ctx, `INSERT INTO sbom_packages(sha256, seq, name, version, type) VALUES ('orphan-sha', 1, 'old', '1.0', 'deb')`); err != nil {
+		t.Fatal(err)
+	}
+	if n, err := s.PruneOrphanSBOMPackages(ctx); err != nil || n != 1 {
+		t.Fatalf("PruneOrphanSBOMPackages = (%d, %v), want (1, nil)", n, err)
+	}
+	if err := s.r.QueryRowContext(ctx, `SELECT COUNT(*) FROM sbom_packages`).Scan(&pkgRows); err != nil || pkgRows != 0 {
+		t.Fatalf("sbom_packages after prune = %d (err %v), want 0", pkgRows, err)
+	}
+}
+
+func TestPruneScansPreservesLatestTwoAndRespectsCutoff(t *testing.T) {
+	ctx := t.Context()
+	s := openTest(t)
+	rep := fixture(t, "app-dir.json")
+
+	// Target 1: 4 chronological old scans (>90d ago) followed by 1 recent scan.
+	// Expected after PruneScans(90): 3 oldest deleted; 2 newest (1 old + 1 recent) survive for ScanDiff.
+	r1, err := s.IngestReport(ctx, IngestMeta{Host: "vm-prune-1", Kind: "vm"}, rep)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var host1ID int64
+	if err := s.r.QueryRowContext(ctx, `SELECT host_id FROM targets WHERE id=?`, r1.TargetID).Scan(&host1ID); err != nil {
+		t.Fatal(err)
+	}
+	oldTS := time.Now().UTC().AddDate(0, 0, -120).Format(time.RFC3339)
+	if _, err := s.w.ExecContext(ctx, `UPDATE scans SET received_at=?, scanned_at=? WHERE id=?`, oldTS, oldTS, r1.ScanID); err != nil {
+		t.Fatal(err)
+	}
+	for range 3 {
+		if _, err := s.w.ExecContext(ctx, `INSERT INTO scans(target_id, host_id, source, scanned_at, received_at) VALUES(?, ?, 'agent', ?, ?)`,
+			r1.TargetID, host1ID, oldTS, oldTS); err != nil {
+			t.Fatal(err)
+		}
+	}
+	r1Latest, err := s.IngestReport(ctx, IngestMeta{Host: "vm-prune-1", Kind: "vm"}, rep)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Target 2 (stale host): ONLY 2 scans, both older than 90 days.
+	// Both must be preserved so latest_scan_id and ScanDiff remain intact.
+	r2, err := s.IngestReport(ctx, IngestMeta{Host: "vm-prune-stale", Kind: "vm"}, rep)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.IngestReport(ctx, IngestMeta{Host: "vm-prune-stale", Kind: "vm"}, rep); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.w.ExecContext(ctx, `UPDATE scans SET received_at=?, scanned_at=? WHERE target_id=?`, oldTS, oldTS, r2.TargetID); err != nil {
+		t.Fatal(err)
+	}
+
+	// keepDays <= 0 disables pruning.
+	if n, err := s.PruneScans(ctx, 0); err != nil || n != 0 {
+		t.Fatalf("PruneScans(0) = (%d, %v), want (0, nil)", n, err)
+	}
+
+	// Prune older than 90 days: target 1 loses 3 oldest scans (keeping 1 old + 1 recent),
+	// target 2 keeps both of its 2 old scans.
+	pruned, err := s.PruneScans(ctx, 90)
+	if err != nil || pruned != 3 {
+		t.Fatalf("PruneScans(90) = (%d, %v), want (3, nil)", pruned, err)
+	}
+	var t1Count, t2Count int
+	if err := s.r.QueryRowContext(ctx, `SELECT COUNT(*) FROM scans WHERE target_id=?`, r1.TargetID).Scan(&t1Count); err != nil || t1Count != 2 {
+		t.Fatalf("target 1 remaining scans = %d (err %v), want 2", t1Count, err)
+	}
+	if err := s.r.QueryRowContext(ctx, `SELECT COUNT(*) FROM scans WHERE target_id=?`, r2.TargetID).Scan(&t2Count); err != nil || t2Count != 2 {
+		t.Fatalf("stale target 2 remaining scans = %d (err %v), want 2", t2Count, err)
+	}
+	var latestExists int
+	if err := s.r.QueryRowContext(ctx, `SELECT COUNT(*) FROM scans WHERE id=?`, r1Latest.ScanID).Scan(&latestExists); err != nil || latestExists != 1 {
+		t.Fatalf("latest_scan_id %d missing after PruneScans", r1Latest.ScanID)
+	}
+}
+
+func TestBackupToProducesValidCompactedCopyUnderConcurrentWrites(t *testing.T) {
+	ctx := t.Context()
+	s := openTest(t)
+	rep := fixture(t, "app-dir.json")
+	if _, err := s.IngestReport(ctx, IngestMeta{Host: "vm-bak-1", Kind: "vm"}, rep); err != nil {
+		t.Fatal(err)
+	}
+
+	// Concurrent writes while BackupTo runs must not fail either side.
+	done := make(chan struct{})
+	errCh := make(chan error, 1)
+	go func() {
+		defer close(done)
+		for i := range 10 {
+			if err := s.AddEvent(ctx, Event{Level: "info", Source: "test", Message: fmt.Sprintf("evt-%d", i)}); err != nil {
+				errCh <- err
+				return
+			}
+		}
+	}()
+
+	dst := filepath.Join(t.TempDir(), "backup.db")
+	if err := s.BackupTo(ctx, dst); err != nil {
+		t.Fatalf("BackupTo: %v", err)
+	}
+	<-done
+	select {
+	case err := <-errCh:
+		t.Fatalf("concurrent write failed during BackupTo: %v", err)
+	default:
+	}
+
+	info, err := os.Stat(dst)
+	if err != nil || info.Mode().Perm() != 0o600 {
+		t.Fatalf("backup file stat = (%v, %v), want mode 0600", info, err)
+	}
+	chk, err := CheckDatabaseFile(ctx, dst)
+	if err != nil || !chk.OK || chk.SchemaVersion < 15 {
+		t.Fatalf("CheckDatabaseFile(backup) = (%+v, %v), want OK=true schema>=15", chk, err)
+	}
+
+	// Opening the backup independently shows the ingested host.
+	bakStore, err := Open(dst)
+	if err != nil {
+		t.Fatalf("Open(backup): %v", err)
+	}
+	defer bakStore.Close()
+	hosts, err := bakStore.ListHosts(ctx, HostFilter{}, Page{Page: 1, Size: 10})
+	if err != nil || hosts.Total != 1 || hosts.Items[0].Name != "vm-bak-1" {
+		t.Fatalf("backup hosts = (%+v, %v), want [vm-bak-1]", hosts, err)
+	}
+
+	// Refuses overwriting an existing file or targeting the live DB path.
+	if err := s.BackupTo(ctx, dst); !errors.Is(err, os.ErrExist) {
+		t.Fatalf("BackupTo existing file err = %v, want os.ErrExist", err)
+	}
+	if err := s.BackupTo(ctx, s.path); err == nil {
+		t.Fatal("BackupTo live DB path should fail")
+	}
+}
+
+func TestCheckIntegrityDetectsCleanAndCorruptFK(t *testing.T) {
+	ctx := t.Context()
+	s := openTest(t)
+	rep := fixture(t, "app-dir.json")
+	if _, err := s.IngestReport(ctx, IngestMeta{Host: "vm-chk", Kind: "vm"}, rep); err != nil {
+		t.Fatal(err)
+	}
+	clean, err := s.CheckIntegrity(ctx)
+	if err != nil || !clean.OK || clean.PageSize <= 0 || clean.PageCount <= 0 || clean.ForeignKeyErrors != 0 {
+		t.Fatalf("CheckIntegrity(clean) = (%+v, %v), want OK=true", clean, err)
+	}
+
+	// Inject a foreign key violation into a separate copy and verify CheckDatabaseFile catches it.
+	badPath := filepath.Join(t.TempDir(), "corrupt-fk.db")
+	if err := s.BackupTo(ctx, badPath); err != nil {
+		t.Fatal(err)
+	}
+	raw, err := sql.Open("sqlite", badPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := raw.Exec(`PRAGMA foreign_keys = OFF; INSERT INTO targets(host_id, name, type, first_seen, last_scanned) VALUES (99999, '/orphan', 'filesystem', '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z')`); err != nil {
+		raw.Close()
+		t.Fatal(err)
+	}
+	raw.Close()
+
+	bad, err := CheckDatabaseFile(ctx, badPath)
+	if err != nil {
+		t.Fatalf("CheckDatabaseFile(corrupt-fk): %v", err)
+	}
+	if bad.OK || bad.ForeignKeyErrors != 1 {
+		t.Fatalf("CheckDatabaseFile(corrupt-fk) = %+v, want OK=false ForeignKeyErrors=1", bad)
+	}
+}
+
+func TestRevivedRetiredTargetAfterV15NeedsReindex(t *testing.T) {
+	ctx := t.Context()
+	path := filepath.Join(t.TempDir(), "v14-retired.db")
+	raw, err := sql.Open("sqlite", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := raw.Exec(`CREATE TABLE schema_migrations (version INTEGER PRIMARY KEY)`); err != nil {
+		t.Fatal(err)
+	}
+	for i := 0; i < 14; i++ {
+		if _, err := raw.Exec(migrations[i]); err != nil {
+			t.Fatalf("apply migration %d: %v", i+1, err)
+		}
+		if _, err := raw.Exec(`INSERT INTO schema_migrations(version) VALUES (?)`, i+1); err != nil {
+			t.Fatalf("record migration %d: %v", i+1, err)
+		}
+	}
+	// Seed a retired target whose v14 target_sboms row still says indexed for sha-retired.
+	for _, stmt := range []string{
+		`INSERT INTO hosts(id, name, kind, first_seen, last_seen) VALUES (1, 'docker-h1', 'docker', '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z')`,
+		`INSERT INTO targets(id, host_id, name, type, first_seen, last_scanned, retired_at) VALUES (10, 1, 'nginx:1.25', 'image', '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z', '2026-01-02T00:00:00Z')`,
+		`INSERT INTO target_sboms(target_id, sha256, size_bytes, meta, received_at, pkgs_sha, pkgs_status, pkgs_error) VALUES (10, 'sha-retired', 100, '{}', '2026-01-01T00:00:00Z', 'sha-retired', 'indexed', '')`,
+		`INSERT INTO target_packages(target_id, seq, name, version, type, purl, location) VALUES (10, 0, 'nginx', '1.25', 'deb', 'pkg:deb/nginx@1.25', '/var/lib/dpkg')`,
+	} {
+		if _, err := raw.Exec(stmt); err != nil {
+			t.Fatalf("seed %s: %v", stmt, err)
+		}
+	}
+	raw.Close()
+
+	s, err := Open(path)
+	if err != nil {
+		t.Fatalf("Open(migrate v14->v15): %v", err)
+	}
+	defer s.Close()
+
+	// Revive the target by re-ingesting the same SBOM SHA; it must request re-indexing!
+	rep := fixture(t, "app-dir.json")
+	res, err := s.IngestReport(ctx, IngestMeta{
+		Host:     "docker-h1",
+		Kind:     "docker",
+		Target:   "nginx:1.25",
+		SBOMSHA:  "sha-retired",
+		SBOMSize: 100,
+	}, rep)
+	if err != nil {
+		t.Fatalf("IngestReport(revive): %v", err)
+	}
+	if !res.NeedsPackageIndex {
+		t.Fatalf("revived target NeedsPackageIndex = false, want true (package set was not migrated for retired targets)")
+	}
+}
+
+func TestDeleteHostPrunesOrphanSBOMPackagesImmediately(t *testing.T) {
+	ctx := t.Context()
+	s := openTest(t)
+	rep := fixture(t, "app-dir.json")
+	res, err := s.IngestReport(ctx, IngestMeta{
+		Host:     "vm-del-host",
+		Kind:     "vm",
+		Target:   "/",
+		SBOMSHA:  "sha-del-host",
+		SBOMSize: 123,
+	}, rep)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.ReplaceTargetPackages(ctx, res.TargetID, "sha-del-host", []PackageEntry{
+		{Name: "curl", Version: "8.0", Type: "deb"},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	var hostID int64
+	if err := s.r.QueryRowContext(ctx, `SELECT host_id FROM targets WHERE id=?`, res.TargetID).Scan(&hostID); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.DeleteHost(ctx, hostID); err != nil {
+		t.Fatal(err)
+	}
+	var setCount int
+	if err := s.r.QueryRowContext(ctx, `SELECT COUNT(*) FROM sbom_package_sets WHERE sha256='sha-del-host'`).Scan(&setCount); err != nil {
+		t.Fatal(err)
+	}
+	if setCount != 0 {
+		t.Fatalf("sbom_package_sets count after DeleteHost = %d, want 0", setCount)
 	}
 }

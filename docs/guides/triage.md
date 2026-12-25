@@ -1,0 +1,38 @@
+# Triage & Risk Management
+
+Not every finding needs a patch right away: the vulnerable code may be unreachable, or you may be waiting for an upstream image rebuild. Triage rules record your decision, remove accepted findings from alerts and default views, and bring them back when the rule expires.
+
+## Triage statuses
+
+| Status | Meaning | Included in open counts? | Triggers finding alerts? |
+|---|---|---|---|
+| `open` | Default state for new findings | Yes | Yes |
+| `acknowledged` | Reviewed and tracked; still represents active risk | Yes | Yes (already seen; new occurrences still alert) |
+| `ignored` | Accepted risk for this scope | No | No |
+| `false_positive` | Scanner match does not apply in practice | No | No |
+
+## Scoping a decision
+
+Every triage rule targets one vulnerability ID (CVE or GHSA) and applies to one of four scopes, from broadest to narrowest:
+
+1. **Global** (`global`) — applies across your entire fleet.
+2. **Group** (`group`) — applies only to hosts in a specific host group (for example `lab` vs `prod`).
+3. **Host** (`host`) — applies to all targets on one host.
+4. **Target** (`target`) — applies only to one scan target (such as a single container image or filesystem path).
+
+When multiple rules match a finding, the most specific active rule wins.
+
+## Expiring exceptions
+
+When you create a rule, you can set it to expire after a number of days or on a date (`YYYY-MM-DD`, at the end of that day in UTC). After it expires:
+
+- The rule stops suppressing the finding automatically.
+- The finding returns to active status; expired rules remain visible in the audit trail for 30 days before being pruned automatically.
+- The **Decisions** queue on the **Findings** page (`/findings?view=exceptions`) filters rules that are expired or expire within 7 days (`GET /api/v1/triage?expired=true` or `?expired=soon`).
+
+## Working through findings efficiently
+
+1. **Start with Patch for fixable CISA KEV and Critical/High issues.** On **Patch**, select upgrades to see how many findings each one clears and copy the exact commands per host. The orange diamond marks known-exploited vulnerabilities.
+2. **Inspect unfixable items by cause.** Switch **Patch** to **No fix to install** to separate end-of-life systems, upstream-unfixed packages, and won't-fix advisories so you can triage them deliberately.
+3. **Bulk triage related CVEs.** Select multiple rows in **Findings** to apply one status, scope, note, and expiry date in a single action.
+4. **Review scan diffs.** Open **Activity → All scans** and inspect per-scan diffs to verify that newly patched packages actually cleared the expected findings.

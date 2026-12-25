@@ -5,8 +5,10 @@ name: labwarden
 services:
   labwarden:
     # Release tag + multi-arch index digest (docker buildx imagetools inspect).
-    image: ghcr.io/amanahlab/labwarden:0.5.0@sha256:0492674b66c8a90476444d913a660ed61fe268de48184d3468762d932c739f34
+    image: ghcr.io/coronas2k/labwarden:0.7.2@sha256:f24ee8579ecd3735d47e2ac28c536ae04f118bc304439b668e3115f7d577f6f8
     restart: unless-stopped
+    # Exceeds HTTP (15s) + queue (20s + 5s) shutdown budgets so SQLite checkpoints cleanly.
+    stop_grace_period: 45s
     # Writes only to /data (TMPDIR included); needs no capabilities.
     read_only: true
     cap_drop: [ALL]

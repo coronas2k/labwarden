@@ -6,50 +6,167 @@ import (
 	"database/sql"
 	"fmt"
 	"net/url"
+	"path/filepath"
+	"sync"
+	"sync/atomic"
 	"time"
 
-	_ "modernc.org/sqlite"
+	sqlite "modernc.org/sqlite"
 )
+
+var initSQLiteOnce sync.Once
 
 // Store wraps a single-writer SQLite database plus a reader pool.
 type Store struct {
-	w *sql.DB // single connection: all writes serialize here
-	r *sql.DB // read pool (WAL lets readers run during writes)
+	path string
+	w    *sql.DB // single connection: all writes serialize here
+	r    *sql.DB // read pool (WAL lets readers run during writes)
+
+	dailyDirty    atomic.Bool
+	dailyMu       sync.Mutex
+	notifyEnabled atomic.Bool
+	gen           atomic.Uint64
+	deadlineMu    sync.Mutex
+	deadlineGen   uint64
+	nextDeadline  time.Time
+	summaryCache  cached[*Summary]
+	metricsCache  cached[*MetricsSnapshot]
+	patchCache    cached[*patchSnapshot]
+	appStayCache  cached[map[string][]string]
+	facetsCache   cached[*facetsSnapshot]
 
 	onIngest func(IngestMeta, *IngestResult)
 }
 
-func Open(path string) (*Store, error) {
-	q := url.Values{}
-	for _, p := range []string{"journal_mode(WAL)", "busy_timeout(10000)", "foreign_keys(1)", "synchronous(NORMAL)"} {
-		q.Add("_pragma", p)
-	}
-	dsn := "file:" + path + "?" + q.Encode()
+// DataVersion returns a monotonic counter bumped whenever dashboard-visible
+// data changes in the store.
+func (s *Store) DataVersion() uint64 { return s.gen.Load() }
 
-	w, err := sql.Open("sqlite", dsn)
+func (s *Store) bumpGen() { s.gen.Add(1) }
+
+// SetNotificationsEnabled controls whether IngestReport writes fresh findings
+// to notify_pending. Enabled by default; main sets it from the notifier config.
+func (s *Store) SetNotificationsEnabled(on bool) { s.notifyEnabled.Store(on) }
+
+func (s *Store) markDailyDirty() { s.dailyDirty.Store(true) }
+
+// RefreshDailyIfDirty recomputes today's stats_daily row when a mutation has
+// marked it stale, coalescing concurrent callers.
+func (s *Store) RefreshDailyIfDirty(ctx context.Context) error {
+	if !s.dailyDirty.Load() {
+		return nil
+	}
+	s.dailyMu.Lock()
+	defer s.dailyMu.Unlock()
+	if !s.dailyDirty.Load() {
+		return nil
+	}
+	return s.refreshDailyLocked(ctx)
+}
+
+// tryRefreshDailyIfDirty attempts a non-blocking refresh when no other refresh
+// is already running; callers fall back to cached stats_daily rows otherwise.
+func (s *Store) tryRefreshDailyIfDirty(ctx context.Context) {
+	if !s.dailyDirty.Load() || !s.dailyMu.TryLock() {
+		return
+	}
+	defer s.dailyMu.Unlock()
+	if !s.dailyDirty.Load() {
+		return
+	}
+	_ = s.refreshDailyLocked(ctx)
+}
+
+func sqliteDSN(path string, readOnly bool) (string, error) {
+	abs, err := filepath.Abs(path)
+	if err != nil {
+		return "", err
+	}
+	q := url.Values{}
+	q.Set("_busy_timeout", "10000")
+	q.Set("_dqs", "false")
+	q.Set("_defensive", "true")
+	q.Add("_pragma", "temp_store(MEMORY)")
+	if readOnly {
+		q.Set("mode", "ro")
+		q.Set("_query_only", "1")
+		q.Add("_pragma", "cache_size(-32000)")
+	} else {
+		q.Set("_journal_mode", "WAL")
+		q.Set("_foreign_keys", "1")
+		q.Set("_synchronous", "NORMAL")
+		q.Set("_txlock", "immediate")
+		q.Add("_pragma", "cache_size(-16000)")
+		q.Add("_pragma", "journal_size_limit(67108864)")
+	}
+	u := url.URL{Scheme: "file", Path: filepath.ToSlash(abs), RawQuery: q.Encode()}
+	return u.String(), nil
+}
+
+func Open(path string) (*Store, error) {
+	initSQLiteOnce.Do(func() {
+		_, _ = sqlite.Fdatasync(true)
+	})
+
+	absPath, err := filepath.Abs(path)
+	if err != nil {
+		return nil, err
+	}
+	wDSN, err := sqliteDSN(absPath, false)
+	if err != nil {
+		return nil, err
+	}
+	w, err := sql.Open("sqlite", wDSN)
 	if err != nil {
 		return nil, err
 	}
 	w.SetMaxOpenConns(1)
+	w.SetMaxIdleConns(1)
 	if err := migrate(w); err != nil {
 		w.Close()
 		return nil, fmt.Errorf("migrate: %w", err)
 	}
-	r, err := sql.Open("sqlite", dsn+"&mode=ro")
+	_, _ = w.Exec(`PRAGMA optimize`)
+	rDSN, err := sqliteDSN(absPath, true)
 	if err != nil {
 		w.Close()
 		return nil, err
 	}
-	r.SetMaxOpenConns(8)
-	return &Store{w: w, r: r}, nil
+	r, err := sql.Open("sqlite", rDSN)
+	if err != nil {
+		w.Close()
+		return nil, err
+	}
+	r.SetMaxOpenConns(4)
+	r.SetMaxIdleConns(4)
+	// A connection plans with the statistics it read when it opened: replace the
+	// readers now and then, so that they notice newer ones.
+	r.SetConnMaxLifetime(time.Hour)
+	if err := r.Ping(); err != nil {
+		r.Close()
+		w.Close()
+		return nil, err
+	}
+	st := &Store{path: absPath, w: w, r: r}
+	st.notifyEnabled.Store(true)
+	st.gen.Store(1)
+	return st, nil
 }
 
 func (s *Store) Close() error {
 	s.r.Close()
+	_, _ = s.w.Exec(`PRAGMA optimize`)
+	_, _ = s.w.Exec(`PRAGMA wal_checkpoint(TRUNCATE)`)
 	return s.w.Close()
 }
 
 func (s *Store) Ping(ctx context.Context) error { return s.r.PingContext(ctx) }
+
+// Optimize refreshes SQLite planner statistics when needed.
+func (s *Store) Optimize(ctx context.Context) error {
+	_, err := s.w.ExecContext(ctx, `PRAGMA optimize`)
+	return err
+}
 
 func migrate(db *sql.DB) error {
 	if _, err := db.Exec(`CREATE TABLE IF NOT EXISTS schema_migrations (version INTEGER PRIMARY KEY)`); err != nil {

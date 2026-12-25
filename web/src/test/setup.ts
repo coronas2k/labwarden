@@ -28,7 +28,7 @@ if (typeof window !== "undefined") {
       unobserve() {}
       disconnect() {}
     }
-    vi.stubGlobal("ResizeObserver", ResizeObserverStub)
+    Object.defineProperty(globalThis, "ResizeObserver", { value: ResizeObserverStub, writable: true, configurable: true })
   }
 
   if (typeof globalThis.IntersectionObserver === "undefined") {
@@ -43,9 +43,10 @@ if (typeof window !== "undefined") {
         return []
       }
     }
-    vi.stubGlobal("IntersectionObserver", IntersectionObserverStub)
+    Object.defineProperty(globalThis, "IntersectionObserver", { value: IntersectionObserverStub, writable: true, configurable: true })
   }
 
+  window.scrollTo = () => {}
   if (typeof Element !== "undefined") {
     Element.prototype.scrollTo = () => {}
     Element.prototype.scrollIntoView = () => {}

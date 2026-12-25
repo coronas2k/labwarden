@@ -2,13 +2,10 @@ package store
 
 import (
 	"context"
-	"database/sql"
 	"fmt"
-	"strconv"
 	"strings"
+	"time"
 )
-
-func itoa(i int) string { return strconv.Itoa(i) }
 
 // ---- events (the Logs page) ----
 
@@ -48,12 +45,8 @@ func (s *Store) ListEvents(ctx context.Context, f EventFilter, p Page) (*List[Ev
 	p.norm()
 	var w where
 	w.in("level", f.Level)
-	if f.Source != "" {
-		w.add("source = ?", f.Source)
-	}
-	if f.Host != "" {
-		w.add("host = ?", f.Host)
-	}
+	w.in("source", splitCSV(f.Source))
+	w.in("host", splitCSV(f.Host))
 	if f.RunID != "" {
 		w.add("run_id = ?", f.RunID)
 	}
@@ -84,6 +77,40 @@ func (s *Store) ListEvents(ctx context.Context, f EventFilter, p Page) (*List[Ev
 func (s *Store) PruneEvents(ctx context.Context, keep int) error {
 	_, err := s.w.ExecContext(ctx, `DELETE FROM events WHERE id <= (SELECT id FROM events ORDER BY id DESC LIMIT 1 OFFSET ?)`, keep)
 	return err
+}
+
+// PruneScans deletes scan history rows older than keepDays while always
+// keeping at least the latest 2 scans per target (preserving latest_scan_id
+// and ScanDiff even for stale targets). keepDays <= 0 disables pruning.
+func (s *Store) PruneScans(ctx context.Context, keepDays int) (int64, error) {
+	if keepDays <= 0 {
+		return 0, nil
+	}
+	const batch = 5000
+	cutoff := time.Now().UTC().AddDate(0, 0, -keepDays).Format(time.RFC3339)
+	var total int64
+	for {
+		if err := ctx.Err(); err != nil {
+			return total, err
+		}
+		res, err := s.w.ExecContext(ctx, `DELETE FROM scans WHERE id IN (
+			SELECT s.id FROM scans s
+			WHERE s.received_at < ?
+			  AND s.id NOT IN (
+			    SELECT s2.id FROM scans s2 WHERE s2.target_id = s.target_id ORDER BY s2.id DESC LIMIT 2
+			  )
+			  AND s.id <> COALESCE((SELECT t.latest_scan_id FROM targets t WHERE t.id = s.target_id), 0)
+			LIMIT ?
+		)`, cutoff, batch)
+		if err != nil {
+			return total, err
+		}
+		n, _ := res.RowsAffected()
+		total += n
+		if n < batch {
+			return total, nil
+		}
+	}
 }
 
 // ---- central scan targets ----
@@ -196,29 +223,22 @@ func (s *Store) MarkCentralRun(ctx context.Context, id int64, status string) err
 
 // DueCentralTargets returns enabled targets whose interval has elapsed.
 func (s *Store) DueCentralTargets(ctx context.Context) ([]CentralTarget, error) {
-	all, err := s.ListCentralTargets(ctx)
+	rows, err := s.r.QueryContext(ctx, `SELECT id, ref, host_name, grp, interval_min, enabled, COALESCE(last_run,''), last_status, created_at
+		FROM central_targets
+		WHERE enabled = 1
+		  AND (last_run IS NULL OR last_run = '' OR julianday(last_run) IS NULL OR (julianday('now') - julianday(last_run)) * 1440 >= interval_min)
+		ORDER BY ref`)
 	if err != nil {
 		return nil, err
 	}
+	defer rows.Close()
 	var due []CentralTarget
-	for _, c := range all {
-		if !c.Enabled {
-			continue
-		}
-		if c.LastRun == "" {
-			due = append(due, c)
-			continue
-		}
-		var elapsed float64
-		if err := s.r.QueryRowContext(ctx, `SELECT (julianday('now') - julianday(?)) * 1440`, c.LastRun).Scan(&elapsed); err != nil {
-			if err == sql.ErrNoRows {
-				continue
-			}
+	for rows.Next() {
+		var c CentralTarget
+		if err := rows.Scan(&c.ID, &c.Ref, &c.HostName, &c.Group, &c.IntervalMin, &c.Enabled, &c.LastRun, &c.LastStatus, &c.CreatedAt); err != nil {
 			return nil, err
 		}
-		if elapsed >= float64(c.IntervalMin) {
-			due = append(due, c)
-		}
+		due = append(due, c)
 	}
-	return due, nil
+	return due, rows.Err()
 }

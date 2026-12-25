@@ -13,7 +13,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/amanahlab/labwarden/server/internal/store"
+	"github.com/coronas2k/labwarden/server/internal/store"
 )
 
 func TestEnv(t *testing.T) {
@@ -138,5 +138,147 @@ func TestHousekeepingRunsAndStopsOnCancel(t *testing.T) {
 	}
 	if strings.Contains(logs.b.String(), "level=ERROR") {
 		t.Errorf("unexpected error in housekeeping logs: %s", logs.b.String())
+	}
+}
+
+func TestStartHousekeepingStopsBeforeStoreClose(t *testing.T) {
+	st, err := store.Open(filepath.Join(t.TempDir(), "labwarden.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	logs := &lockedBuf{}
+	log := slog.New(slog.NewTextHandler(logs, nil))
+	stop := startHousekeeping(t.Context(), st, log, false)
+	stop()
+	if err := st.Close(); err != nil {
+		t.Fatalf("Close after stop: %v", err)
+	}
+	if strings.Contains(logs.b.String(), "level=ERROR") {
+		t.Errorf("housekeeping raced st.Close: %s", logs.b.String())
+	}
+}
+
+func TestBackupAndDBCheckCommands(t *testing.T) {
+	dataDir := t.TempDir()
+	dbPath := filepath.Join(dataDir, "labwarden.db")
+	st, err := store.Open(dbPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+
+	var out, errBuf bytes.Buffer
+	if code := runBackup(dataDir, nil, &out, &errBuf); code != 1 {
+		t.Fatalf("runBackup(no args) = %d, want 1", code)
+	}
+	if code := runBackup(dataDir, []string{"--help"}, &out, &errBuf); code != 1 {
+		t.Fatalf("runBackup(--help) = %d, want 1", code)
+	}
+	out.Reset()
+	errBuf.Reset()
+	bakPath := filepath.Join(t.TempDir(), "snap.db")
+	if code := runBackup(dataDir, []string{bakPath}, &out, &errBuf); code != 0 {
+		t.Fatalf("runBackup = %d (stderr=%s), want 0", code, errBuf.String())
+	}
+	if !strings.Contains(out.String(), `"ok":true`) {
+		t.Fatalf("runBackup stdout = %q", out.String())
+	}
+	if code := runBackup(dataDir, []string{bakPath}, &out, &errBuf); code != 1 {
+		t.Fatalf("runBackup(existing) = %d, want 1", code)
+	}
+
+	out.Reset()
+	errBuf.Reset()
+	if code := runDBCheck(dataDir, []string{"extra"}, &out, &errBuf); code != 1 {
+		t.Fatalf("runDBCheck(extra) = %d, want 1", code)
+	}
+	out.Reset()
+	errBuf.Reset()
+	if code := runDBCheck(dataDir, nil, &out, &errBuf); code != 0 {
+		t.Fatalf("runDBCheck = %d (stderr=%s), want 0", code, errBuf.String())
+	}
+	if !strings.Contains(out.String(), `"ok": true`) {
+		t.Fatalf("runDBCheck stdout = %q", out.String())
+	}
+	if code := runDBCheck(t.TempDir(), nil, &out, &errBuf); code != 1 {
+		t.Fatalf("runDBCheck(missing) = %d, want 1", code)
+	}
+}
+
+func TestHousekeepingEventRetentionValues(t *testing.T) {
+	for _, tc := range []struct {
+		raw      string
+		want     int
+		wantWarn bool
+	}{
+		{"50k", 5, true},
+		{"-1", 5, true},
+		{"0", 0, false},
+		{"2", 2, false},
+	} {
+		t.Run(tc.raw, func(t *testing.T) {
+			st, err := store.Open(filepath.Join(t.TempDir(), "labwarden.db"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { st.Close() })
+			for i := range 5 {
+				if err := st.AddEvent(t.Context(), store.Event{Level: "info", Source: "system", Message: fmt.Sprintf("e-%d", i)}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			t.Setenv("LABWARDEN_EVENT_RETENTION", tc.raw)
+			logs := &lockedBuf{}
+			keep := eventRetention(slog.New(slog.NewTextHandler(logs, nil)))
+			if err := st.PruneEvents(t.Context(), keep); err != nil {
+				t.Fatal(err)
+			}
+			evs, err := st.ListEvents(t.Context(), store.EventFilter{}, store.Page{Size: 10})
+			if err != nil || evs.Total != tc.want {
+				t.Fatalf("events left = %+v (err %v), want %d", evs, err, tc.want)
+			}
+			if warned := logs.count("invalid LABWARDEN_EVENT_RETENTION") > 0; warned != tc.wantWarn {
+				t.Errorf("warned = %v, want %v", warned, tc.wantWarn)
+			}
+		})
+	}
+}
+
+func TestEnvInt(t *testing.T) {
+	for _, tc := range []struct {
+		key      string
+		raw      string
+		def      int
+		minVal   int
+		maxVal   int
+		want     int
+		wantWarn bool
+	}{
+		{"LABWARDEN_QUEUE_MAX", "", 1000, 1, 0, 1000, false},
+		{"LABWARDEN_QUEUE_MAX", "1k", 1000, 1, 0, 1000, true},
+		{"LABWARDEN_QUEUE_MAX", "1,000", 1000, 1, 0, 1000, true},
+		{"LABWARDEN_QUEUE_MAX", "1000 ", 1000, 1, 0, 1000, true},
+		{"LABWARDEN_QUEUE_MAX", "0", 1000, 1, 0, 1000, true},
+		{"LABWARDEN_QUEUE_MAX", "-5", 1000, 1, 0, 1000, true},
+		{"LABWARDEN_QUEUE_MAX", "250", 1000, 1, 0, 250, false},
+		{"LABWARDEN_SCAN_WORKERS", "bad", 2, 1, 0, 2, true},
+		{"LABWARDEN_SCAN_WORKERS", "0", 2, 1, 0, 2, true},
+		{"LABWARDEN_SCAN_WORKERS", "4", 2, 1, 0, 4, false},
+		{"LABWARDEN_MAX_REPORT_MB", "256mb", 256, 1, 1 << 20, 256, true},
+		{"LABWARDEN_MAX_REPORT_MB", "0", 256, 1, 1 << 20, 256, true},
+		{"LABWARDEN_MAX_REPORT_MB", "3000000000000", 256, 1, 1 << 20, 256, true},
+		{"LABWARDEN_MAX_REPORT_MB", "512", 256, 1, 1 << 20, 512, false},
+	} {
+		t.Run(tc.key+"="+tc.raw, func(t *testing.T) {
+			t.Setenv(tc.key, tc.raw)
+			logs := &lockedBuf{}
+			got := envInt(tc.key, tc.def, tc.minVal, tc.maxVal, slog.New(slog.NewTextHandler(logs, nil)))
+			if got != tc.want {
+				t.Fatalf("envInt(%s=%q) = %d, want %d", tc.key, tc.raw, got, tc.want)
+			}
+			if warned := logs.count("invalid "+tc.key) > 0; warned != tc.wantWarn {
+				t.Errorf("warned = %v, want %v (logs=%q)", warned, tc.wantWarn, logs.b.String())
+			}
+		})
 	}
 }

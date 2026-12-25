@@ -1,15 +1,14 @@
 // Typed client for the LabWarden REST API (/api/v1).
 
 export type Severity = "Critical" | "High" | "Medium" | "Low" | "Negligible" | "Unknown"
-export const SEVERITIES: Severity[] = ["Critical", "High", "Medium", "Low", "Negligible", "Unknown"]
 export type TriageStatus = "open" | "acknowledged" | "ignored" | "false_positive"
-export const TRIAGE_STATUSES: TriageStatus[] = ["open", "acknowledged", "ignored", "false_positive"]
 export type TriageScopeKind = "global" | "group" | "host" | "target"
-export const TRIAGE_SCOPES: TriageScopeKind[] = ["global", "group", "host", "target"]
 
 export interface TriageRule {
   id: number
   vuln_id: string
+  description?: string
+  aliases?: string
   severity: Severity
   kev: boolean
   scope: TriageScopeKind
@@ -43,41 +42,12 @@ export interface List<T> {
   size: number
 }
 
-export interface NameCount {
-  name: string
-  count: number
-}
-
 export interface EOLInfo {
   state: "eol" | "approaching" | "ok"
   product: string
   cycle: string
   eol_from?: string
   days_left?: number
-}
-
-export interface Summary {
-  findings: Counts
-  unique: Counts
-  kev: number
-  hosts: number
-  stale_hosts: number
-  failing_hosts: number
-  targets: number
-  eol_hosts?: number
-  eol_targets?: number
-  eol_approaching_hosts?: number
-  eol_approaching_targets?: number
-  new_last_7d: number
-  scans_24h: number
-  last_scan: string
-  by_fix_state: NameCount[]
-  by_pkg_type: NameCount[]
-  by_group: NameCount[]
-  by_status: NameCount[]
-  top_vulns: { id: string; severity: Severity; risk: number; epss: number; kev: boolean; hosts: number; packages: string }[]
-  top_hosts: ({ id: number; name: string; score: number } & Counts)[]
-  top_packages: NameCount[]
 }
 
 export interface DailyStat extends Counts {
@@ -97,7 +67,9 @@ export interface VulnRow {
   kev: boolean
   risk: number
   hosts: number
+  host_names?: string
   instances: number
+  open?: number
   packages: string
   fixable: boolean
   first_seen: string
@@ -107,6 +79,8 @@ export interface VulnRow {
 export interface FindingRow {
   id: number
   vuln_id: string
+  aliases?: string
+  description?: string
   severity: Severity
   pkg_name: string
   pkg_version: string
@@ -137,6 +111,7 @@ export interface HostVulnRow extends Counts {
   kev: number
   max_risk: number
   first_seen: string
+  last_seen?: string
 }
 
 export interface LocationRow extends Counts {
@@ -150,6 +125,7 @@ export interface LocationRow extends Counts {
   kev: number
   max_risk: number
   first_seen: string
+  last_seen?: string
 }
 
 export interface PackageRemediationRow extends Counts {
@@ -221,6 +197,61 @@ export interface VulnDetail {
   expires_at: string
 }
 
+export interface VulnScopeHost {
+  id: number
+  name: string
+  group: string
+}
+
+export interface VulnScopeTarget {
+  id: number
+  name: string
+  host_name: string
+}
+
+export interface VulnScopes {
+  hosts: VulnScopeHost[]
+  targets: VulnScopeTarget[]
+}
+
+export interface VulnDetailResponse {
+  vulnerability: VulnDetail
+  affected?: FindingRow[]
+  affected_total?: number
+  hosts?: VulnScopeHost[]
+  targets?: VulnScopeTarget[]
+  active_count?: number
+  effective_status?: TriageStatus
+  triage_rules: TriageRule[] | null
+  fix_ids?: string[]
+  stay_fix_ids?: string[]
+  stuck_count?: number
+  stuck_packages?: string[]
+}
+
+export interface FacetBucket {
+  name: string
+  count: number
+}
+
+export interface FindingsQueues {
+  needs: number
+  kev: number
+  fresh_7d: number
+  fixable: number
+  no_fix: number
+}
+
+export interface FindingsFacets {
+  data_version: number
+  total_vulns: number
+  queues: FindingsQueues
+  severity: Record<string, number>
+  fix_state: Record<string, number>
+  pkg_type: FacetBucket[]
+  group: FacetBucket[]
+}
+
 export type HostStatus = "ok" | "stale" | "failing"
 
 export interface HostRow extends Counts {
@@ -240,6 +271,7 @@ export interface HostRow extends Counts {
   status: HostStatus
   targets: number
   score: number
+  kev?: number
   eol?: EOLInfo
   eol_targets?: number
   eol_approaching_targets?: number
@@ -295,6 +327,139 @@ export interface TargetRow extends Counts {
   retired_at: string
   has_sbom?: boolean
   eol?: EOLInfo
+}
+
+export interface PatchCounts {
+  critical: number
+  high: number
+  medium: number
+  low: number
+  negligible: number
+  unknown: number
+}
+
+export interface PatchHostCell {
+  count: number
+  critical: number
+  kev: boolean
+  counts: PatchCounts
+}
+
+export interface PatchPiece {
+  name: string
+  installed: string
+  to: string
+  stay?: string
+  path: string
+}
+
+export interface PatchItem {
+  host_id: number
+  target_id: number
+  target: string
+  count: number
+  pieces: PatchPiece[]
+}
+
+export type PatchFixKind = "os" | "app" | "binary" | "image" | "rebuild"
+export type PatchBlockReason = "eol" | "image" | "waiting" | "wontfix" | "unknown"
+
+export interface PatchFix {
+  id: string
+  kind: PatchFixKind
+  name: string
+  type: string
+  from: string
+  to: string
+  stay?: string
+  unconfirmed: boolean
+  image_key?: string
+  host_ids: number[]
+  packages: string[]
+  count: number
+  stay_count: number
+  kev: number
+  vuln_count: number
+  stay_vuln_count: number
+  counts: PatchCounts
+  stay_counts: PatchCounts
+  by_host: Record<number, PatchHostCell>
+  stay_by_host?: Record<number, PatchHostCell>
+  kev_clears?: Record<string, number>
+  stay_kev_clears?: Record<string, number>
+  items: PatchItem[]
+}
+
+export interface PatchBlock {
+  id: string
+  reason: PatchBlockReason
+  name: string
+  detail: string
+  host_ids: number[]
+  packages: string[]
+  count: number
+  kev: number
+  vuln_count: number
+  counts: PatchCounts
+  by_host: Record<number, PatchHostCell>
+  eol?: EOLInfo
+}
+
+export interface PatchSummary {
+  active: number
+  fixable: number
+  waiting: number
+  kev: number
+  fresh_7d: number
+  by_host: Record<number, number>
+  fixable_by_host: Record<number, number>
+  waiting_by_host: Record<number, number>
+}
+
+export interface PatchWaitingVuln {
+  id: string
+  label: string
+  title: string
+  severity: "critical" | "high" | "medium" | "low" | "negligible" | "unknown"
+  cvss: number
+  kev: boolean
+  reason: PatchBlockReason
+  packages: string[]
+}
+
+export interface PatchResponse {
+  data_version: number
+  summary: PatchSummary
+  kev_totals: Record<string, number>
+  fixes: PatchFix[]
+  blocks: PatchBlock[]
+  waiting_vulns?: PatchWaitingVuln[]
+}
+
+export interface PatchAdvisoryTarget {
+  id: number
+  name: string
+  host_name: string
+}
+
+export interface PatchAdvisory {
+  id: string
+  label: string
+  title: string
+  severity: "critical" | "high" | "medium" | "low" | "negligible" | "unknown"
+  cvss: number
+  epss: number
+  epss_pct: number
+  risk: number
+  kev: boolean
+  aliases?: string[]
+  host_ids?: number[]
+  targets?: PatchAdvisoryTarget[]
+}
+
+export interface PatchAdvisoriesResponse {
+  advisories: PatchAdvisory[]
+  remaining?: PatchAdvisory[]
 }
 
 export interface GroupRow extends Counts {
@@ -407,6 +572,7 @@ export interface SystemInfo {
   max_report_mb: number
   install_sha256: string
   agent_version: string // AGENT_VERSION of the agent script this server hands out
+  data_version?: number
   notify: {
     enabled: boolean
     format: string
@@ -477,7 +643,7 @@ export function qs(params: Params = {}): string {
   for (const [k, v] of Object.entries(params)) {
     if (v === undefined || v === null || v === "" || v === false) continue
     if (Array.isArray(v)) {
-      if (v.length) u.set(k, v.join(","))
+      for (const item of v) if (item !== "") u.append(k, item)
     } else {
       u.set(k, String(v))
     }
@@ -491,13 +657,15 @@ export function setUnauthorizedHandler(fn: () => void) {
   onUnauthorized = fn
 }
 
-async function request<T>(method: string, path: string, body?: unknown): Promise<T> {
-  const res = await fetch(`/api/v1${path}`, {
+async function request<T>(method: string, path: string, body?: unknown, signal?: AbortSignal): Promise<T> {
+  const init: RequestInit = {
     method,
     credentials: "same-origin",
     headers: body !== undefined ? { "Content-Type": "application/json" } : undefined,
     body: body !== undefined ? JSON.stringify(body) : undefined,
-  })
+  }
+  if (signal) init.signal = signal
+  const res = await fetch(`/api/v1${path}`, init)
   if (res.status === 401 && !path.startsWith("/auth/")) onUnauthorized()
   if (!res.ok) {
     let msg = res.statusText
@@ -513,7 +681,7 @@ async function request<T>(method: string, path: string, body?: unknown): Promise
 }
 
 export const api = {
-  get: <T>(path: string, params?: Params) => request<T>("GET", path + qs(params)),
+  get: <T>(path: string, params?: Params, signal?: AbortSignal) => request<T>("GET", path + qs(params), undefined, signal),
   post: <T>(path: string, body: unknown = {}) => request<T>("POST", path, body),
   put: <T>(path: string, body: unknown) => request<T>("PUT", path, body),
   patch: <T>(path: string, body: unknown) => request<T>("PATCH", path, body),

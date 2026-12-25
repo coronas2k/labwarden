@@ -2,12 +2,15 @@ package store
 
 import (
 	"context"
+	"database/sql"
+	"math"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
 
-	"github.com/amanahlab/labwarden/server/internal/grype"
-	"github.com/amanahlab/labwarden/server/internal/registry"
+	"github.com/coronas2k/labwarden/server/internal/grype"
+	"github.com/coronas2k/labwarden/server/internal/registry"
 )
 
 func TestReplaceHostImagesAndList(t *testing.T) {
@@ -444,6 +447,37 @@ func TestImageTargetLinkingAndCounts(t *testing.T) {
 	if v.Items[0].Score == 0 {
 		t.Errorf("severity sort put a score-0 image first")
 	}
+	// Default order (no sort) must remain descending and honor Order=asc
+	// even when vulnerability filters (Vulnerable, KEV, Severity) are active.
+	for _, f := range []ImageFilter{
+		{Vulnerable: true},
+		{KEV: true},
+		{Severity: []string{"Critical"}},
+	} {
+		desc, err := s.ListImages(ctx, f, Page{Size: 100})
+		if err != nil || len(desc.Items) < 2 {
+			t.Fatalf("desc filter %+v: %v (len=%d)", f, err, len(desc.Items))
+		}
+		for i := 1; i < len(desc.Items); i++ {
+			if desc.Items[i].Repository > desc.Items[i-1].Repository {
+				t.Errorf("filter %+v default order not descending: %s after %s", f, desc.Items[i].Repository, desc.Items[i-1].Repository)
+			}
+		}
+		asc, err := s.ListImages(ctx, f, Page{Order: "asc", Size: 100})
+		if err != nil || len(asc.Items) != len(desc.Items) {
+			t.Fatalf("asc filter %+v: %v", f, err)
+		}
+		for i := 1; i < len(asc.Items); i++ {
+			if asc.Items[i].Repository < asc.Items[i-1].Repository {
+				t.Errorf("filter %+v Order=asc not ascending: %s after %s", f, asc.Items[i].Repository, asc.Items[i-1].Repository)
+			}
+		}
+	}
+	// Huge page numbers must return an empty page rather than overflowing offset calculation.
+	huge, err := s.ListImages(ctx, ImageFilter{}, Page{Page: math.MaxInt, Size: 500})
+	if err != nil || huge.Total != 6 || len(huge.Items) != 0 {
+		t.Errorf("huge page = %+v, %v; want total=6, empty items", huge, err)
+	}
 }
 
 func TestReplaceHostImagesUnknownHost(t *testing.T) {
@@ -589,5 +623,167 @@ func TestImageChecks(t *testing.T) {
 	}
 	if n, err := s.PruneImageChecks(ctx); err != nil || n != 1 {
 		t.Errorf("pruned %d, %v", n, err)
+	}
+}
+
+func TestCompleteRunWithImagesAtomicSemantics(t *testing.T) {
+	ctx := t.Context()
+	s := openTest(t)
+	rep := fixture(t, "alpine312.json")
+	meta := IngestMeta{Host: "docker-atomic", Kind: "docker"}
+	if _, err := s.IngestReport(ctx, IngestMeta{Host: "docker-atomic", Kind: "docker", Target: "nginx:1.27"}, rep); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.IngestReport(ctx, IngestMeta{Host: "docker-atomic", Kind: "docker", Target: "old:1"}, rep); err != nil {
+		t.Fatal(err)
+	}
+
+	// 1. Atomic retirement + image linking: old:1 is retired before image linking,
+	// so only nginx:1.27 links to a live target.
+	imgNginx := ContainerImage{Container: "web", Ref: "nginx:1.27", Registry: "docker.io",
+		Repository: "docker.io/library/nginx", Tag: "1.27", ImageID: "sha256:" + strings.Repeat("1", 64)}
+	imgOld := ContainerImage{Container: "legacy", Ref: "old:1", Registry: "docker.io",
+		Repository: "docker.io/library/old", Tag: "1", ImageID: "sha256:" + strings.Repeat("2", 64)}
+	retired, err := s.CompleteRunWithImages(ctx, meta, "ok", []string{"nginx:1.27"}, []ContainerImage{imgNginx, imgOld})
+	if err != nil || retired != 1 {
+		t.Fatalf("CompleteRunWithImages = (%d, %v), want (1, nil)", retired, err)
+	}
+	var linkedLive, linkedRetired int
+	if err := s.r.QueryRowContext(ctx, `SELECT COUNT(*) FROM container_images WHERE container='web' AND target_id IS NOT NULL`).Scan(&linkedLive); err != nil || linkedLive != 1 {
+		t.Fatalf("live container target_id link = %d, %v", linkedLive, err)
+	}
+	if err := s.r.QueryRowContext(ctx, `SELECT COUNT(*) FROM container_images WHERE container='legacy' AND target_id IS NOT NULL`).Scan(&linkedRetired); err != nil || linkedRetired != 0 {
+		t.Fatalf("retired container target_id link = %d (want 0), err=%v", linkedRetired, err)
+	}
+
+	// 2. images == nil leaves existing container_images untouched.
+	if _, err := s.CompleteRunWithImages(ctx, meta, "ok", nil, nil); err != nil {
+		t.Fatal(err)
+	}
+	var imgCount int
+	if err := s.r.QueryRowContext(ctx, `SELECT COUNT(*) FROM container_images`).Scan(&imgCount); err != nil || imgCount != 2 {
+		t.Fatalf("images after nil imgs = %d, want 2", imgCount)
+	}
+
+	// 3. status == "error" (targets == nil) keeps live targets while recording status and replacing images.
+	if retired, err := s.CompleteRunWithImages(ctx, meta, "error", nil, []ContainerImage{imgNginx}); err != nil || retired != 0 {
+		t.Fatalf("error run = (%d, %v), want (0, nil)", retired, err)
+	}
+	var status string
+	if err := s.r.QueryRowContext(ctx, `SELECT last_run_status FROM hosts WHERE name='docker-atomic'`).Scan(&status); err != nil || status != "error" {
+		t.Fatalf("last_run_status = %q (%v), want error", status, err)
+	}
+	if err := s.r.QueryRowContext(ctx, `SELECT COUNT(*) FROM container_images`).Scan(&imgCount); err != nil || imgCount != 1 {
+		t.Fatalf("images after error run = %d, want 1", imgCount)
+	}
+
+	// 4. Mid-transaction image failure rolls back both last_run_status and target retirement.
+	if _, err := s.w.ExecContext(ctx, `CREATE TRIGGER fail_img_insert BEFORE INSERT ON container_images BEGIN SELECT RAISE(ABORT, 'boom'); END`); err != nil {
+		t.Fatal(err)
+	}
+	imgNew := ContainerImage{Container: "brand-new", Ref: "alpine:3.20", Registry: "docker.io",
+		Repository: "docker.io/library/alpine", Tag: "3.20", ImageID: "sha256:" + strings.Repeat("3", 64)}
+	if _, err := s.CompleteRunWithImages(ctx, meta, "ok", []string{}, []ContainerImage{imgNew}); err == nil {
+		t.Fatal("expected CompleteRunWithImages to fail on trigger")
+	}
+	if _, err := s.w.ExecContext(ctx, `DROP TRIGGER fail_img_insert`); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.r.QueryRowContext(ctx, `SELECT last_run_status FROM hosts WHERE name='docker-atomic'`).Scan(&status); err != nil || status != "error" {
+		t.Fatalf("last_run_status after rolled-back run = %q, want error (unchanged)", status)
+	}
+	var liveTargets int
+	if err := s.r.QueryRowContext(ctx, `SELECT COUNT(*) FROM targets WHERE name='nginx:1.27' AND retired_at IS NULL`).Scan(&liveTargets); err != nil || liveTargets != 1 {
+		t.Fatalf("live nginx:1.27 target after rolled-back run = %d, want 1", liveTargets)
+	}
+
+	// 5. Non-nil empty images slice clears all host container_images.
+	if _, err := s.CompleteRunWithImages(ctx, meta, "ok", nil, []ContainerImage{}); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.r.QueryRowContext(ctx, `SELECT COUNT(*) FROM container_images`).Scan(&imgCount); err != nil || imgCount != 0 {
+		t.Fatalf("images after empty slice = %d, want 0", imgCount)
+	}
+}
+
+func TestMigrationV18BackfillsScanDedupCounts(t *testing.T) {
+	ctx := t.Context()
+	path := filepath.Join(t.TempDir(), "v17.db")
+	raw, err := sql.Open("sqlite", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := raw.Exec(`CREATE TABLE schema_migrations (version INTEGER PRIMARY KEY)`); err != nil {
+		t.Fatal(err)
+	}
+	for i := 0; i < 17; i++ {
+		if _, err := raw.Exec(migrations[i]); err != nil {
+			t.Fatalf("apply v%d: %v", i+1, err)
+		}
+		if _, err := raw.Exec(`INSERT INTO schema_migrations(version) VALUES (?)`, i+1); err != nil {
+			t.Fatalf("record v%d: %v", i+1, err)
+		}
+	}
+	ts := "2026-04-01T00:00:00Z"
+	// Two findings share (vuln_id, pkg_name, pkg_type, location) with different versions/severities/fix states;
+	// migration v18 must deduplicate them using MAX(sev_rank) and MAX(fix_state='fixed').
+	for _, stmt := range []string{
+		`INSERT INTO hosts(id, name, kind, first_seen, last_seen) VALUES (1, 'h1', 'docker', '` + ts + `', '` + ts + `')`,
+		`INSERT INTO targets(id, host_id, name, type, latest_scan_id, first_seen, last_scanned) VALUES (10, 1, 'app:1', 'image', 100, '` + ts + `', '` + ts + `')`,
+		`INSERT INTO scans(id, target_id, host_id, scanned_at, received_at, high, critical, total, fixable) VALUES (100, 10, 1, '` + ts + `', '` + ts + `', 1, 2, 3, 1)`,
+		`INSERT INTO vulns(id, severity, first_seen, updated_at) VALUES ('CVE-DUP', 'Critical', '` + ts + `', '` + ts + `'), ('CVE-OTHER', 'Critical', '` + ts + `', '` + ts + `')`,
+		`INSERT INTO findings(scan_id, vuln_id, severity, sev_rank, pkg_name, pkg_version, pkg_type, location, fix_state, first_seen, is_current) VALUES
+			(100, 'CVE-DUP', 'High', 4, 'openssl', '1.0', 'deb', '/usr/lib', 'not-fixed', '` + ts + `', 1),
+			(100, 'CVE-DUP', 'Critical', 5, 'openssl', '1.1', 'deb', '/usr/lib', 'fixed', '` + ts + `', 1),
+			(100, 'CVE-OTHER', 'Critical', 5, 'curl', '7.0', 'deb', '/usr/bin', 'not-fixed', '` + ts + `', 1)`,
+		`INSERT INTO container_images(host_id, container, ref, registry, repository, tag, image_id, repo_digest, target_id, first_seen, last_seen)
+			VALUES (1, 'c1', 'app:1', 'docker.io', 'docker.io/library/app', '1', 'sha256:aaa', 'sha256:bbb', 10, '` + ts + `', '` + ts + `')`,
+	} {
+		if _, err := raw.Exec(stmt); err != nil {
+			t.Fatalf("seed %s: %v", stmt, err)
+		}
+	}
+	raw.Close()
+
+	s, err := Open(path)
+	if err != nil {
+		t.Fatalf("Open(migrate v17->v18): %v", err)
+	}
+	defer s.Close()
+
+	got, err := s.ListImages(ctx, ImageFilter{}, Page{Size: 10})
+	if err != nil || len(got.Items) != 1 {
+		t.Fatalf("ListImages = %+v, %v", got, err)
+	}
+	r := got.Items[0]
+	if r.Critical != 2 || r.High != 0 || r.Total != 2 || r.Fixable != 1 || r.Vulns != 2 {
+		t.Fatalf("backfilled dedup counts = %+v, want Critical=2 High=0 Total=2 Fixable=1 Vulns=2", r)
+	}
+	// Ignoring CVE-DUP subtracts its deduplicated finding (Critical=1, Fixable=1, Vulns=1).
+	if err := s.SetTriageRule(ctx, "CVE-DUP", TriageScope{Scope: "global"}, "ignored", "test", ""); err != nil {
+		t.Fatal(err)
+	}
+	got, err = s.ListImages(ctx, ImageFilter{}, Page{Size: 10})
+	if err != nil || len(got.Items) != 1 {
+		t.Fatalf("ListImages after triage = %+v, %v", got, err)
+	}
+	r = got.Items[0]
+	if r.Critical != 1 || r.High != 0 || r.Total != 1 || r.Fixable != 0 || r.Vulns != 1 {
+		t.Fatalf("post-triage dedup counts = %+v, want Critical=1 High=0 Total=1 Fixable=0 Vulns=1", r)
+	}
+
+	// Simulate a rollback to a pre-v18 binary that inserts a scan leaving
+	// dedup_* at 0 while total > 0: imageVulnSQL must fall back to findings
+	// instead of silently reporting 0 findings.
+	if _, err := s.w.ExecContext(ctx, `UPDATE scans SET dedup_critical=0, dedup_high=0, dedup_medium=0, dedup_low=0, dedup_negligible=0, dedup_unknown=0, dedup_total=0, dedup_fixable=0, dedup_vulns=0 WHERE id=100`); err != nil {
+		t.Fatal(err)
+	}
+	got, err = s.ListImages(ctx, ImageFilter{}, Page{Size: 10})
+	if err != nil || len(got.Items) != 1 {
+		t.Fatalf("ListImages rollback fallback = %+v, %v", got, err)
+	}
+	r = got.Items[0]
+	if r.Critical != 1 || r.High != 0 || r.Total != 1 || r.Fixable != 0 || r.Vulns != 1 {
+		t.Fatalf("rollback fallback counts = %+v, want Critical=1 High=0 Total=1 Fixable=0 Vulns=1", r)
 	}
 }

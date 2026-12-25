@@ -1,6 +1,7 @@
 package jobs
 
 import (
+	"bytes"
 	"context"
 	"database/sql"
 	"errors"
@@ -18,23 +19,23 @@ import (
 	"github.com/riverqueue/river"
 	"github.com/riverqueue/river/rivertype"
 
-	"github.com/amanahlab/labwarden/server/internal/eol"
-	"github.com/amanahlab/labwarden/server/internal/grype"
-	"github.com/amanahlab/labwarden/server/internal/notify"
-	"github.com/amanahlab/labwarden/server/internal/sboms"
-	"github.com/amanahlab/labwarden/server/internal/scanner"
-	"github.com/amanahlab/labwarden/server/internal/store"
+	"github.com/coronas2k/labwarden/server/internal/eol"
+	"github.com/coronas2k/labwarden/server/internal/grype"
+	"github.com/coronas2k/labwarden/server/internal/notify"
+	"github.com/coronas2k/labwarden/server/internal/sboms"
+	"github.com/coronas2k/labwarden/server/internal/scanner"
+	"github.com/coronas2k/labwarden/server/internal/store"
 )
 
-// fakeGrype has a current DB (see writeFakeDB) and answers every scan with the
-// fixture report.
+// fakeGrype has a current DB (see writeFakeDB), answers every scan with the
+// fixture report and logs it to $FAKE_REPORT.calls.
 const fakeGrype = `#!/bin/sh
 case "$1" in
-version) echo '{"version":"0.0.0-fake"}' ;;
+version) echo '{"version":"0.121.2"}' ;;
 db) case "$2" in
   check) echo '{"updateAvailable":false}' ;;
   esac ;;
-*) cat "$FAKE_REPORT" ;;
+*) echo "$1" >> "$FAKE_REPORT.calls"; cat "$FAKE_REPORT" ;;
 esac
 `
 
@@ -44,8 +45,9 @@ echo '{"artifacts":[],"source":{"type":"image"}}'
 `
 
 // writeFakeDB writes a current grype DB: the metadata the scanner reads
-// (db_metadata and import.json, as grype lays them out) and nothing else.
-func writeFakeDB(t *testing.T, cacheDir string) {
+// (db_metadata and import.json, as grype lays them out) and nothing else. It
+// returns the DB's build date.
+func writeFakeDB(t *testing.T, cacheDir string) time.Time {
 	t.Helper()
 	dir := filepath.Join(cacheDir, "6")
 	if err := os.MkdirAll(dir, 0o755); err != nil {
@@ -56,10 +58,10 @@ func writeFakeDB(t *testing.T, cacheDir string) {
 		t.Fatal(err)
 	}
 	defer db.Close()
-	built := time.Now().Add(-time.Hour).UTC().Format("2006-01-02 15:04:05-07:00")
+	built := time.Now().Add(-time.Hour).UTC()
 	for _, q := range []string{
 		"CREATE TABLE `db_metadata` (`build_timestamp` datetime NOT NULL,`model` integer NOT NULL,`revision` integer NOT NULL,`addition` integer NOT NULL)",
-		"INSERT INTO db_metadata VALUES ('" + built + "', 6, 1, 10)",
+		"INSERT INTO db_metadata VALUES ('" + built.Format("2006-01-02 15:04:05-07:00") + "', 6, 1, 10)",
 	} {
 		if _, err := db.Exec(q); err != nil {
 			t.Fatal(err)
@@ -68,12 +70,13 @@ func writeFakeDB(t *testing.T, cacheDir string) {
 	if err := os.WriteFile(filepath.Join(dir, "import.json"), []byte(`{"digest":"xxh64:0123456789abcdef"}`), 0o644); err != nil {
 		t.Fatal(err)
 	}
+	return built
 }
 
 func setup(t *testing.T, withDB bool, opts ...func(*Config)) (*Queue, *store.Store) {
 	t.Helper()
 	dir := t.TempDir()
-	writeFakeDB(t, filepath.Join(dir, "db"))
+	built := writeFakeDB(t, filepath.Join(dir, "db"))
 	bin := filepath.Join(dir, "grype")
 	if !withDB {
 		bin = filepath.Join(dir, "missing-grype")
@@ -84,7 +87,16 @@ func setup(t *testing.T, withDB bool, opts ...func(*Config)) (*Queue, *store.Sto
 	if err := os.WriteFile(filepath.Join(dir, "syft"), []byte(fakeSyft), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	report, _ := filepath.Abs("../grype/testdata/alpine312.json")
+	// The report names the DB it was made with, like grype's own.
+	raw, err := os.ReadFile("../grype/testdata/alpine312.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	report := filepath.Join(dir, "report.json")
+	raw = bytes.ReplaceAll(raw, []byte("2026-11-07T06:18:48Z"), []byte(built.Format(time.RFC3339)))
+	if err := os.WriteFile(report, raw, 0o644); err != nil {
+		t.Fatal(err)
+	}
 	t.Setenv("FAKE_REPORT", report)
 	t.Setenv("GRYPE_DB_CACHE_DIR", filepath.Join(dir, "db"))
 
@@ -217,6 +229,81 @@ func TestSubmittedSBOMIsMatchedAndKept(t *testing.T) {
 	sha, got, err := st.TargetSBOM(ctx, targetID)
 	if err != nil || len(sha) != 64 || got.Host != "vm1" || got.Target != "/" {
 		t.Fatalf("target sbom = %q %+v %v", sha, got, err)
+	}
+}
+
+// grypeRuns counts the scans fakeGrype has answered.
+func grypeRuns(t *testing.T) int {
+	t.Helper()
+	b, err := os.ReadFile(os.Getenv("FAKE_REPORT") + ".calls")
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		t.Fatal(err)
+	}
+	return strings.Count(string(b), "\n")
+}
+
+func TestUnchangedSBOMIsNotMatchedAgain(t *testing.T) {
+	q, st := setup(t, true)
+	ctx := t.Context()
+	match := func(target, sbom string, wantScans, wantGrype int) {
+		t.Helper()
+		sha, size, err := q.sboms.Put(strings.NewReader(sbom))
+		if err != nil {
+			t.Fatal(err)
+		}
+		m := store.IngestMeta{Host: "vm1", Kind: "vm", Target: target, RunID: "r", Source: "agent"}
+		job := &river.Job[MatchSBOMArgs]{JobRow: &rivertype.JobRow{}, Args: MatchSBOMArgs{Host: m.Host, Target: m.Target, SHA256: sha, Size: size, Meta: m}}
+		if err := (&matchSBOMWorker{q: q}).Work(ctx, job); err != nil {
+			t.Fatal(err)
+		}
+		l, err := st.ListScans(ctx, store.ScanFilter{}, store.Page{})
+		if err != nil || l.Total != wantScans {
+			t.Fatalf("scans = %+v, %v; want %d", l, err, wantScans)
+		}
+		if n := grypeRuns(t); n != wantGrype {
+			t.Fatalf("grype ran %d times, want %d", n, wantGrype)
+		}
+	}
+	match("/", `{"artifacts":[]}`, 1, 1)
+	match("/", `{"artifacts":[]}`, 2, 1) // recorded without grype
+	match("/", `{"artifacts": []}`, 3, 2)
+
+	// "Match again" and a new DB run grype on every SBOM, changed or not.
+	ids, err := st.LiveSBOMTargets(ctx)
+	if err != nil || len(ids) != 1 {
+		t.Fatalf("targets = %v, %v", ids, err)
+	}
+	job := &river.Job[RematchArgs]{JobRow: &rivertype.JobRow{}, Args: RematchArgs{TargetID: ids[0]}}
+	if err := (&rematchWorker{q: q}).Work(ctx, job); err != nil {
+		t.Fatal(err)
+	}
+	if n := grypeRuns(t); n != 3 {
+		t.Fatalf("grype ran %d times after a re-match, want 3", n)
+	}
+
+	// An upload that names no target is stored as "sbom".
+	match("", `{"artifacts":[]}`, 5, 4)
+	match("", `{"artifacts":[]}`, 6, 4)
+}
+
+func TestUnchangedCentralScanIsNotMatchedAgain(t *testing.T) {
+	q, st := setup(t, true)
+	ctx := t.Context()
+	c, err := st.CreateCentralTarget(ctx, store.CentralTarget{Ref: "alpine:3.20", HostName: "reg", IntervalMin: 60})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for range 2 {
+		if err := q.sc.ScanCentral(ctx, c.ID); err != nil {
+			t.Fatal(err)
+		}
+	}
+	l, err := st.ListScans(ctx, store.ScanFilter{}, store.Page{})
+	if err != nil || l.Total != 2 {
+		t.Fatalf("scans = %+v, %v; want 2", l, err)
+	}
+	if n := grypeRuns(t); n != 1 {
+		t.Fatalf("grype ran %d times, want 1", n)
 	}
 }
 
@@ -708,5 +795,208 @@ func TestDBUpdateWorkerUpdateQueuesRematch(t *testing.T) {
 	}
 	if got := count(); got != 1 {
 		t.Fatalf("rematch_all jobs after retry while pending = %d, want 1", got)
+	}
+}
+
+func TestQueueOpenPragmasAndURIEncoding(t *testing.T) {
+	ctx := t.Context()
+	dir := filepath.Join(t.TempDir(), "queue #1 %20?q")
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	st, err := store.Open(filepath.Join(t.TempDir(), "store.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { st.Close() })
+	sb, err := sboms.New(filepath.Join(t.TempDir(), "sboms"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	log := slog.New(slog.NewTextHandler(io.Discard, nil))
+	sc := scanner.New("", "", sb, st, log)
+	qPath := filepath.Join(dir, "queue.db")
+	q, err := Open(ctx, Config{Path: qPath, ScanWorkers: 1, DBUpdateAt: "03:00", SBOMs: sb}, st, sc, log)
+	if err != nil {
+		t.Fatalf("Open(%q): %v", qPath, err)
+	}
+	t.Cleanup(func() {
+		stopCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		_ = q.Stop(stopCtx)
+	})
+	if _, err := os.Stat(qPath); err != nil {
+		t.Fatalf("queue db not created at exact URI-encoded path %q: %v", qPath, err)
+	}
+
+	var mode string
+	var busy, fk, syncMode, tempStore, cacheSize int
+	if err := q.db.QueryRowContext(ctx, `PRAGMA journal_mode`).Scan(&mode); err != nil || mode != "wal" {
+		t.Fatalf("queue journal_mode = %q (%v), want wal", mode, err)
+	}
+	if err := q.db.QueryRowContext(ctx, `PRAGMA busy_timeout`).Scan(&busy); err != nil || busy != 10000 {
+		t.Fatalf("queue busy_timeout = %d (%v), want 10000", busy, err)
+	}
+	if err := q.db.QueryRowContext(ctx, `PRAGMA foreign_keys`).Scan(&fk); err != nil || fk != 1 {
+		t.Fatalf("queue foreign_keys = %d (%v), want 1", fk, err)
+	}
+	if err := q.db.QueryRowContext(ctx, `PRAGMA synchronous`).Scan(&syncMode); err != nil || syncMode != 1 {
+		t.Fatalf("queue synchronous = %d (%v), want 1", syncMode, err)
+	}
+	if err := q.db.QueryRowContext(ctx, `PRAGMA temp_store`).Scan(&tempStore); err != nil || tempStore != 2 {
+		t.Fatalf("queue temp_store = %d (%v), want 2", tempStore, err)
+	}
+	if err := q.db.QueryRowContext(ctx, `PRAGMA cache_size`).Scan(&cacheSize); err != nil || cacheSize != -8000 {
+		t.Fatalf("queue cache_size = %d (%v), want -8000", cacheSize, err)
+	}
+}
+
+func TestQueueStopOptimizesAndCheckpointsWAL(t *testing.T) {
+	ctx := t.Context()
+	dir := t.TempDir()
+	st, err := store.Open(filepath.Join(dir, "store.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { st.Close() })
+	sb, err := sboms.New(filepath.Join(dir, "sboms"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	log := slog.New(slog.NewTextHandler(io.Discard, nil))
+	sc := scanner.New("", "", sb, st, log)
+	qPath := filepath.Join(dir, "queue.db")
+	q, err := Open(ctx, Config{Path: qPath, ScanWorkers: 1, DBUpdateAt: "03:00", SBOMs: sb}, st, sc, log)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := q.EnqueueRematchAll(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := q.Stats(ctx); err != nil {
+		t.Fatal(err)
+	}
+	stopCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	if err := q.Stop(stopCtx); err != nil {
+		t.Fatalf("Stop: %v", err)
+	}
+	if info, err := os.Stat(qPath + "-wal"); err == nil && info.Size() > 0 {
+		t.Fatalf("queue WAL file not truncated on Stop: %d bytes", info.Size())
+	}
+	qDSN, err := queueDSN(qPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw, err := sql.Open("sqlite", qDSN)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer raw.Close()
+	var statRows int
+	if err := raw.QueryRowContext(ctx, `SELECT COUNT(*) FROM sqlite_stat1`).Scan(&statRows); err != nil || statRows == 0 {
+		t.Fatalf("expected PRAGMA optimize on Queue.Stop to populate sqlite_stat1: rows=%d err=%v", statRows, err)
+	}
+}
+
+func TestQueueOpenRelativePath(t *testing.T) {
+	ctx := t.Context()
+	t.Chdir(t.TempDir())
+	if err := os.MkdirAll("data", 0o700); err != nil {
+		t.Fatal(err)
+	}
+	st, err := store.Open(filepath.Join(t.TempDir(), "store.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { st.Close() })
+	sb, err := sboms.New(filepath.Join(t.TempDir(), "sboms"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	log := slog.New(slog.NewTextHandler(io.Discard, nil))
+	sc := scanner.New("", "", sb, st, log)
+	q, err := Open(ctx, Config{Path: filepath.Join("data", "queue.db"), ScanWorkers: 1, DBUpdateAt: "03:00", SBOMs: sb}, st, sc, log)
+	if err != nil {
+		t.Fatalf("Open(relative queue path): %v", err)
+	}
+	stopCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	if err := q.Stop(stopCtx); err != nil {
+		t.Fatalf("Stop: %v", err)
+	}
+}
+
+func TestInsertManyUniqueWithPendingStates(t *testing.T) {
+	ctx := t.Context()
+	st, err := store.Open(filepath.Join(t.TempDir(), "store.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { st.Close() })
+	sb, err := sboms.New(filepath.Join(t.TempDir(), "sboms"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	log := slog.New(slog.NewTextHandler(io.Discard, nil))
+	sc := scanner.New("", "", sb, st, log)
+	q, err := Open(ctx, Config{Path: filepath.Join(t.TempDir(), "queue.db"), ScanWorkers: 1, DBUpdateAt: "03:00", SBOMs: sb}, st, sc, log)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		stopCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		_ = q.Stop(stopCtx)
+	})
+
+	// 1. In-batch duplicates are deduplicated before InsertMany.
+	if n, err := q.insertRematches(ctx, []int64{10, 20, 10}); err != nil || n != 2 {
+		t.Fatalf("insertRematches(first) = (%d, %v), want (2, nil)", n, err)
+	}
+
+	// 2. Overlapping batch with already-pending jobs + a brand-new job must skip
+	// existing pending duplicates via ByState: pendingStates without aborting the batch.
+	res, err := q.client.InsertMany(ctx, []river.InsertManyParams{
+		{Args: RematchArgs{TargetID: 10}}, // already pending
+		{Args: RematchArgs{TargetID: 30}}, // new
+	})
+	if err != nil {
+		t.Fatalf("InsertMany overlapping pendingStates batch: %v", err)
+	}
+	if len(res) != 2 || !res[0].UniqueSkippedAsDuplicate || res[1].UniqueSkippedAsDuplicate {
+		t.Fatalf("InsertMany results = [%+v, %+v], want [skipped=true, skipped=false]", res[0], res[1])
+	}
+
+	// 3. Same check for ImageCheckArgs fan-out helper with in-batch and cross-batch duplicates.
+	// Overlapping batch returns only the newly inserted count (1), not skipped duplicates.
+	if n, err := q.insertImageChecks(ctx, []string{"docker.io/library/nginx", "docker.io/library/nginx", "docker.io/library/alpine"}); err != nil || n != 2 {
+		t.Fatalf("insertImageChecks(first) = (%d, %v), want (2, nil)", n, err)
+	}
+	if n, err := q.insertImageChecks(ctx, []string{"docker.io/library/nginx", "docker.io/library/redis"}); err != nil || n != 1 {
+		t.Fatalf("insertImageChecks(overlap) = (%d, %v), want (1, nil)", n, err)
+	}
+	var imgJobs int
+	if err := q.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM river_job WHERE kind = 'image_check'`).Scan(&imgJobs); err != nil || imgJobs != 3 {
+		t.Fatalf("image_check rows = %d (err %v), want 3 (nginx, alpine, redis)", imgJobs, err)
+	}
+
+	// 4. Multi-chunk batch (> insertBatchSize) inserts cleanly and accurately counts new vs skipped.
+	big := make([]int64, 650)
+	for i := range big {
+		big[i] = int64(1000 + i)
+	}
+	if n, err := q.insertRematches(ctx, big); err != nil || n != 650 {
+		t.Fatalf("insertRematches(650) = (%d, %v), want (650, nil)", n, err)
+	}
+	overlap := make([]int64, 60)
+	for i := range 50 {
+		overlap[i] = int64(1000 + i) // already pending
+	}
+	for i := range 10 {
+		overlap[50+i] = int64(2000 + i) // new
+	}
+	if n, err := q.insertRematches(ctx, overlap); err != nil || n != 10 {
+		t.Fatalf("insertRematches(overlap 50+10) = (%d, %v), want (10, nil)", n, err)
 	}
 }

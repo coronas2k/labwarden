@@ -1,71 +1,52 @@
-const rtf = new Intl.RelativeTimeFormat(undefined, { numeric: "auto" })
+export const num = (n: number) => n.toLocaleString("en-US")
+export const plural = (n: number, one: string, many = `${one}s`) => `${num(n)} ${n === 1 ? one : many}`
+export const pct = (x: number, digits = 0) => `${(x * 100).toFixed(digits)}%`
+/** EPSS keeps a decimal where whole percents would all read the same. */
+export const epss = (x: number) => (x > 0.999 ? ">99%" : x >= 0.1 ? pct(x) : x > 0 && x < 0.001 ? "<0.1%" : pct(x, 1))
 
-export function ago(iso?: string): string {
-  if (!iso) return "never"
-  const t = Date.parse(iso)
-  if (Number.isNaN(t)) return iso
-  const s = Math.round((t - Date.now()) / 1000)
-  const abs = Math.abs(s)
-  if (abs < 60) return rtf.format(s, "second")
-  if (abs < 3600) return rtf.format(Math.round(s / 60), "minute")
-  if (abs < 86400) return rtf.format(Math.round(s / 3600), "hour")
-  if (abs < 86400 * 45) return rtf.format(Math.round(s / 86400), "day")
-  return new Date(t).toLocaleDateString()
+const at = (t: string | number) => (typeof t === "number" ? t : Date.parse(t))
+/** "" and missing dates read as never. */
+export function ago(t: string | number | undefined): string {
+  if (!t) return "never"
+  const m = Math.round((Date.now() - at(t)) / 60_000)
+  if (m < 1) return "just now"
+  if (m < 60) return `${m} min ago`
+  if (m < 60 * 36) return `${Math.round(m / 60)} h ago`
+  const d = Math.round(m / 1440)
+  return d < 60 ? `${d} days ago` : `${Math.round(d / 30)} months ago`
 }
-
-export function dateTime(iso?: string): string {
-  if (!iso) return "—"
-  const t = Date.parse(iso)
-  return Number.isNaN(t) ? iso : new Date(t).toLocaleString()
+/** For narrow columns: 19m, 5h, 3d. */
+export function agoShort(t: string | undefined): string {
+  if (!t) return "never"
+  const m = Math.max(0, Math.round((Date.now() - at(t)) / 60_000))
+  return m < 60 ? `${m}m` : m < 60 * 48 ? `${Math.round(m / 60)}h` : `${Math.round(m / 1440)}d`
 }
-
-export function shortDate(day: string): string {
-  if (/^\d{4}-\d{2}-\d{2}$/.test(day)) {
-    const [y, m, d] = day.split("-").map(Number)
-    const dt = new Date(Date.UTC(y, m - 1, d))
-    if (dt.getUTCFullYear() !== y || dt.getUTCMonth() !== m - 1 || dt.getUTCDate() !== d) return day
-    return dt.toLocaleDateString(undefined, { month: "short", day: "numeric", timeZone: "UTC" })
-  }
-  const t = Date.parse(day)
-  return Number.isNaN(t) ? day : new Date(t).toLocaleDateString(undefined, { month: "short", day: "numeric" })
+/** How long until a date; "" is never. */
+export function until(t: string): string {
+  if (!t) return "never"
+  const h = Math.round((at(t) - Date.now()) / 3_600_000)
+  return h < 0 ? "ended" : h < 48 ? `in ${plural(h, "hour")}` : `in ${plural(Math.round(h / 24), "day")}`
 }
+export const span = (sec: number) => (sec % 86_400 === 0 ? plural(sec / 86_400, "day") : sec % 3600 === 0 ? plural(sec / 3600, "hour") : plural(Math.round(sec / 60), "minute"))
+export const date = (d: string | number, opts: Intl.DateTimeFormatOptions = { day: "numeric", month: "short", year: "numeric" }) => new Intl.DateTimeFormat("en-GB", opts).format(new Date(d))
+export const time = (t: string | number) => date(t, { hour: "2-digit", minute: "2-digit" })
+export const stamp = (t: string | number) => date(t, { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" })
 
-const nf = new Intl.NumberFormat()
-export const num = (n?: number) => nf.format(n ?? 0)
+/** For hovers: the full date and time with its zone. */
+export const exact = (t: string | number) => date(t, { day: "numeric", month: "short", year: "numeric", hour: "2-digit", minute: "2-digit", second: "2-digit", timeZoneName: "short" })
 
-export function pct(n?: number, digits = 1): string {
-  if (!n) return "—"
-  return `${(n * 100).toFixed(digits)}%`
-}
-
-export function duration(ms?: number): string {
-  if (!ms) return "—"
-  const s = Math.round(ms / 1000)
-  if (s < 60) return `${s}s`
-  const m = Math.floor(s / 60)
-  if (m < 60) return `${m}m ${s % 60}s`
-  return `${Math.floor(m / 60)}h ${m % 60}m`
-}
-
-export function interval(sec?: number): string {
-  if (!sec) return "—"
-  if (sec < 60) return `${sec}s`
-  if (sec % 86400 === 0) return `${sec / 86400}d`
-  if (sec % 3600 === 0) return `${sec / 3600}h`
-  if (sec % 60 === 0) return `${sec / 60}m`
-  if (sec < 3600) return `${Math.floor(sec / 60)}m ${sec % 60}s`
-  return `${Math.round(sec / 60)}m`
-}
-
-export const statusLabel = (s: string) => s.replace(/_/g, " ").replace(/^\w/, (c) => c.toUpperCase())
-
-export function splitList(s?: string): string[] {
-  if (!s) return []
+export async function copy(text: string) {
+  // The clipboard API needs HTTPS or localhost; dashboards are often opened over LAN HTTP.
+  if (navigator.clipboard && window.isSecureContext) return navigator.clipboard.writeText(text)
+  const t = document.createElement("textarea")
+  t.value = text
+  t.style.position = "fixed"
+  t.style.opacity = "0"
+  document.body.append(t)
   try {
-    const v = JSON.parse(s)
-    if (Array.isArray(v)) return v.map(String).filter(Boolean)
-  } catch {
-    /* comma separated */
+    t.select()
+    if (!document.execCommand("copy")) throw new Error("Copy refused by browser")
+  } finally {
+    t.remove()
   }
-  return s.split(/[,\s]+/).filter(Boolean)
 }

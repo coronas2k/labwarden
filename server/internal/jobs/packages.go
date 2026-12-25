@@ -7,8 +7,8 @@ import (
 
 	"github.com/riverqueue/river"
 
-	"github.com/amanahlab/labwarden/server/internal/packages"
-	"github.com/amanahlab/labwarden/server/internal/store"
+	"github.com/coronas2k/labwarden/server/internal/packages"
+	"github.com/coronas2k/labwarden/server/internal/store"
 )
 
 type IndexPackagesArgs struct {
@@ -40,6 +40,11 @@ func (w *indexPackagesWorker) Work(ctx context.Context, job *river.Job[IndexPack
 	q, a := w.q, job.Args
 	if q.sboms == nil {
 		return errors.New("sbom storage is not configured")
+	}
+	if cached, err := q.st.MarkTargetPackagesIndexedIfCached(ctx, a.TargetID, a.SHA256); err != nil {
+		return err
+	} else if cached {
+		return nil
 	}
 	mb := q.cfg.MaxReportMB
 	if mb <= 0 {

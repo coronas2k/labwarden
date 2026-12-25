@@ -1,5 +1,70 @@
 # Changelog
 
+## [0.7.2](https://github.com/coronas2k/labwarden/compare/v0.7.1...v0.7.2) (2026-12-25)
+
+
+### Bug Fixes
+
+* never serve a partial Patch page after an interrupted database read ([#147](https://github.com/coronas2k/labwarden/issues/147)) ([e19bade](https://github.com/coronas2k/labwarden/commit/e19badea2cbe0f2fa52a71e47a4a16e9aa3d4b33))
+* stop the Patch page stalling on packages with thousands of findings ([#146](https://github.com/coronas2k/labwarden/issues/146)) ([8f93b5c](https://github.com/coronas2k/labwarden/commit/8f93b5c7ad798ef48213aa16ddbab82712102335))
+
+## [0.7.1](https://github.com/coronas2k/labwarden/compare/v0.7.0...v0.7.1) (2026-12-25)
+
+
+### Performance
+
+* move patch aggregation, findings facets, and pagination server-side ([#141](https://github.com/coronas2k/labwarden/issues/141)) ([af7fadd](https://github.com/coronas2k/labwarden/commit/af7fadde1126dd911102b3a4601b9da6ba9f1b5a))
+
+## [0.7.0](https://github.com/coronas2k/labwarden/compare/v0.6.0...v0.7.0) (2026-12-24)
+
+
+### Features
+
+* share package storage, limit scan history and add online backups ([32b92b9](https://github.com/coronas2k/labwarden/commit/32b92b9bc6373c55992ea608d3d81228cb1cecaa))
+* **web:** replace dashboard with remediation-focused console ([820d540](https://github.com/coronas2k/labwarden/commit/820d540395472667cbec5732e00f3251c065fd44))
+
+
+### Bug Fixes
+
+* **server:** validate LABWARDEN_QUEUE_MAX and integer env settings ([51ca2ee](https://github.com/coronas2k/labwarden/commit/51ca2ee8a79da9af45a1035c339bccc5125c9ac2))
+* **sqlite:** harden DSN configuration, auth write contention, input bounds and shutdown checkpointing ([2fc6112](https://github.com/coronas2k/labwarden/commit/2fc6112f08bb471cfa8428253d6ddabf9126e417))
+
+
+### Performance
+
+* **store,api,jobs:** read-only snapshots, query optimizations, streaming CSV export, and River batching ([562abc1](https://github.com/coronas2k/labwarden/commit/562abc15b04148052e07cd6d4f384ec51e4cbb78))
+* **store:** decouple stats_daily refresh, add migration 14 indexes, and make triage/run-end atomic ([080f6b7](https://github.com/coronas2k/labwarden/commit/080f6b733d295f63fc1ee2cd2c0ae1535d5954f5))
+
+## [0.6.0](https://github.com/coronas2k/labwarden/compare/v0.5.0...v0.6.0) (2026-12-16)
+
+
+### Features
+
+* add bearer-protected Prometheus /metrics endpoint ([38a9b86](https://github.com/coronas2k/labwarden/commit/38a9b86a2e3f906ba2d499228625018af7314640))
+* add bearer-protected Prometheus /metrics endpoint ([280334b](https://github.com/coronas2k/labwarden/commit/280334b32ac33034f217dcb51f59d39904c3864b)), closes [#85](https://github.com/coronas2k/labwarden/issues/85)
+* add fleet-wide package inventory search from stored SBOMs ([ec8dabd](https://github.com/coronas2k/labwarden/commit/ec8dabd393933d084822d10ef49e8a3d4891b893))
+* add fleet-wide package inventory search from stored SBOMs ([7411b61](https://github.com/coronas2k/labwarden/commit/7411b619122829c7d03c249965d4e2f4cecba85f)), closes [#84](https://github.com/coronas2k/labwarden/issues/84)
+* add OS and container base-image end-of-life (EOL) tracking ([63e6fd6](https://github.com/coronas2k/labwarden/commit/63e6fd605e552bab51488b10781db6322db81b81))
+* add OS and container base-image end-of-life (EOL) tracking ([be1d56d](https://github.com/coronas2k/labwarden/commit/be1d56d0cba6d3a4d860caf433df3448d80d80b6)), closes [#86](https://github.com/coronas2k/labwarden/issues/86)
+* add scoped read-only API tokens (vxr_) ([d61c710](https://github.com/coronas2k/labwarden/commit/d61c710311ac34e38c3b28f1c35a3bc7f1b3ea6e))
+* add scoped read-only API tokens (vxr_) ([d5190e9](https://github.com/coronas2k/labwarden/commit/d5190e9085ee727a6b0582b9c282f461bcb3273f)), closes [#85](https://github.com/coronas2k/labwarden/issues/85)
+* add streaming Syft JSON SBOM export per target ([3d018da](https://github.com/coronas2k/labwarden/commit/3d018dab9882e6942cd530ba741c05702c0bc8df))
+* add streaming Syft JSON SBOM export per target ([dd019b1](https://github.com/coronas2k/labwarden/commit/dd019b1de0aeaea93092ee99b22dd4ba304f266d)), closes [#84](https://github.com/coronas2k/labwarden/issues/84)
+
+
+### Bug Fixes
+
+* abort HTTP transfer when SBOM streaming fails ([1018002](https://github.com/coronas2k/labwarden/commit/10180025004380d45c79fb464507450340b44ad3))
+* guard rematch against superseded SBOMs and test corrupt export stream ([dd13c16](https://github.com/coronas2k/labwarden/commit/dd13c1673ff6eda049f1aedc36c8350d4e4f5ca3))
+* handle Grype distro aliases, SLES cycles, digest fallback and EOL badges ([a55f879](https://github.com/coronas2k/labwarden/commit/a55f879d003928c3c81b6d45dc67aff9aa1bcf5f))
+* preserve dotted EOL cycles, propagate GetHost errors, avoid redundant Summary EOL work ([f582808](https://github.com/coronas2k/labwarden/commit/f5828088e5c10e39d870a6767433307a62767706))
+* preserve UTC calendar day in shortDate and reject invalid calendar dates ([dde67b8](https://github.com/coronas2k/labwarden/commit/dde67b87411fd0747ebbe178ac8b660628b4dbe9))
+* preserve UTC calendar day in shortDate and reject rolled-over triage dates ([8cda534](https://github.com/coronas2k/labwarden/commit/8cda534b7caad4c742d586c3948abc583ed385aa))
+* preserve valid package indexes, prioritize exact matches and clear version drafts ([23c9618](https://github.com/coronas2k/labwarden/commit/23c9618216e534e5d34de1fea1966de9058658ec))
+* propagate api token lookup errors and bound usage writes strictly by time ([8d79f04](https://github.com/coronas2k/labwarden/commit/8d79f0460bd6abe71afc7d39d61878118e83770b))
+* read metrics in one snapshot and enforce Bearer lockout rules ([f08aa1e](https://github.com/coronas2k/labwarden/commit/f08aa1e1c7e264d09a336926cade66164ce4c46c))
+* scope inventory drill-down by version, skip identical re-index, clear pending drafts ([185b803](https://github.com/coronas2k/labwarden/commit/185b8032aa4d0b2c80dcc418806a1c294cc08a8c))
+
 ## [0.5.0](https://github.com/amanahlab/Labwarden/compare/v0.4.0...v0.5.0) (2026-12-12)
 
 

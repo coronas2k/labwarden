@@ -1,0 +1,58 @@
+# Scanning, Scheduling & Sizing
+
+This page explains when scans run and what hardware they need. Agents list packages with Syft; the server matches them with Grype.
+
+## How scans are scheduled
+
+| Source | Mechanism |
+|---|---|
+| **Linux VMs** | `install.sh` sets up a **systemd timer** (`OnCalendar` every 6 hours, `RandomizedDelaySec=15m`, `Persistent=true` so missed runs catch up after reboot). Without systemd (Alpine, containers), it writes `/etc/cron.d/labwarden-agent` at a random minute. A lock in `/var/lib/labwarden` prevents overlapping runs. |
+| **Docker hosts** | The `labwarden-agent` container runs a scan, sleeps `LABWARDEN_INTERVAL` seconds (default `21600`), and repeats. It lists running containers through the Docker socket (mounted read-only) or a socket proxy and catalogs each distinct image. If a tag moved due to a rebuild, it scans the exact image ID currently running; if that image was already deleted, it falls back to the container filesystem. `LABWARDEN_DOCKER_LABEL` restricts scanning to labeled containers. |
+| **Central registry scans** | Added under **Settings → Registry scans**. Every configured interval, the server catalogs `registry:<ref>` with Syft, stores the SBOM, and queues Grype matching — no agent needed. |
+| **Nightly Grype DB update** | At `LABWARDEN_DB_UPDATE_AT` (default `03:00` in `TZ`), the server checks for a new Grype DB (~3.4 GB), downloads it beside the live copy, and swaps it in atomically so scans never wait. A new DB queues a re-match of every stored SBOM. On startup, the DB is only checked if missing or older than 36 hours. |
+
+**Settings → Scanner and system** shows the database build date, the next update and the last re-match, and has **Update database** and **Match again** buttons. Agents need no vulnerability database.
+
+### When nothing changed
+
+An agent often uploads the same package list as last time. When the SBOM, the Grype version and the Grype database are all the same as in the target's latest scan, the result cannot differ, so the server keeps the findings and does not run Grype. The same goes for registry scans.
+
+The run still counts: the host stays fresh, and the scan appears under **Activity → All scans** with no new or fixed findings. **Activity → Log** says that the SBOM and the database are unchanged. **Match again** and a new database always match every SBOM. If you changed a Grype setting on the server, use **Match again** to apply it right away.
+
+## Server sizing
+
+Measured on a 6-CPU, 8 GB RAM host:
+
+- **Job queue:** workers check for new jobs every 500 ms, so a queued job usually starts within about half a second when a worker is free. Grype is the limit, not the queue.
+- **Per-match time:** 1–2.5 s per SBOM once the Grype DB is warm in page cache, using ~115 MB of RAM per concurrent Grype worker (`LABWARDEN_SCAN_WORKERS`, default `2`).
+- **Cold-cache matches:** The first matches after a server restart or fresh DB download take longer (up to ~25 s for a full VM SBOM) while the DB warms into OS page cache.
+- **Fleet re-match:** With `LABWARDEN_SCAN_WORKERS=2`, re-matching 500 targets after a nightly DB update completes in ~10 minutes.
+- **Recommended minimum:** 2 GB RAM and 10 GB free disk (the server refuses new SBOM uploads with `503` if free disk drops below 1 GB).
+
+### Storage limits
+
+LabWarden keeps its data in SQLite files on the server and is built to run as a single instance:
+
+- **Use a local disk.** Keep the data volume on local storage, preferably an SSD. Network file systems such as NFS and SMB can corrupt the database.
+- **Run one server per data volume.** Two servers must never share it.
+- **History is limited.** The server keeps the newest `LABWARDEN_EVENT_RETENTION` log events and `LABWARDEN_SCAN_RETENTION_DAYS` days of scan history. Package lists of identical SBOMs are stored once.
+- **Not supported:** several active servers for high availability. That would need a different database, such as PostgreSQL.
+
+## Agent resource cost
+
+An agent run is a short burst followed by idle sleep. Measured on 6 CPUs with pinned Syft `1.57` and agent defaults (file hashing disabled, `GOGC=50`):
+
+| Target | Scan duration | Peak Syft RAM | Temporary disk |
+|---|---|---|---|
+| `postgres:17` / `python:3.13` image | 5–16 s | 0.2–0.4 GB | ~image size |
+| `homeassistant/home-assistant` (3.4 GB) | 26 s | 0.9 GB | ~image size |
+| `/` on a busy dev machine (35 GB home dirs) | 3 min | 2.7 GB | none |
+
+### Priority and limits
+
+- Exporting a Docker image costs Docker itself roughly half as much CPU again during the scan.
+- Memory scales with the number of files cataloged, so hard container memory limits often cause OOM failures on large targets.
+- Instead of hard memory caps, LabWarden lowers scheduling priority:
+  - **systemd:** `Nice=10`, idle I/O scheduling class, `CPUWeight=20`
+  - **cron:** `nice`
+  - **Docker agent snippets:** `cpu_shares: 256` (adding `cpus: "1"` caps CPU strictly at roughly 2× scan duration)

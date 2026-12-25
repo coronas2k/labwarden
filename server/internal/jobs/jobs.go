@@ -19,6 +19,8 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"net/url"
+	"path/filepath"
 	"time"
 
 	"github.com/riverqueue/river"
@@ -28,11 +30,11 @@ import (
 	"github.com/robfig/cron/v3"
 	_ "modernc.org/sqlite"
 
-	"github.com/amanahlab/labwarden/server/internal/eol"
-	"github.com/amanahlab/labwarden/server/internal/notify"
-	"github.com/amanahlab/labwarden/server/internal/sboms"
-	"github.com/amanahlab/labwarden/server/internal/scanner"
-	"github.com/amanahlab/labwarden/server/internal/store"
+	"github.com/coronas2k/labwarden/server/internal/eol"
+	"github.com/coronas2k/labwarden/server/internal/notify"
+	"github.com/coronas2k/labwarden/server/internal/sboms"
+	"github.com/coronas2k/labwarden/server/internal/scanner"
+	"github.com/coronas2k/labwarden/server/internal/store"
 )
 
 const (
@@ -42,9 +44,13 @@ const (
 	QueueMaint    = "maintenance"
 	QueueRegistry = "registry"
 
-	// SQLite has no LISTEN/NOTIFY, so workers poll. 100 ms measured a p99
-	// pickup of about 100 ms on a homelab box; the cost is an indexed query.
-	pollInterval = 100 * time.Millisecond
+	// SQLite has no LISTEN/NOTIFY, so workers poll. 500 ms keeps pickup
+	// responsive for scan jobs while cutting idle polling load on queue.db.
+	pollInterval = 500 * time.Millisecond
+
+	// Bound each InsertMany transaction on queue.db so large fan-outs do not
+	// hold the single writer for long or exceed SQLite parameter limits.
+	insertBatchSize = 500
 
 	// At startup the DB is only checked when it is older than this, so a
 	// restart does not download in the middle of the day.
@@ -98,16 +104,37 @@ type Queue struct {
 	daily  cron.Schedule // the DB update
 }
 
+func queueDSN(path string) (string, error) {
+	abs, err := filepath.Abs(path)
+	if err != nil {
+		return "", err
+	}
+	q := url.Values{}
+	q.Set("_busy_timeout", "10000")
+	q.Set("_journal_mode", "WAL")
+	q.Set("_foreign_keys", "1")
+	q.Set("_synchronous", "NORMAL")
+	q.Set("_txlock", "immediate")
+	q.Add("_pragma", "temp_store(MEMORY)")
+	q.Add("_pragma", "cache_size(-8000)")
+	u := url.URL{Scheme: "file", Path: filepath.ToSlash(abs), RawQuery: q.Encode()}
+	return u.String(), nil
+}
+
 // Open opens queue.db, migrates River's schema and builds the client; Start runs it.
 func Open(ctx context.Context, cfg Config, st *store.Store, sc *scanner.Scanner, log *slog.Logger) (*Queue, error) {
 	// River's SQLite driver needs a single connection: it runs maintenance
 	// in parallel and would otherwise hit SQLITE_BUSY.
-	db, err := sql.Open("sqlite", "file:"+cfg.Path+
-		"?_pragma=journal_mode(WAL)&_pragma=busy_timeout(10000)&_pragma=foreign_keys(1)&_pragma=synchronous(NORMAL)")
+	dsn, err := queueDSN(cfg.Path)
+	if err != nil {
+		return nil, err
+	}
+	db, err := sql.Open("sqlite", dsn)
 	if err != nil {
 		return nil, err
 	}
 	db.SetMaxOpenConns(1)
+	db.SetMaxIdleConns(1)
 	drv := riversqlite.New(db)
 	mig, err := rivermigrate.New(drv, nil)
 	if err == nil {
@@ -262,6 +289,8 @@ func (q *Queue) Stop(ctx context.Context) error {
 		defer cancel()
 		err = q.client.StopAndCancel(cctx)
 	}
+	_, _ = q.db.Exec(`PRAGMA optimize`)
+	_, _ = q.db.Exec(`PRAGMA wal_checkpoint(TRUNCATE)`)
 	return errors.Join(err, q.db.Close())
 }
 
@@ -281,12 +310,40 @@ func (q *Queue) EnqueueRematches(ctx context.Context) (int, error) {
 	if err != nil {
 		return 0, err
 	}
+	return q.insertRematches(ctx, ids)
+}
+
+func (q *Queue) insertRematches(ctx context.Context, ids []int64) (int, error) {
+	seen := make(map[int64]struct{}, len(ids))
+	params := make([]river.InsertManyParams, 0, len(ids))
 	for _, id := range ids {
-		if _, err := q.client.Insert(ctx, RematchArgs{TargetID: id}, nil); err != nil {
-			return 0, err
+		if _, dup := seen[id]; dup {
+			continue
+		}
+		seen[id] = struct{}{}
+		params = append(params, river.InsertManyParams{Args: RematchArgs{TargetID: id}})
+	}
+	return q.insertManyChunked(ctx, params)
+}
+
+func (q *Queue) insertManyChunked(ctx context.Context, params []river.InsertManyParams) (int, error) {
+	if len(params) == 0 {
+		return 0, nil
+	}
+	inserted := 0
+	for start := 0; start < len(params); start += insertBatchSize {
+		end := min(start+insertBatchSize, len(params))
+		res, err := q.client.InsertMany(ctx, params[start:end])
+		if err != nil {
+			return inserted, err
+		}
+		for _, r := range res {
+			if !r.UniqueSkippedAsDuplicate {
+				inserted++
+			}
 		}
 	}
-	return len(ids), nil
+	return inserted, nil
 }
 
 // EnqueueRematchAll queues a re-match of every stored SBOM; false if one is

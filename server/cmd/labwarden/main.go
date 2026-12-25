@@ -12,20 +12,21 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 	_ "time/tzdata" // TZ works in images without zoneinfo
 
-	"github.com/amanahlab/labwarden/agent"
-	"github.com/amanahlab/labwarden/server/internal/api"
-	"github.com/amanahlab/labwarden/server/internal/eol"
-	"github.com/amanahlab/labwarden/server/internal/jobs"
-	"github.com/amanahlab/labwarden/server/internal/notify"
-	"github.com/amanahlab/labwarden/server/internal/registry"
-	"github.com/amanahlab/labwarden/server/internal/sboms"
-	"github.com/amanahlab/labwarden/server/internal/scanner"
-	"github.com/amanahlab/labwarden/server/internal/store"
-	"github.com/amanahlab/labwarden/web"
+	"github.com/coronas2k/labwarden/agent"
+	"github.com/coronas2k/labwarden/server/internal/api"
+	"github.com/coronas2k/labwarden/server/internal/eol"
+	"github.com/coronas2k/labwarden/server/internal/jobs"
+	"github.com/coronas2k/labwarden/server/internal/notify"
+	"github.com/coronas2k/labwarden/server/internal/registry"
+	"github.com/coronas2k/labwarden/server/internal/sboms"
+	"github.com/coronas2k/labwarden/server/internal/scanner"
+	"github.com/coronas2k/labwarden/server/internal/store"
+	"github.com/coronas2k/labwarden/web"
 )
 
 var version = "dev"
@@ -37,9 +38,29 @@ func env(key, def string) string {
 	return def
 }
 
+func envInt(key string, def, minVal, maxVal int, log *slog.Logger) int {
+	raw := os.Getenv(key)
+	if raw == "" {
+		return def
+	}
+	v, err := strconv.Atoi(raw)
+	if err != nil || v < minVal || (maxVal > 0 && v > maxVal) {
+		log.Warn("invalid "+key+", using default "+strconv.Itoa(def), "value", raw)
+		return def
+	}
+	return v
+}
+
 func main() {
-	if len(os.Args) > 1 && os.Args[1] == "healthcheck" {
-		os.Exit(healthcheck())
+	if len(os.Args) > 1 {
+		switch os.Args[1] {
+		case "healthcheck":
+			os.Exit(healthcheck())
+		case "backup":
+			os.Exit(runBackup(env("LABWARDEN_DATA", "./data"), os.Args[2:], os.Stdout, os.Stderr))
+		case "db-check":
+			os.Exit(runDBCheck(env("LABWARDEN_DATA", "./data"), os.Args[2:], os.Stdout, os.Stderr))
+		}
 	}
 	log := slog.New(slog.NewJSONHandler(os.Stdout, nil))
 	if err := run(log); err != nil {
@@ -147,7 +168,7 @@ func run(log *slog.Logger) error {
 	if err != nil {
 		return err
 	}
-	maxMB, _ := strconv.ParseInt(env("LABWARDEN_MAX_REPORT_MB", "256"), 10, 64)
+	maxMB := int64(envInt("LABWARDEN_MAX_REPORT_MB", 256, 1, 1<<20, log))
 
 	metricsMode := env("LABWARDEN_METRICS", "off")
 	if metricsMode != "off" && metricsMode != "bearer" {
@@ -189,6 +210,7 @@ func run(log *slog.Logger) error {
 	if err != nil {
 		return err
 	}
+	st.SetNotificationsEnabled(nt.Enabled())
 
 	sb, err := sboms.New(filepath.Join(dataDir, "sboms"))
 	if err != nil {
@@ -196,8 +218,8 @@ func run(log *slog.Logger) error {
 	}
 	sc := scanner.New(env("LABWARDEN_GRYPE_BIN", "grype"), env("LABWARDEN_SYFT_BIN", "syft"), sb, st, log)
 	sc.Init(ctx)
-	workers, _ := strconv.Atoi(env("LABWARDEN_SCAN_WORKERS", "2"))
-	maxQueued, _ := strconv.Atoi(env("LABWARDEN_QUEUE_MAX", "1000"))
+	workers := envInt("LABWARDEN_SCAN_WORKERS", 2, 1, 0, log)
+	maxQueued := envInt("LABWARDEN_QUEUE_MAX", 1000, 1, 0, log)
 	checker, checkEvery, err := imageChecks(log)
 	if err != nil {
 		return err
@@ -236,7 +258,8 @@ func run(log *slog.Logger) error {
 			log.Error("stop jobs", "err", err)
 		}
 	}()
-	go housekeeping(ctx, st, log, authOff)
+	stopHousekeeping := startHousekeeping(ctx, st, log, authOff)
+	defer stopHousekeeping()
 
 	srv := api.New(api.Config{
 		Version: version, AdminPassword: adminPw, SessionKey: key,
@@ -301,14 +324,39 @@ func sessionKey(path string) ([]byte, error) {
 	return b, os.WriteFile(path, b, 0o600)
 }
 
+// startHousekeeping runs housekeeping in a tracked goroutine and returns a
+// stop function that cancels it and waits for it to exit before st.Close().
+func startHousekeeping(ctx context.Context, st *store.Store, log *slog.Logger, authOff bool) func() {
+	hkCtx, cancel := context.WithCancel(ctx)
+	var wg sync.WaitGroup
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		housekeeping(hkCtx, st, log, authOff)
+	}()
+	return func() {
+		cancel()
+		wg.Wait()
+	}
+}
+
+// eventRetention returns how many log events to keep. 0 keeps none; a bad
+// value must not be read as 0, because that would delete the whole log.
+func eventRetention(log *slog.Logger) int {
+	return envInt("LABWARDEN_EVENT_RETENTION", 50000, 0, 0, log)
+}
+
 // housekeeping keeps one trend point per day, bounds the event log and drops
 // ended sessions. With authentication off it says so every hour, so it is
 // not forgotten.
 func housekeeping(ctx context.Context, st *store.Store, log *slog.Logger, authOff bool) {
-	keep, _ := strconv.Atoi(env("LABWARDEN_EVENT_RETENTION", "50000"))
+	keep := eventRetention(log)
+	scanKeepDays := envInt("LABWARDEN_SCAN_RETENTION_DAYS", 90, 0, 0, log)
 	t := time.NewTicker(time.Hour)
 	defer t.Stop()
-	for {
+	dirty := time.NewTicker(30 * time.Second)
+	defer dirty.Stop()
+	runHourly := func() {
 		if authOff {
 			log.Warn("LABWARDEN_AUTH_DISABLED=true: the dashboard is open to anyone who can reach it")
 		}
@@ -318,6 +366,16 @@ func housekeeping(ctx context.Context, st *store.Store, log *slog.Logger, authOf
 		if err := st.PruneEvents(ctx, keep); err != nil && ctx.Err() == nil {
 			log.Error("prune events", "err", err)
 		}
+		if n, err := st.PruneScans(ctx, scanKeepDays); err != nil && ctx.Err() == nil {
+			log.Error("prune scans", "err", err)
+		} else if n > 0 {
+			log.Info("pruned old scans", "count", n, "keep_days", scanKeepDays)
+		}
+		if n, err := st.PruneOrphanSBOMPackages(ctx); err != nil && ctx.Err() == nil {
+			log.Error("prune orphan sbom packages", "err", err)
+		} else if n > 0 {
+			log.Info("pruned orphan sbom package sets", "count", n)
+		}
 		if err := st.PruneSessions(ctx, api.SessionIdleTimeout); err != nil && ctx.Err() == nil {
 			log.Error("prune sessions", "err", err)
 		}
@@ -326,10 +384,21 @@ func housekeeping(ctx context.Context, st *store.Store, log *slog.Logger, authOf
 		} else if n > 0 {
 			log.Info("pruned expired triage rules", "count", n)
 		}
+		if err := st.Optimize(ctx); err != nil && ctx.Err() == nil {
+			log.Error("optimize sqlite stats", "err", err)
+		}
+	}
+	runHourly()
+	for {
 		select {
 		case <-ctx.Done():
 			return
+		case <-dirty.C:
+			if err := st.RefreshDailyIfDirty(ctx); err != nil && ctx.Err() == nil {
+				log.Error("refresh daily stats", "err", err)
+			}
 		case <-t.C:
+			runHourly()
 		}
 	}
 }
