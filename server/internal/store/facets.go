@@ -1,10 +1,11 @@
 package store
 
 import (
+	"cmp"
 	"context"
 	"database/sql"
-	"sort"
-	"strings"
+	"math/bits"
+	"slices"
 	"time"
 )
 
@@ -48,67 +49,43 @@ type facetsSnapshot struct {
 	byStatus   map[string]statusFacetSlice
 }
 
-type facetAccum struct {
-	sev   map[string]map[string]struct{}
-	fix   map[string]map[string]struct{}
-	eco   map[string]map[string]struct{}
-	group map[string]map[string]struct{}
+type facetInterner struct {
+	idx   map[string]int
+	names []string
 }
 
-func newFacetAccum() *facetAccum {
-	return &facetAccum{
-		sev:   map[string]map[string]struct{}{},
-		fix:   map[string]map[string]struct{}{},
-		eco:   map[string]map[string]struct{}{},
-		group: map[string]map[string]struct{}{},
-	}
+func newFacetInterner(capHint int) facetInterner {
+	return facetInterner{idx: make(map[string]int, capHint), names: make([]string, 0, capHint)}
 }
 
-func addFacetSet(m map[string]map[string]struct{}, key, vid string) {
-	s, ok := m[key]
-	if !ok {
-		s = map[string]struct{}{}
-		m[key] = s
+func (f *facetInterner) intern(s string) int {
+	if i, ok := f.idx[s]; ok {
+		return i
 	}
-	s[vid] = struct{}{}
+	i := len(f.names)
+	f.idx[s] = i
+	f.names = append(f.names, s)
+	return i
 }
 
-func (a *facetAccum) add(vid, sev, fixState, pkgType, group string) {
-	addFacetSet(a.sev, sev, vid)
-	addFacetSet(a.fix, fixState, vid)
-	if pkgType != "" {
-		addFacetSet(a.eco, pkgType, vid)
-	}
-	if group != "" {
-		addFacetSet(a.group, group, vid)
-	}
+// Compact per-vulnerability facet bitmasks: 80 bytes per distinct vuln (zero
+// heap allocations up to 64 distinct ecosystems/groups; rare indices >= 64
+// spill into an external map on the builder).
+type vulnFacetBits struct {
+	sev    [4]uint8
+	fix    [4]uint8
+	eco    [4]uint64
+	group  [4]uint64
+	queues uint8
 }
 
-func (a *facetAccum) finalize() statusFacetSlice {
-	sev := make(map[string]int, len(a.sev))
-	for k, s := range a.sev {
-		sev[k] = len(s)
-	}
-	fix := make(map[string]int, len(a.fix))
-	for k, s := range a.fix {
-		fix[k] = len(s)
-	}
-	ecos := make([]FacetBucket, 0, len(a.eco))
-	for k, s := range a.eco {
-		ecos = append(ecos, FacetBucket{Name: k, Count: len(s)})
-	}
-	sort.Slice(ecos, func(i, j int) bool {
-		if ecos[i].Count != ecos[j].Count {
-			return ecos[i].Count > ecos[j].Count
-		}
-		return ecos[i].Name < ecos[j].Name
-	})
-	groups := make([]FacetBucket, 0, len(a.group))
-	for k, s := range a.group {
-		groups = append(groups, FacetBucket{Name: k, Count: len(s)})
-	}
-	sort.Slice(groups, func(i, j int) bool { return groups[i].Name < groups[j].Name })
-	return statusFacetSlice{severity: sev, fixState: fix, pkgType: ecos, group: groups}
+var facetSevByRank = [6]string{"unknown", "negligible", "low", "medium", "high", "critical"}
+
+var facetStatusIndex = map[string]int{
+	"open":           0,
+	"acknowledged":   1,
+	"ignored":        2,
+	"false_positive": 3,
 }
 
 var validFacetStatuses = map[string]bool{
@@ -180,6 +157,11 @@ func resolveTriage(m *activeTriageMap, vulnID string, targetID, hostID int64, gr
 	return "open"
 }
 
+func (m *activeTriageMap) active(vulnID string, targetID, hostID int64, grp string) bool {
+	st := resolveTriage(m, vulnID, targetID, hostID, grp)
+	return st == "open" || st == "acknowledged"
+}
+
 func (s *Store) getFacetsSnapshot(ctx context.Context) (*facetsSnapshot, string, error) {
 	return s.facetsCache.get(ctx, s, "f", 5*time.Minute, s.computeFacetsSnapshot)
 }
@@ -199,62 +181,103 @@ func buildFacetsSnapshot(ctx context.Context, tx *sql.Tx, gen uint64) (*facetsSn
 		return nil, err
 	}
 
-	rows, err := tx.QueryContext(ctx, `SELECT f.vuln_id, f.severity, f.pkg_type, f.fix_state, f.kev, f.first_seen,
+	weekAgo := time.Now().UTC().Add(-7 * 24 * time.Hour).Format(time.RFC3339)
+	rows, err := tx.QueryContext(ctx, `SELECT f.vuln_id, f.sev_rank, f.pkg_type, f.fix_state, f.kev, f.first_seen >= ?,
 		t.id, h.id, h.grp
 		FROM findings f
 		JOIN targets t ON t.latest_scan_id = f.scan_id AND t.retired_at IS NULL
 		JOIN hosts h ON h.id = t.host_id
-		WHERE f.is_current = 1`)
+		WHERE f.is_current = 1`, weekAgo)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
 
-	weekAgo := time.Now().UTC().Add(-7 * 24 * time.Hour).Format(time.RFC3339)
-	allVulns := map[string]struct{}{}
-	needs := map[string]struct{}{}
-	kevSet := map[string]struct{}{}
-	fresh := map[string]struct{}{}
-	fixable := map[string]struct{}{}
-	noFix := map[string]struct{}{}
-
-	accums := map[string]*facetAccum{
-		"all":            newFacetAccum(),
-		"active":         newFacetAccum(),
-		"open":           newFacetAccum(),
-		"acknowledged":   newFacetAccum(),
-		"ignored":        newFacetAccum(),
-		"false_positive": newFacetAccum(),
+	fixNames := newFacetInterner(8)
+	ecoNames := newFacetInterner(16)
+	grpNames := newFacetInterner(16)
+	vulnIdx := make(map[string]int, 4096)
+	vstats := make([]vulnFacetBits, 0, 4096)
+	type extraKey struct {
+		vi int
+		si int
+	}
+	var fixExtra, ecoExtra, grpExtra map[extraKey][]int
+	addExtra := func(m *map[extraKey][]int, vi, si, idx int) {
+		if *m == nil {
+			*m = map[extraKey][]int{}
+		}
+		k := extraKey{vi, si}
+		if !slices.Contains((*m)[k], idx) {
+			(*m)[k] = append((*m)[k], idx)
+		}
 	}
 
+	const (
+		qNeeds = 1 << iota
+		qKEV
+		qFresh
+		qFixable
+		qNoFix
+	)
+
 	for rows.Next() {
-		var vid, sev, pkgType, fixState, firstSeen, grp string
-		var kev bool
+		var vid, pkgType, fixState, grp string
+		var rank int
+		var kev, isFresh bool
 		var tid, hid int64
-		if err := rows.Scan(&vid, &sev, &pkgType, &fixState, &kev, &firstSeen, &tid, &hid, &grp); err != nil {
+		if err := rows.Scan(&vid, &rank, &pkgType, &fixState, &kev, &isFresh, &tid, &hid, &grp); err != nil {
 			return nil, err
 		}
 		status := resolveTriage(triage, vid, tid, hid, grp)
-		sevLow := strings.ToLower(sev)
-
-		allVulns[vid] = struct{}{}
-		accums["all"].add(vid, sevLow, fixState, pkgType, grp)
-		if a, ok := accums[status]; ok {
-			a.add(vid, sevLow, fixState, pkgType, grp)
+		vi, ok := vulnIdx[vid]
+		if !ok {
+			vi = len(vstats)
+			vulnIdx[vid] = vi
+			vstats = append(vstats, vulnFacetBits{})
 		}
-		if status == "open" || status == "acknowledged" {
-			accums["active"].add(vid, sevLow, fixState, pkgType, grp)
-			needs[vid] = struct{}{}
-			if kev {
-				kevSet[vid] = struct{}{}
+		vs := &vstats[vi]
+		si := 0
+		if status != "open" {
+			if idx, ok := facetStatusIndex[status]; ok {
+				si = idx
 			}
-			if firstSeen >= weekAgo {
-				fresh[vid] = struct{}{}
+		}
+		if rank < 0 || rank > 5 {
+			rank = 0
+		}
+		vs.sev[si] |= 1 << uint(rank)
+		if fi := fixNames.intern(fixState); fi < 8 {
+			vs.fix[si] |= 1 << uint(fi)
+		} else {
+			addExtra(&fixExtra, vi, si, fi)
+		}
+		if pkgType != "" {
+			if ei := ecoNames.intern(pkgType); ei < 64 {
+				vs.eco[si] |= 1 << uint(ei)
+			} else {
+				addExtra(&ecoExtra, vi, si, ei)
+			}
+		}
+		if grp != "" {
+			if gi := grpNames.intern(grp); gi < 64 {
+				vs.group[si] |= 1 << uint(gi)
+			} else {
+				addExtra(&grpExtra, vi, si, gi)
+			}
+		}
+		if si < 2 {
+			vs.queues |= qNeeds
+			if kev {
+				vs.queues |= qKEV
+			}
+			if isFresh {
+				vs.queues |= qFresh
 			}
 			if fixState == "fixed" {
-				fixable[vid] = struct{}{}
+				vs.queues |= qFixable
 			} else {
-				noFix[vid] = struct{}{}
+				vs.queues |= qNoFix
 			}
 		}
 	}
@@ -262,22 +285,145 @@ func buildFacetsSnapshot(ctx context.Context, tx *sql.Tx, gen uint64) (*facetsSn
 		return nil, err
 	}
 
-	byStatus := make(map[string]statusFacetSlice, len(accums))
-	for k, a := range accums {
-		byStatus[k] = a.finalize()
+	var queues FindingsQueues
+	type tally struct {
+		sev   [6]int
+		fix   []int
+		eco   []int
+		group []int
+	}
+	// Indices 0..3: open, acknowledged, ignored, false_positive; 4: active; 5: all.
+	var tallies [6]tally
+	for i := range tallies {
+		tallies[i] = tally{
+			fix:   make([]int, len(fixNames.names)),
+			eco:   make([]int, len(ecoNames.names)),
+			group: make([]int, len(grpNames.names)),
+		}
+	}
+	countBits64 := func(mask uint64, counts []int) {
+		for ; mask != 0; mask &= mask - 1 {
+			counts[bits.TrailingZeros64(mask)]++
+		}
+	}
+	countBits8 := func(mask uint8, counts []int) {
+		for ; mask != 0; mask &= mask - 1 {
+			counts[bits.TrailingZeros8(mask)]++
+		}
+	}
+	for i := range vstats {
+		vs := &vstats[i]
+		if vs.queues&qNeeds != 0 {
+			queues.Needs++
+		}
+		if vs.queues&qKEV != 0 {
+			queues.KEV++
+		}
+		if vs.queues&qFresh != 0 {
+			queues.Fresh7d++
+		}
+		if vs.queues&qFixable != 0 {
+			queues.Fixable++
+		}
+		if vs.queues&qNoFix != 0 {
+			queues.NoFix++
+		}
+		for si := range 4 {
+			countBits8(vs.sev[si], tallies[si].sev[:])
+			countBits8(vs.fix[si], tallies[si].fix)
+			countBits64(vs.eco[si], tallies[si].eco)
+			countBits64(vs.group[si], tallies[si].group)
+		}
+		countBits8(vs.sev[0]|vs.sev[1], tallies[4].sev[:])
+		countBits8(vs.fix[0]|vs.fix[1], tallies[4].fix)
+		countBits64(vs.eco[0]|vs.eco[1], tallies[4].eco)
+		countBits64(vs.group[0]|vs.group[1], tallies[4].group)
+		countBits8(vs.sev[0]|vs.sev[1]|vs.sev[2]|vs.sev[3], tallies[5].sev[:])
+		countBits8(vs.fix[0]|vs.fix[1]|vs.fix[2]|vs.fix[3], tallies[5].fix)
+		countBits64(vs.eco[0]|vs.eco[1]|vs.eco[2]|vs.eco[3], tallies[5].eco)
+		countBits64(vs.group[0]|vs.group[1]|vs.group[2]|vs.group[3], tallies[5].group)
+	}
+	applyExtra := func(m map[extraKey][]int, dst func(int) []int) {
+		if len(m) == 0 {
+			return
+		}
+		byVuln := map[int][4][]int{}
+		for k, idxs := range m {
+			arr := byVuln[k.vi]
+			arr[k.si] = idxs
+			byVuln[k.vi] = arr
+		}
+		for _, arr := range byVuln {
+			var act, all []int
+			for si, idxs := range arr {
+				for _, idx := range idxs {
+					dst(si)[idx]++
+					if !slices.Contains(all, idx) {
+						all = append(all, idx)
+					}
+					if si < 2 && !slices.Contains(act, idx) {
+						act = append(act, idx)
+					}
+				}
+			}
+			for _, idx := range act {
+				dst(4)[idx]++
+			}
+			for _, idx := range all {
+				dst(5)[idx]++
+			}
+		}
+	}
+	applyExtra(fixExtra, func(i int) []int { return tallies[i].fix })
+	applyExtra(ecoExtra, func(i int) []int { return tallies[i].eco })
+	applyExtra(grpExtra, func(i int) []int { return tallies[i].group })
+
+	buildSlice := func(t tally) statusFacetSlice {
+		sev := make(map[string]int, 6)
+		for i, c := range t.sev {
+			if c > 0 {
+				sev[facetSevByRank[i]] = c
+			}
+		}
+		fix := make(map[string]int, len(t.fix))
+		for i, c := range t.fix {
+			if c > 0 {
+				fix[fixNames.names[i]] = c
+			}
+		}
+		ecos := make([]FacetBucket, 0, len(t.eco))
+		for i, c := range t.eco {
+			if c > 0 {
+				ecos = append(ecos, FacetBucket{Name: ecoNames.names[i], Count: c})
+			}
+		}
+		slices.SortFunc(ecos, func(a, b FacetBucket) int {
+			if c := cmp.Compare(b.Count, a.Count); c != 0 {
+				return c
+			}
+			return cmp.Compare(a.Name, b.Name)
+		})
+		groups := make([]FacetBucket, 0, len(t.group))
+		for i, c := range t.group {
+			if c > 0 {
+				groups = append(groups, FacetBucket{Name: grpNames.names[i], Count: c})
+			}
+		}
+		slices.SortFunc(groups, func(a, b FacetBucket) int { return cmp.Compare(a.Name, b.Name) })
+		return statusFacetSlice{severity: sev, fixState: fix, pkgType: ecos, group: groups}
+	}
+
+	statusKeys := [6]string{"open", "acknowledged", "ignored", "false_positive", "active", "all"}
+	byStatus := make(map[string]statusFacetSlice, 6)
+	for i, k := range statusKeys {
+		byStatus[k] = buildSlice(tallies[i])
 	}
 
 	return &facetsSnapshot{
 		gen:        gen,
-		totalVulns: len(allVulns),
-		queues: FindingsQueues{
-			Needs:   len(needs),
-			KEV:     len(kevSet),
-			Fresh7d: len(fresh),
-			Fixable: len(fixable),
-			NoFix:   len(noFix),
-		},
-		byStatus: byStatus,
+		totalVulns: len(vstats),
+		queues:     queues,
+		byStatus:   byStatus,
 	}, nil
 }
 

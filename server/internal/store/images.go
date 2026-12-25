@@ -1,10 +1,12 @@
 package store
 
 import (
+	"cmp"
 	"context"
 	"database/sql"
 	"encoding/json"
 	"fmt"
+	"slices"
 	"strings"
 
 	"github.com/coronas2k/labwarden/server/internal/registry"
@@ -299,74 +301,57 @@ func (s *Store) ListImages(ctx context.Context, f ImageFilter, p Page) (*List[Im
 	if needStatus {
 		outer.add(imageStatusSQL+" = ?", f.Status)
 	}
-	sevs := imageSeverityConds(f.Severity)
-	needVuln := f.Vulnerable || f.KEV || sevs != ""
-	if f.Vulnerable {
-		outer.add("COALESCE(v.t,0) > 0")
-	}
-	if f.KEV {
-		outer.add("COALESCE(v.kev,0) > 0")
-	}
-	if sevs != "" {
-		outer.add(sevs)
-	}
+	sevWant := validImageSeverities(f.Severity)
+	needVuln := f.Vulnerable || f.KEV || len(sevWant) > 0
+	vulnSort := p.Sort == "severity" || p.Sort == "vulns" || p.Sort == "kev" || p.Sort == "findings"
+
 	tx, err := s.r.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
 	if err != nil {
 		return nil, err
 	}
 	defer tx.Rollback()
 
-	// COUNT(*) never needs json_group_array members, and skips imageVulnSQL /
-	// image_upstream joins whenever outer filters don't reference them.
-	countFrom := ` FROM (` + strings.Replace(imageGroupBareSQL, "%s", inner.sql(), 1) + `) g`
-	countArgs := append([]any{}, inner.args...)
-	if needVuln {
-		countFrom += ` LEFT JOIN (` + strings.Replace(imageVulnSQL, "%s", inner.sql(), 1) + `) v ON v.repository = g.repository
-		  AND v.tag = g.tag AND v.pinned_digest = g.pinned_digest
-		  AND v.gkey = CASE WHEN g.digest = '' THEN g.image_id ELSE g.digest END`
-		countArgs = append(countArgs, inner.args...)
-	}
-	if needStatus {
-		countFrom += ` LEFT JOIN image_upstream u ON u.repository = g.repository AND u.tag = g.tag`
-	}
-	countFrom += outer.sql()
-	countArgs = append(countArgs, outer.args...)
-
 	out := &List[ImageRow]{Items: []ImageRow{}, Page: p.Page, Size: p.Size}
-	if err := tx.QueryRowContext(ctx, `SELECT COUNT(*)`+countFrom, countArgs...).Scan(&out.Total); err != nil {
-		return nil, err
-	}
-	if out.Total == 0 {
-		return out, nil
-	}
 	from := ` FROM (` + strings.Replace(imageGroupSQL, "%s", inner.sql(), 1) + `) g
-		LEFT JOIN (` + strings.Replace(imageVulnSQL, "%s", inner.sql(), 1) + `) v ON v.repository = g.repository
-		  AND v.tag = g.tag AND v.pinned_digest = g.pinned_digest
-		  AND v.gkey = CASE WHEN g.digest = '' THEN g.image_id ELSE g.digest END
 		LEFT JOIN image_upstream u ON u.repository = g.repository AND u.tag = g.tag` + outer.sql()
-	// inner's WHERE clause appears in both the group and the vuln subquery.
-	args := append(append(append([]any{}, inner.args...), inner.args...), outer.args...)
+	args := append(append([]any{}, inner.args...), outer.args...)
+
 	q := `SELECT g.repository, g.registry, g.tag, g.pinned_digest, g.digest, g.ref, g.image_id, g.image_created,
 		` + imageStatusSQL + ` AS status, g.containers, g.first_seen, g.last_seen, g.members, g.target_id,
-		COALESCE(v.c,0) critical, COALESCE(v.h,0) high, COALESCE(v.m,0) medium, COALESCE(v.l,0) low,
-		COALESCE(v.n,0) negligible, COALESCE(v.u,0) unknown, COALESCE(v.t,0) total, COALESCE(v.f,0) fixable,
-		COALESCE(v.vulns,0) vulns, COALESCE(v.kev,0) kev, ` + imageScoreSQL + ` score,
 		COALESCE(u.digest, ''), COALESCE(` + driftSinceSQL + `, ''), COALESCE(u.newest_tag, ''), COALESCE(u.newest_in_major, ''),
-		COALESCE(u.newest_since, ''), COALESCE(u.checked_at, ''), COALESCE(u.error, '')` +
-		from + p.orderBy(imageSorts, "name", "g.repository, g.tag, g.digest")
-	rows, err := tx.QueryContext(ctx, q+p.limit(), args...)
+		COALESCE(u.newest_since, ''), COALESCE(u.checked_at, ''), COALESCE(u.error, '')` + from
+
+	if !needVuln && !vulnSort {
+		// Paginate in SQL first so only the returned page's targets are scanned for findings.
+		countFrom := ` FROM (` + strings.Replace(imageGroupBareSQL, "%s", inner.sql(), 1) + `) g`
+		if needStatus {
+			countFrom += ` LEFT JOIN image_upstream u ON u.repository = g.repository AND u.tag = g.tag`
+		}
+		countFrom += outer.sql()
+		if err := tx.QueryRowContext(ctx, `SELECT COUNT(*)`+countFrom, args...).Scan(&out.Total); err != nil {
+			return nil, err
+		}
+		if out.Total == 0 {
+			return out, nil
+		}
+		q += p.orderBy(imageSorts, "name", "g.repository, g.tag, g.digest") + p.limit()
+	} else {
+		q += " ORDER BY g.repository, g.tag, g.digest"
+	}
+
+	rows, err := tx.QueryContext(ctx, q, args...)
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
+	var items []ImageRow
+	var itemTargets [][]int64
 	for rows.Next() {
 		var r ImageRow
 		var members, driftSince, newestSince string
 		if err := rows.Scan(&r.Repository, &r.Registry, &r.Tag, &r.PinnedDigest, &r.Digest, &r.Ref, &r.ImageID, &r.ImageCreated,
 			&r.Status, &r.Containers, &r.FirstSeen, &r.LastSeen, &members, &r.TargetID,
-			&r.Critical, &r.High, &r.Medium, &r.Low, &r.Negligible, &r.Unknown, &r.Total, &r.Fixable,
-			&r.Vulns, &r.KEV, &r.Score,
 			&r.UpstreamDigest, &driftSince, &r.NewestTag, &r.NewestInMajor, &newestSince, &r.CheckedAt, &r.CheckError); err != nil {
+			rows.Close()
 			return nil, err
 		}
 		r.upstream(driftSince, newestSince)
@@ -374,27 +359,282 @@ func (s *Store) ListImages(ctx context.Context, f ImageFilter, p Page) (*List[Im
 		if r.Repository == "" { // started from an image ID
 			r.Name = shortID(r.ImageID)
 		}
-		if r.Hosts, err = imageHosts(members); err != nil {
+		hosts, tids, err := imageHostsAndTargets(members)
+		if err != nil {
+			rows.Close()
 			return nil, err
 		}
-		out.Items = append(out.Items, r)
+		r.Hosts = hosts
+		items = append(items, r)
+		itemTargets = append(itemTargets, tids)
 	}
-	return out, rows.Err()
+	if err := rows.Err(); err != nil {
+		rows.Close()
+		return nil, err
+	}
+	rows.Close()
+
+	if err := loadImageVulnsTx(ctx, tx, items, itemTargets); err != nil {
+		return nil, err
+	}
+
+	if !needVuln && !vulnSort {
+		if items != nil {
+			out.Items = items
+		}
+		return out, nil
+	}
+
+	// Filter by vulnerability predicates, sort by requested column, and paginate.
+	filtered := items[:0]
+	for _, r := range items {
+		if f.Vulnerable && r.Total == 0 {
+			continue
+		}
+		if f.KEV && r.KEV == 0 {
+			continue
+		}
+		if len(sevWant) > 0 && !imageMatchesSeverity(r.Counts, sevWant) {
+			continue
+		}
+		filtered = append(filtered, r)
+	}
+	out.Total = len(filtered)
+	if out.Total == 0 {
+		return out, nil
+	}
+	if vulnSort || p.Sort != "" {
+		sortImageRows(filtered, p)
+	}
+	start := (p.Page - 1) * p.Size
+	if start >= len(filtered) {
+		return out, nil
+	}
+	end := min(start+p.Size, len(filtered))
+	out.Items = append(out.Items, filtered[start:end]...)
+	return out, nil
 }
 
-// imageSeverityConds ORs the whitelisted severity-count columns the filter
-// asked for; unknown names are dropped rather than reaching SQL.
-func imageSeverityConds(severity []string) string {
-	var conds []string
+func validImageSeverities(severity []string) []string {
+	var out []string
 	for _, s := range severity {
-		if col, ok := imageSevCols[s]; ok {
-			conds = append(conds, "COALESCE("+col+",0) > 0")
+		if _, ok := imageSevCols[s]; ok {
+			out = append(out, s)
 		}
 	}
-	if len(conds) == 0 {
-		return ""
+	return out
+}
+
+func imageMatchesSeverity(c Counts, want []string) bool {
+	for _, s := range want {
+		switch s {
+		case "Critical":
+			if c.Critical > 0 {
+				return true
+			}
+		case "High":
+			if c.High > 0 {
+				return true
+			}
+		case "Medium":
+			if c.Medium > 0 {
+				return true
+			}
+		case "Low":
+			if c.Low > 0 {
+				return true
+			}
+		case "Negligible":
+			if c.Negligible > 0 {
+				return true
+			}
+		case "Unknown":
+			if c.Unknown > 0 {
+				return true
+			}
+		}
 	}
-	return "(" + strings.Join(conds, " OR ") + ")"
+	return false
+}
+
+func sortImageRows(rows []ImageRow, p Page) {
+	col := p.Sort
+	if _, ok := imageSorts[col]; !ok {
+		col = "name"
+	}
+	asc := strings.EqualFold(p.Order, "asc")
+	slices.SortFunc(rows, func(a, b ImageRow) int {
+		var c int
+		switch col {
+		case "name":
+			c = cmp.Compare(a.Repository, b.Repository)
+		case "tag":
+			c = cmp.Compare(a.Tag, b.Tag)
+		case "hosts":
+			c = cmp.Compare(len(a.Hosts), len(b.Hosts))
+		case "containers":
+			c = cmp.Compare(a.Containers, b.Containers)
+		case "status":
+			c = cmp.Compare(a.Status, b.Status)
+		case "created":
+			c = cmp.Compare(a.ImageCreated, b.ImageCreated)
+		case "first_seen":
+			c = cmp.Compare(a.FirstSeen, b.FirstSeen)
+		case "checked":
+			c = cmp.Compare(a.CheckedAt, b.CheckedAt)
+		case "severity":
+			c = cmp.Compare(a.Score, b.Score)
+		case "vulns":
+			c = cmp.Compare(a.Vulns, b.Vulns)
+		case "kev":
+			c = cmp.Compare(a.KEV, b.KEV)
+		case "findings":
+			c = cmp.Compare(a.Total, b.Total)
+		}
+		if c != 0 {
+			if !asc {
+				return -c
+			}
+			return c
+		}
+		if c := cmp.Compare(a.Repository, b.Repository); c != 0 {
+			return c
+		}
+		if c := cmp.Compare(a.Tag, b.Tag); c != 0 {
+			return c
+		}
+		return cmp.Compare(a.Digest, b.Digest)
+	})
+}
+
+// loadImageVulnsTx computes deduplicated active vulnerability counts for each
+// ImageRow in one sequential scan over its targets' current findings.
+func loadImageVulnsTx(ctx context.Context, tx *sql.Tx, items []ImageRow, itemTargets [][]int64) error {
+	targetToRows := make(map[int64][]int, len(items))
+	var uniqueTargets []int64
+	for i, tids := range itemTargets {
+		for _, tid := range tids {
+			if _, ok := targetToRows[tid]; !ok {
+				uniqueTargets = append(uniqueTargets, tid)
+			}
+			targetToRows[tid] = append(targetToRows[tid], i)
+		}
+	}
+	if len(uniqueTargets) == 0 {
+		return nil
+	}
+
+	triage, err := loadActiveTriage(ctx, tx)
+	if err != nil {
+		return err
+	}
+
+	type dedupeKey struct {
+		vulnID, pkgName, pkgType, location string
+	}
+	type dedupeVal struct {
+		maxRank int
+		fixable bool
+		kev     bool
+	}
+	perRow := make([]map[dedupeKey]dedupeVal, len(items))
+
+	const chunk = 500
+	for start := 0; start < len(uniqueTargets); start += chunk {
+		batch := uniqueTargets[start:min(start+chunk, len(uniqueTargets))]
+		var ph strings.Builder
+		args := make([]any, len(batch))
+		for i, tid := range batch {
+			if i > 0 {
+				ph.WriteByte(',')
+			}
+			ph.WriteByte('?')
+			args[i] = tid
+		}
+		rows, err := tx.QueryContext(ctx, `SELECT t.id, f.vuln_id, f.sev_rank, f.pkg_name, f.pkg_type,
+			f.location, f.fix_state = 'fixed', f.kev, h.id, h.grp
+			FROM targets t
+			JOIN hosts h ON h.id = t.host_id
+			JOIN findings f ON f.scan_id = t.latest_scan_id AND f.is_current = 1
+			WHERE t.retired_at IS NULL AND t.id IN (`+ph.String()+`)`, args...)
+		if err != nil {
+			return err
+		}
+		for rows.Next() {
+			var tid, hid int64
+			var vid, pkgName, pkgType, loc, grp string
+			var rank int
+			var fixed, kev bool
+			if err := rows.Scan(&tid, &vid, &rank, &pkgName, &pkgType, &loc, &fixed, &kev, &hid, &grp); err != nil {
+				rows.Close()
+				return err
+			}
+			if !triage.active(vid, tid, hid, grp) {
+				continue
+			}
+			k := dedupeKey{vid, pkgName, pkgType, loc}
+			for _, rowIdx := range targetToRows[tid] {
+				m := perRow[rowIdx]
+				if m == nil {
+					m = make(map[dedupeKey]dedupeVal, 64)
+					perRow[rowIdx] = m
+				}
+				v, ok := m[k]
+				if !ok || rank > v.maxRank {
+					v.maxRank = rank
+				}
+				v.fixable = v.fixable || fixed
+				v.kev = v.kev || kev
+				m[k] = v
+			}
+		}
+		if err := rows.Err(); err != nil {
+			rows.Close()
+			return err
+		}
+		rows.Close()
+	}
+
+	for i, m := range perRow {
+		if len(m) == 0 {
+			continue
+		}
+		r := &items[i]
+		vulns := make(map[string]bool, len(m))
+		for k, v := range m {
+			r.Total++
+			switch v.maxRank {
+			case 5:
+				r.Critical++
+			case 4:
+				r.High++
+			case 3:
+				r.Medium++
+			case 2:
+				r.Low++
+			case 1:
+				r.Negligible++
+			case 0:
+				r.Unknown++
+			}
+			if v.fixable {
+				r.Fixable++
+			}
+			if v.kev {
+				vulns[k.vulnID] = true
+			} else if _, ok := vulns[k.vulnID]; !ok {
+				vulns[k.vulnID] = false
+			}
+		}
+		r.Vulns = len(vulns)
+		for _, isKEV := range vulns {
+			if isKEV {
+				r.KEV++
+			}
+		}
+		r.Score = r.Critical*100 + r.High*20 + r.Medium*5 + r.Low + r.KEV*50
+	}
+	return nil
 }
 
 // upstream fills in what the row's status needs from the last check.
@@ -423,6 +663,11 @@ func shortID(id string) string {
 
 // imageHosts folds the per-container JSON of a group into hosts.
 func imageHosts(members string) ([]ImageHost, error) {
+	hosts, _, err := imageHostsAndTargets(members)
+	return hosts, err
+}
+
+func imageHostsAndTargets(members string) ([]ImageHost, []int64, error) {
 	var ms []struct {
 		ID        int64  `json:"id"`
 		Name      string `json:"name"`
@@ -430,11 +675,15 @@ func imageHosts(members string) ([]ImageHost, error) {
 		Container string `json:"container"`
 	}
 	if err := json.Unmarshal([]byte(members), &ms); err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	var out []ImageHost
+	var targets []int64
 	idx := map[int64]int{}
 	for _, m := range ms {
+		if m.Target > 0 && !slices.Contains(targets, m.Target) {
+			targets = append(targets, m.Target)
+		}
 		i, ok := idx[m.ID]
 		if !ok {
 			i = len(out)
@@ -446,7 +695,7 @@ func imageHosts(members string) ([]ImageHost, error) {
 		}
 		out[i].Containers = append(out[i].Containers, m.Container)
 	}
-	return out, nil
+	return out, targets, nil
 }
 
 // ImageHostOption is a host that runs containers, for the filter.

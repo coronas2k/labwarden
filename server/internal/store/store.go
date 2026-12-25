@@ -90,12 +90,14 @@ func sqliteDSN(path string, readOnly bool) (string, error) {
 		q.Set("mode", "ro")
 		q.Set("_query_only", "1")
 		q.Add("_pragma", "cache_size(-32000)")
+		q.Add("_pragma", "mmap_size(268435456)")
 	} else {
 		q.Set("_journal_mode", "WAL")
 		q.Set("_foreign_keys", "1")
 		q.Set("_synchronous", "NORMAL")
 		q.Set("_txlock", "immediate")
 		q.Add("_pragma", "cache_size(-16000)")
+		q.Add("_pragma", "journal_size_limit(67108864)")
 	}
 	u := url.URL{Scheme: "file", Path: filepath.ToSlash(abs), RawQuery: q.Encode()}
 	return u.String(), nil

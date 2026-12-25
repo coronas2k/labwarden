@@ -1,8 +1,11 @@
 package store
 
 import (
+	"cmp"
 	"context"
 	"database/sql"
+	"slices"
+	"strconv"
 	"time"
 )
 
@@ -71,33 +74,22 @@ func (s *Store) computeSummary(ctx context.Context) (*Summary, error) {
 	}
 	defer tx.Rollback()
 
+	triage, err := loadActiveTriage(ctx, tx)
+	if err != nil {
+		return nil, err
+	}
+
 	var out Summary
 	q := func(query string, dest ...any) error { return tx.QueryRowContext(ctx, query).Scan(dest...) }
 
-	f := &out.Findings
-	if err := q(`SELECT COALESCE(SUM(severity='Critical'),0), COALESCE(SUM(severity='High'),0), COALESCE(SUM(severity='Medium'),0),
-		COALESCE(SUM(severity='Low'),0), COALESCE(SUM(severity='Negligible'),0), COALESCE(SUM(severity='Unknown'),0),
-		COUNT(*), COALESCE(SUM(fix_state='fixed'),0) FROM `+activeCF,
-		&f.Critical, &f.High, &f.Medium, &f.Low, &f.Negligible, &f.Unknown, &f.Total, &f.Fixable); err != nil {
-		return nil, err
-	}
-	u := &out.Unique
-	if err := q(`SELECT COALESCE(SUM(r=5),0), COALESCE(SUM(r=4),0), COALESCE(SUM(r=3),0),
-		COALESCE(SUM(r=2),0), COALESCE(SUM(r=1),0), COALESCE(SUM(r=0),0),
-		COUNT(*), COALESCE(SUM(fixable),0), COALESCE(SUM(kev),0)
-		FROM (SELECT vuln_id, MAX(sev_rank) r, MAX(fix_state='fixed') fixable, MAX(kev) kev FROM `+activeCF+` GROUP BY vuln_id)`,
-		&u.Critical, &u.High, &u.Medium, &u.Low, &u.Negligible, &u.Unknown, &u.Total, &u.Fixable, &out.KEV); err != nil {
-		return nil, err
-	}
 	if err := q(`SELECT COUNT(*), COALESCE(SUM(`+hostStatusSQL+`='stale'),0), COALESCE(SUM(`+hostStatusSQL+`='failing'),0) FROM hosts h`,
 		&out.Hosts, &out.StaleHosts, &out.FailingHosts); err != nil {
 		return nil, err
 	}
 	var last sql.NullString
 	if err := q(`SELECT (SELECT COUNT(*) FROM targets WHERE retired_at IS NULL),
-		(SELECT COUNT(DISTINCT vuln_id||char(31)||pkg_name||char(31)||host_id) FROM `+activeCF+` AND first_seen >= strftime('%Y-%m-%dT%H:%M:%SZ','now','-7 days')),
 		(SELECT COUNT(*) FROM scans WHERE received_at >= strftime('%Y-%m-%dT%H:%M:%SZ','now','-1 day')),
-		(SELECT MAX(received_at) FROM scans)`, &out.Targets, &out.NewLast7d, &out.Scans24h, &last); err != nil {
+		(SELECT MAX(received_at) FROM scans)`, &out.Targets, &out.Scans24h, &last); err != nil {
 		return nil, err
 	}
 	out.LastScan = last.String
@@ -110,42 +102,221 @@ func (s *Store) computeSummary(ctx context.Context) (*Summary, error) {
 	out.EOLApproachingHosts = len(lifecycle.Hosts) - out.EOLHosts
 	out.EOLApproachingTargets = len(lifecycle.Targets) - out.EOLTargets
 
-	if out.ByFixState, err = nameCountsQ(ctx, tx, `SELECT fix_state, COUNT(*) FROM `+activeCF+` GROUP BY fix_state ORDER BY 2 DESC, 1`); err != nil {
-		return nil, err
-	}
-	if out.ByPkgType, err = nameCountsQ(ctx, tx, `SELECT pkg_type, COUNT(*) FROM `+activeCF+` GROUP BY pkg_type ORDER BY 2 DESC, 1 LIMIT 10`); err != nil {
-		return nil, err
-	}
-	if out.ByGroup, err = nameCountsQ(ctx, tx, `SELECT grp, COUNT(*) FROM `+activeCF+` GROUP BY grp ORDER BY 2 DESC, 1 LIMIT 10`); err != nil {
-		return nil, err
-	}
-	if out.ByStatus, err = nameCountsQ(ctx, tx, `SELECT status, COUNT(*) FROM current_findings GROUP BY status ORDER BY 2 DESC, 1`); err != nil {
-		return nil, err
-	}
-	if out.TopPackages, err = nameCountsQ(ctx, tx, `SELECT pkg_name, COUNT(DISTINCT vuln_id) FROM `+activeCF+` GROUP BY pkg_name ORDER BY 2 DESC, 1 LIMIT 10`); err != nil {
-		return nil, err
-	}
-
-	rows, err := tx.QueryContext(ctx, `SELECT v.id, v.severity, v.risk, v.epss, v.kev, COUNT(DISTINCT cf.host_id), GROUP_CONCAT(DISTINCT cf.pkg_name)
-		FROM current_findings cf JOIN vulns v ON v.id=cf.vuln_id WHERE cf.status IN ('open','acknowledged')
-		GROUP BY v.id ORDER BY v.risk DESC, MAX(cf.sev_rank) DESC LIMIT 10`)
+	// Single sequential scan over current findings replaces nine separate scans
+	// through the current_findings view.
+	weekAgo := time.Now().UTC().Add(-7 * 24 * time.Hour).Format(time.RFC3339)
+	fRows, err := tx.QueryContext(ctx, `SELECT f.vuln_id, f.sev_rank, f.pkg_name, f.pkg_type,
+		f.fix_state, f.kev, f.first_seen >= ?, t.id, h.id, h.grp
+		FROM findings f
+		JOIN targets t ON t.latest_scan_id = f.scan_id AND t.retired_at IS NULL
+		JOIN hosts h ON h.id = t.host_id
+		WHERE f.is_current = 1`, weekAgo)
 	if err != nil {
 		return nil, err
 	}
-	out.TopVulns = []TopVuln{}
-	for rows.Next() {
-		var t TopVuln
-		if err := rows.Scan(&t.ID, &t.Severity, &t.Risk, &t.EPSS, &t.KEV, &t.Hosts, &t.Packages); err != nil {
-			rows.Close()
+	type uniqueAgg struct {
+		maxRank int
+		fixable bool
+		kev     bool
+	}
+	type freshKey struct {
+		vulnID, pkgName string
+		hostID          int64
+	}
+	type pkgVulnKey struct {
+		pkgName, vulnID string
+	}
+	byFix := map[string]int{}
+	byPkgType := map[string]int{}
+	byGroup := map[string]int{}
+	byStatus := map[string]int{}
+	uniqueVulns := make(map[string]uniqueAgg, 4096)
+	freshSet := map[freshKey]struct{}{}
+	pkgVulnSeen := make(map[pkgVulnKey]struct{}, 4096)
+	pkgVulnCount := map[string]int{}
+
+	f := &out.Findings
+	for fRows.Next() {
+		var vid, pkgName, pkgType, fixState, grp string
+		var rank int
+		var kev, isFresh bool
+		var tid, hid int64
+		if err := fRows.Scan(&vid, &rank, &pkgName, &pkgType, &fixState, &kev, &isFresh, &tid, &hid, &grp); err != nil {
+			fRows.Close()
 			return nil, err
 		}
-		out.TopVulns = append(out.TopVulns, t)
+		status := resolveTriage(triage, vid, tid, hid, grp)
+		byStatus[status]++
+		if status != "open" && status != "acknowledged" {
+			continue
+		}
+		f.Total++
+		switch rank {
+		case 5:
+			f.Critical++
+		case 4:
+			f.High++
+		case 3:
+			f.Medium++
+		case 2:
+			f.Low++
+		case 1:
+			f.Negligible++
+		case 0:
+			f.Unknown++
+		}
+		fixed := fixState == "fixed"
+		if fixed {
+			f.Fixable++
+		}
+		byFix[fixState]++
+		byPkgType[pkgType]++
+		byGroup[grp]++
+
+		ua, ok := uniqueVulns[vid]
+		if !ok || rank > ua.maxRank {
+			ua.maxRank = rank
+		}
+		ua.fixable = ua.fixable || fixed
+		ua.kev = ua.kev || kev
+		uniqueVulns[vid] = ua
+
+		if isFresh {
+			freshSet[freshKey{vid, pkgName, hid}] = struct{}{}
+		}
+		pk := pkgVulnKey{pkgName, vid}
+		if _, seen := pkgVulnSeen[pk]; !seen {
+			pkgVulnSeen[pk] = struct{}{}
+			pkgVulnCount[pkgName]++
+		}
 	}
-	if err := rows.Err(); err != nil {
-		rows.Close()
+	if err := fRows.Err(); err != nil {
+		fRows.Close()
 		return nil, err
 	}
-	rows.Close()
+	fRows.Close()
+
+	out.NewLast7d = len(freshSet)
+	u := &out.Unique
+	u.Total = len(uniqueVulns)
+	for _, ua := range uniqueVulns {
+		switch ua.maxRank {
+		case 5:
+			u.Critical++
+		case 4:
+			u.High++
+		case 3:
+			u.Medium++
+		case 2:
+			u.Low++
+		case 1:
+			u.Negligible++
+		case 0:
+			u.Unknown++
+		}
+		if ua.fixable {
+			u.Fixable++
+		}
+		if ua.kev {
+			out.KEV++
+		}
+	}
+
+	out.ByFixState = sortedNameCounts(byFix, 0)
+	out.ByPkgType = sortedNameCounts(byPkgType, 10)
+	out.ByGroup = sortedNameCounts(byGroup, 10)
+	out.ByStatus = sortedNameCounts(byStatus, 0)
+	out.TopPackages = sortedNameCounts(pkgVulnCount, 10)
+
+	// Top 10 active vulns ordered by v.risk DESC, MAX(cf.sev_rank) DESC.
+	out.TopVulns = []TopVuln{}
+	if len(uniqueVulns) > 0 {
+		type rankedVuln struct {
+			tv      TopVuln
+			maxRank int
+		}
+		var top []rankedVuln
+		vRows, err := tx.QueryContext(ctx, `SELECT id, severity, risk, epss, kev FROM vulns`)
+		if err != nil {
+			return nil, err
+		}
+		better := func(a, b rankedVuln) int {
+			if c := cmp.Compare(b.tv.Risk, a.tv.Risk); c != 0 {
+				return c
+			}
+			if c := cmp.Compare(b.maxRank, a.maxRank); c != 0 {
+				return c
+			}
+			return cmp.Compare(a.tv.ID, b.tv.ID)
+		}
+		for vRows.Next() {
+			var tv TopVuln
+			if err := vRows.Scan(&tv.ID, &tv.Severity, &tv.Risk, &tv.EPSS, &tv.KEV); err != nil {
+				vRows.Close()
+				return nil, err
+			}
+			ua, ok := uniqueVulns[tv.ID]
+			if !ok {
+				continue
+			}
+			cand := rankedVuln{tv: tv, maxRank: ua.maxRank}
+			if len(top) < 10 {
+				top = append(top, cand)
+				if len(top) == 10 {
+					slices.SortFunc(top, better)
+				}
+			} else if better(cand, top[9]) < 0 {
+				top[9] = cand
+				slices.SortFunc(top, better)
+			}
+		}
+		if err := vRows.Err(); err != nil {
+			vRows.Close()
+			return nil, err
+		}
+		vRows.Close()
+		slices.SortFunc(top, better)
+
+		if len(top) > 0 {
+			ids := make([]string, len(top))
+			for i, rv := range top {
+				ids[i] = rv.tv.ID
+			}
+			var w where
+			w.in("cf.vuln_id", ids)
+			dRows, err := tx.QueryContext(ctx, `SELECT cf.vuln_id, COUNT(DISTINCT cf.host_id), GROUP_CONCAT(DISTINCT cf.pkg_name)
+				FROM current_findings cf`+w.sql()+` AND cf.status IN ('open','acknowledged') GROUP BY cf.vuln_id`, w.args...)
+			if err != nil {
+				return nil, err
+			}
+			type detail struct {
+				hosts int
+				pkgs  string
+			}
+			details := make(map[string]detail, len(top))
+			for dRows.Next() {
+				var id, pkgs string
+				var hosts int
+				if err := dRows.Scan(&id, &hosts, &pkgs); err != nil {
+					dRows.Close()
+					return nil, err
+				}
+				details[id] = detail{hosts: hosts, pkgs: pkgs}
+			}
+			if err := dRows.Err(); err != nil {
+				dRows.Close()
+				return nil, err
+			}
+			dRows.Close()
+			for _, rv := range top {
+				if d, ok := details[rv.tv.ID]; ok {
+					rv.tv.Hosts = d.hosts
+					rv.tv.Packages = d.pkgs
+				}
+				out.TopVulns = append(out.TopVulns, rv.tv)
+			}
+		}
+	}
 
 	hosts, err := listHostsQ(ctx, tx, HostFilter{}, Page{Page: 1, Size: 8, Sort: "score", Order: "desc"}, false)
 	if err != nil {
@@ -161,21 +332,21 @@ func (s *Store) computeSummary(ctx context.Context) (*Summary, error) {
 	return &out, nil
 }
 
-func nameCountsQ(ctx context.Context, q sqler, query string) ([]NameCount, error) {
-	rows, err := q.QueryContext(ctx, query)
-	if err != nil {
-		return nil, err
+func sortedNameCounts(m map[string]int, limit int) []NameCount {
+	out := make([]NameCount, 0, len(m))
+	for name, count := range m {
+		out = append(out, NameCount{Name: name, Count: count})
 	}
-	defer rows.Close()
-	out := []NameCount{}
-	for rows.Next() {
-		var n NameCount
-		if err := rows.Scan(&n.Name, &n.Count); err != nil {
-			return nil, err
+	slices.SortFunc(out, func(a, b NameCount) int {
+		if c := cmp.Compare(b.Count, a.Count); c != 0 {
+			return c
 		}
-		out = append(out, n)
+		return cmp.Compare(a.Name, b.Name)
+	})
+	if limit > 0 && len(out) > limit {
+		out = out[:limit]
 	}
-	return out, rows.Err()
+	return out
 }
 
 type DailyStat struct {
@@ -195,7 +366,7 @@ func (s *Store) Trends(ctx context.Context, days int) ([]DailyStat, error) {
 	s.tryRefreshDailyIfDirty(rctx)
 	cancel()
 	rows, err := s.r.QueryContext(ctx, `SELECT day, critical, high, medium, low, negligible, unknown, total, fixable, hosts, kev
-		FROM stats_daily WHERE day >= date('now', ?) ORDER BY day`, "-"+itoa(days)+" days")
+		FROM stats_daily WHERE day >= date('now', ?) ORDER BY day`, "-"+strconv.Itoa(days)+" days")
 	if err != nil {
 		return nil, err
 	}

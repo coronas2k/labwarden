@@ -132,19 +132,23 @@ func (s *Store) IngestReport(ctx context.Context, m IngestMeta, rep *grype.Repor
 	}
 
 	// Carry first_seen forward and compute new/fixed against the previous scan.
-	prev := map[string]string{}
+	type findingKey struct {
+		vulnID, pkgName, pkgType, location string
+	}
+	prev := make(map[findingKey]string, len(findings))
 	if prevScan.Valid {
 		rows, err := tx.QueryContext(ctx, `SELECT vuln_id, pkg_name, pkg_type, location, first_seen FROM findings WHERE scan_id=?`, prevScan.Int64)
 		if err != nil {
 			return nil, err
 		}
 		for rows.Next() {
-			var v, n, t, l, fs string
-			if err := rows.Scan(&v, &n, &t, &l, &fs); err != nil {
+			var k findingKey
+			var fs string
+			if err := rows.Scan(&k.vulnID, &k.pkgName, &k.pkgType, &k.location, &fs); err != nil {
 				rows.Close()
 				return nil, err
 			}
-			prev[v+"|"+n+"|"+t+"|"+l] = fs
+			prev[k] = fs
 		}
 		if err := rows.Err(); err != nil {
 			rows.Close()
@@ -155,15 +159,15 @@ func (s *Store) IngestReport(ctx context.Context, m IngestMeta, rep *grype.Repor
 
 	counts := map[string]int{}
 	fixable, newCount := 0, 0
-	current := map[string]bool{}
+	current := make(map[findingKey]struct{}, len(findings))
 	var fresh []NewFinding
 	for _, f := range findings {
 		counts[f.Severity]++
 		if f.FixState == "fixed" {
 			fixable++
 		}
-		k := f.VulnID + "|" + f.PkgName + "|" + f.PkgType + "|" + f.Location
-		current[k] = true
+		k := findingKey{f.VulnID, f.PkgName, f.PkgType, f.Location}
+		current[k] = struct{}{}
 		if _, ok := prev[k]; !ok {
 			if prevScan.Valid {
 				newCount++
@@ -174,7 +178,7 @@ func (s *Store) IngestReport(ctx context.Context, m IngestMeta, rep *grype.Repor
 	}
 	fixedCount := 0
 	for k := range prev {
-		if !current[k] {
+		if _, ok := current[k]; !ok {
 			fixedCount++
 		}
 	}
@@ -236,7 +240,7 @@ func (s *Store) IngestReport(ctx context.Context, m IngestMeta, rep *grype.Repor
 	defer fstmt.Close()
 	for _, f := range findings {
 		fs := ts
-		if p, ok := prev[f.VulnID+"|"+f.PkgName+"|"+f.PkgType+"|"+f.Location]; ok {
+		if p, ok := prev[findingKey{f.VulnID, f.PkgName, f.PkgType, f.Location}]; ok {
 			fs = p
 		}
 		if _, err := fstmt.ExecContext(ctx, scanID, f.VulnID, f.Severity, grype.SeverityRank(f.Severity), f.PkgName, f.PkgVersion,

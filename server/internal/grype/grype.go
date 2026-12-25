@@ -6,7 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
-	"sort"
+	"slices"
 	"strings"
 )
 
@@ -226,7 +226,7 @@ func Normalize(rep *Report) (map[string]*Vuln, []Finding) {
 		}
 		merge(cat, v, true)
 		for _, rel := range m.RelatedVulnerabilities {
-			if rel.ID != "" && rel.ID != v.ID && !contains(cat.Aliases, rel.ID) {
+			if rel.ID != "" && rel.ID != v.ID && !slices.Contains(cat.Aliases, rel.ID) {
 				cat.Aliases = append(cat.Aliases, rel.ID)
 			}
 			merge(cat, rel, false)
@@ -256,8 +256,8 @@ func Normalize(rep *Report) (map[string]*Vuln, []Finding) {
 	}
 
 	for _, c := range vulns {
-		sort.Strings(c.Aliases)
-		sort.Strings(c.CWEs)
+		slices.Sort(c.Aliases)
+		slices.Sort(c.CWEs)
 	}
 	// Findings inherit catalog-level enrichment (EPSS/KEV/CVSS may only be
 	// present on related records).
@@ -294,7 +294,7 @@ func merge(cat *Vuln, v Vulnerability, primary bool) {
 		cat.Description = strings.TrimSpace(v.Description)
 	}
 	for _, u := range v.URLs {
-		if len(cat.URLs) < 25 && webURL(u) && !contains(cat.URLs, u) {
+		if len(cat.URLs) < 25 && webURL(u) && !slices.Contains(cat.URLs, u) {
 			cat.URLs = append(cat.URLs, u)
 		}
 	}
@@ -310,7 +310,7 @@ func merge(cat *Vuln, v Vulnerability, primary bool) {
 		cat.KEV = true
 	}
 	for _, c := range v.CWEs {
-		if c.CWE != "" && !contains(cat.CWEs, c.CWE) {
+		if c.CWE != "" && !slices.Contains(cat.CWEs, c.CWE) {
 			cat.CWEs = append(cat.CWEs, c.CWE)
 		}
 	}
@@ -374,13 +374,4 @@ func normalizeFixState(s string) string {
 func webURL(s string) bool {
 	l := strings.ToLower(s)
 	return strings.HasPrefix(l, "https://") || strings.HasPrefix(l, "http://")
-}
-
-func contains(list []string, s string) bool {
-	for _, x := range list {
-		if x == s {
-			return true
-		}
-	}
-	return false
 }
