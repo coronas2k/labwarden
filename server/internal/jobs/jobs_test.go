@@ -245,13 +245,13 @@ func grypeRuns(t *testing.T) int {
 func TestUnchangedSBOMIsNotMatchedAgain(t *testing.T) {
 	q, st := setup(t, true)
 	ctx := t.Context()
-	match := func(sbom string, wantScans, wantGrype int) {
+	match := func(target, sbom string, wantScans, wantGrype int) {
 		t.Helper()
 		sha, size, err := q.sboms.Put(strings.NewReader(sbom))
 		if err != nil {
 			t.Fatal(err)
 		}
-		m := store.IngestMeta{Host: "vm1", Kind: "vm", Target: "/", RunID: "r", Source: "agent"}
+		m := store.IngestMeta{Host: "vm1", Kind: "vm", Target: target, RunID: "r", Source: "agent"}
 		job := &river.Job[MatchSBOMArgs]{JobRow: &rivertype.JobRow{}, Args: MatchSBOMArgs{Host: m.Host, Target: m.Target, SHA256: sha, Size: size, Meta: m}}
 		if err := (&matchSBOMWorker{q: q}).Work(ctx, job); err != nil {
 			t.Fatal(err)
@@ -264,9 +264,9 @@ func TestUnchangedSBOMIsNotMatchedAgain(t *testing.T) {
 			t.Fatalf("grype ran %d times, want %d", n, wantGrype)
 		}
 	}
-	match(`{"artifacts":[]}`, 1, 1)
-	match(`{"artifacts":[]}`, 2, 1) // recorded without grype
-	match(`{"artifacts": []}`, 3, 2)
+	match("/", `{"artifacts":[]}`, 1, 1)
+	match("/", `{"artifacts":[]}`, 2, 1) // recorded without grype
+	match("/", `{"artifacts": []}`, 3, 2)
 
 	// "Match again" and a new DB run grype on every SBOM, changed or not.
 	ids, err := st.LiveSBOMTargets(ctx)
@@ -280,6 +280,10 @@ func TestUnchangedSBOMIsNotMatchedAgain(t *testing.T) {
 	if n := grypeRuns(t); n != 3 {
 		t.Fatalf("grype ran %d times after a re-match, want 3", n)
 	}
+
+	// An upload that names no target is stored as "sbom".
+	match("", `{"artifacts":[]}`, 5, 4)
+	match("", `{"artifacts":[]}`, 6, 4)
 }
 
 func TestUnchangedCentralScanIsNotMatchedAgain(t *testing.T) {

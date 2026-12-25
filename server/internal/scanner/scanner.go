@@ -128,8 +128,7 @@ func (s *Scanner) ScanCentral(ctx context.Context, id int64) error {
 // again" always runs Grype, and so does the first match after a DB update.
 func (s *Scanner) RecordUnchanged(ctx context.Context, m store.IngestMeta) (*store.IngestResult, error) {
 	st := s.Status()
-	m.Source = "server"
-	return s.st.RecordUnchanged(ctx, m, st.GrypeVersion, st.DBBuilt)
+	return s.st.RecordUnchanged(ctx, serverMeta(m), st.GrypeVersion, st.DBBuilt)
 }
 
 // MatchSBOM matches a Syft SBOM file against the DB and stores the result.
@@ -139,14 +138,19 @@ func (s *Scanner) MatchSBOM(ctx context.Context, m store.IngestMeta, path string
 	if err != nil {
 		return nil, err
 	}
-	m.Source = "server"
 	if m.DurationMS == 0 {
 		m.DurationMS = time.Since(start).Milliseconds()
 	}
+	return s.st.IngestReport(ctx, serverMeta(m), rep)
+}
+
+// serverMeta describes an SBOM scan made by this server.
+func serverMeta(m store.IngestMeta) store.IngestMeta {
+	m.Source = "server"
 	if m.Target == "" {
 		m.Target = "sbom" // grype would name it after the temp file
 	}
-	return s.st.IngestReport(ctx, m, rep)
+	return m
 }
 
 // scanImage catalogs a registry image with syft, stores the SBOM in m and
