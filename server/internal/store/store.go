@@ -27,6 +27,7 @@ type Store struct {
 	notifyEnabled atomic.Bool
 	gen           atomic.Uint64
 	summaryCache  cached[*Summary]
+	patchCache    cached[*patchSnapshot]
 
 	onIngest func(IngestMeta, *IngestResult)
 }

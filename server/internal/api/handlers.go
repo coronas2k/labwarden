@@ -51,6 +51,32 @@ func (s *Server) summary(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, out)
 }
 
+func (s *Server) patchModel(w http.ResponseWriter, r *http.Request) {
+	if notModified(w, r, s.dataVersionETag()) {
+		return
+	}
+	out, err := s.st.Patch(r.Context(), qInt64(r, "host_id"), r.URL.Query().Get("q"))
+	if err != nil {
+		s.storeErr(w, r, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, out)
+}
+
+func (s *Server) patchAdvisories(w http.ResponseWriter, r *http.Request) {
+	if notModified(w, r, s.dataVersionETag()) {
+		return
+	}
+	q := r.URL.Query()
+	stay := q.Get("stay") == "true" || q.Get("stay") == "1"
+	out, err := s.st.PatchAdvisories(r.Context(), q.Get("id"), stay, q.Get("image_key"))
+	if err != nil {
+		s.storeErr(w, r, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, out)
+}
+
 func (s *Server) trends(w http.ResponseWriter, r *http.Request) {
 	out, err := s.st.Trends(r.Context(), qInt(r, "days", 30))
 	if err != nil {

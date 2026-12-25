@@ -996,7 +996,7 @@ func TestAPITokenScope(t *testing.T) {
 	}
 
 	// A vxr_ token reads the GET allowlist.
-	for _, p := range []string{"/summary", "/vulnerabilities", "/findings/by-package", "/hosts", "/images", "/scans", "/triage"} {
+	for _, p := range []string{"/summary", "/patch", "/vulnerabilities", "/findings/by-package", "/hosts", "/images", "/scans", "/triage"} {
 		if code := get(plain, p); code != http.StatusOK {
 			t.Errorf("GET %s with api token: status %d, want 200", p, code)
 		}
@@ -1746,5 +1746,67 @@ func TestDataVersionETagGzipAndCanceledStoreErr(t *testing.T) {
 	}
 	if logBuf.Len() != 0 {
 		t.Fatalf("storeErr(context.Canceled) logged unexpected output: %s", logBuf.String())
+	}
+}
+
+func TestPatchEndpoints(t *testing.T) {
+	ts, st := newTestServer(t)
+	rep, err := grype.Parse(bytes.NewReader(fixture(t)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	res, err := st.IngestReport(context.Background(), store.IngestMeta{
+		Host: "patch-host", Kind: "vm", Group: "prod", Target: "/", RunID: "r1", Source: "agent",
+	}, rep)
+	if err != nil {
+		t.Fatal(err)
+	}
+	c := login(t, ts, testPassword)
+
+	// GET /api/v1/patch returns fixes, blocks, summary, and ETag.
+	resp, err := c.Get(ts.URL + "/api/v1/patch")
+	if err != nil {
+		t.Fatal(err)
+	}
+	etag := resp.Header.Get("ETag")
+	var patch store.PatchResponse
+	if err := json.NewDecoder(resp.Body).Decode(&patch); err != nil {
+		resp.Body.Close()
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusOK || etag == "" || patch.Summary.Active == 0 || len(patch.Fixes) == 0 {
+		t.Fatalf("GET /patch: status=%d etag=%q summary=%+v fixes=%d", resp.StatusCode, etag, patch.Summary, len(patch.Fixes))
+	}
+
+	// If-None-Match -> 304.
+	req304, _ := http.NewRequest(http.MethodGet, ts.URL+"/api/v1/patch", nil)
+	req304.Header.Set("If-None-Match", etag)
+	resp304, err := c.Do(req304)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp304.Body.Close()
+	if resp304.StatusCode != http.StatusNotModified {
+		t.Fatalf("GET /patch If-None-Match = %d, want 304", resp304.StatusCode)
+	}
+
+	// Host-scoped /patch returns waiting_vulns array and filters fixes.
+	var hostPatch store.PatchResponse
+	if code := getJSON(t, c, fmt.Sprintf("%s/api/v1/patch?host_id=%d", ts.URL, res.HostID), &hostPatch); code != http.StatusOK || len(hostPatch.Fixes) == 0 {
+		t.Fatalf("GET /patch?host_id: status=%d fixes=%d", code, len(hostPatch.Fixes))
+	}
+
+	// GET /api/v1/patch/advisories returns advisories for a fix ID and 400/404 for invalid/missing IDs.
+	var advs store.PatchAdvisoriesResponse
+	advURL := ts.URL + "/api/v1/patch/advisories?id=" + url.QueryEscape(patch.Fixes[0].ID)
+	if code := getJSON(t, c, advURL, &advs); code != http.StatusOK || len(advs.Advisories) == 0 {
+		t.Fatalf("GET /patch/advisories: status=%d count=%d", code, len(advs.Advisories))
+	}
+	if code := getJSON(t, c, ts.URL+"/api/v1/patch/advisories", &advs); code != http.StatusBadRequest {
+		t.Fatalf("GET /patch/advisories without id = %d, want 400", code)
+	}
+	if code := getJSON(t, c, ts.URL+"/api/v1/patch/advisories?id=nonexistent", &advs); code != http.StatusNotFound {
+		t.Fatalf("GET /patch/advisories missing id = %d, want 404", code)
 	}
 }

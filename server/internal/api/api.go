@@ -131,6 +131,8 @@ func (s *Server) Handler() http.Handler {
 		r.Group(func(r chi.Router) {
 			r.Use(s.requireRead)
 			r.Get("/summary", s.summary)
+			r.Get("/patch", s.patchModel)
+			r.Get("/patch/advisories", s.patchAdvisories)
 			r.Get("/eol", s.eolOverview)
 			r.Get("/trends", s.trends)
 			r.Get("/vulnerabilities", s.listVulns)
