@@ -298,6 +298,139 @@ export interface TargetRow extends Counts {
   eol?: EOLInfo
 }
 
+export interface PatchCounts {
+  critical: number
+  high: number
+  medium: number
+  low: number
+  negligible: number
+  unknown: number
+}
+
+export interface PatchHostCell {
+  count: number
+  critical: number
+  kev: boolean
+  counts: PatchCounts
+}
+
+export interface PatchPiece {
+  name: string
+  installed: string
+  to: string
+  stay?: string
+  path: string
+}
+
+export interface PatchItem {
+  host_id: number
+  target_id: number
+  target: string
+  count: number
+  pieces: PatchPiece[]
+}
+
+export type PatchFixKind = "os" | "app" | "binary" | "image" | "rebuild"
+export type PatchBlockReason = "eol" | "image" | "waiting" | "wontfix" | "unknown"
+
+export interface PatchFix {
+  id: string
+  kind: PatchFixKind
+  name: string
+  type: string
+  from: string
+  to: string
+  stay?: string
+  unconfirmed: boolean
+  image_key?: string
+  host_ids: number[]
+  packages: string[]
+  count: number
+  stay_count: number
+  kev: number
+  vuln_count: number
+  stay_vuln_count: number
+  counts: PatchCounts
+  stay_counts: PatchCounts
+  by_host: Record<number, PatchHostCell>
+  stay_by_host?: Record<number, PatchHostCell>
+  kev_clears?: Record<string, number>
+  stay_kev_clears?: Record<string, number>
+  items: PatchItem[]
+}
+
+export interface PatchBlock {
+  id: string
+  reason: PatchBlockReason
+  name: string
+  detail: string
+  host_ids: number[]
+  packages: string[]
+  count: number
+  kev: number
+  vuln_count: number
+  counts: PatchCounts
+  by_host: Record<number, PatchHostCell>
+  eol?: EOLInfo
+}
+
+export interface PatchSummary {
+  active: number
+  fixable: number
+  waiting: number
+  kev: number
+  fresh_7d: number
+  by_host: Record<number, number>
+  fixable_by_host: Record<number, number>
+  waiting_by_host: Record<number, number>
+}
+
+export interface PatchWaitingVuln {
+  id: string
+  label: string
+  title: string
+  severity: "critical" | "high" | "medium" | "low" | "negligible" | "unknown"
+  cvss: number
+  kev: boolean
+  reason: PatchBlockReason
+  packages: string[]
+}
+
+export interface PatchResponse {
+  data_version: number
+  summary: PatchSummary
+  kev_totals: Record<string, number>
+  fixes: PatchFix[]
+  blocks: PatchBlock[]
+  waiting_vulns?: PatchWaitingVuln[]
+}
+
+export interface PatchAdvisoryTarget {
+  id: number
+  name: string
+  host_name: string
+}
+
+export interface PatchAdvisory {
+  id: string
+  label: string
+  title: string
+  severity: "critical" | "high" | "medium" | "low" | "negligible" | "unknown"
+  cvss: number
+  epss: number
+  epss_pct: number
+  risk: number
+  kev: boolean
+  aliases?: string[]
+  host_ids?: number[]
+  targets?: PatchAdvisoryTarget[]
+}
+
+export interface PatchAdvisoriesResponse {
+  advisories: PatchAdvisory[]
+  remaining?: PatchAdvisory[]
+}
+
 export interface GroupRow extends Counts {
   name: string
   hosts: number

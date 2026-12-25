@@ -64,12 +64,17 @@ func (s *Server) patchModel(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) patchAdvisories(w http.ResponseWriter, r *http.Request) {
+	q := r.URL.Query()
+	id, imageKey := strings.TrimSpace(q.Get("id")), strings.TrimSpace(q.Get("image_key"))
+	if id == "" && imageKey == "" {
+		writeErr(w, http.StatusBadRequest, "id or image_key is required")
+		return
+	}
 	if notModified(w, r, s.dataVersionETag()) {
 		return
 	}
-	q := r.URL.Query()
 	stay := q.Get("stay") == "true" || q.Get("stay") == "1"
-	out, err := s.st.PatchAdvisories(r.Context(), q.Get("id"), stay, q.Get("image_key"))
+	out, err := s.st.PatchAdvisories(r.Context(), id, stay, imageKey)
 	if err != nil {
 		s.storeErr(w, r, err)
 		return

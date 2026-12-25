@@ -31,7 +31,8 @@ import { useFilters, useMedia, usePaged } from "@/hooks"
 import { cn } from "@/lib/utils"
 import { api, qs, type PackageInventoryRow, type PackageList } from "@/lib/api"
 import { absolute } from "@/lib/shell"
-import { useModel, type Severity } from "@/lib/model"
+import type { Severity } from "@/lib/model"
+import { useHosts } from "@/lib/queries"
 import { num, plural } from "@/lib/format"
 
 const KEYS = ["q", "name", "version", "type", "group", "host_id", "target_id", "vulnerable"]
@@ -57,7 +58,7 @@ const topSeverity = (p: PackageInventoryRow): Severity | null => {
 }
 
 export function PackagesPage() {
-  const { hosts, groups } = useModel()
+  const { hosts, groups } = useHosts()
   const f = useFilters({ sort: "name" })
   const [name, setName] = useState("")
   const [sheet, setSheet] = useState(false)

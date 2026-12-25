@@ -1,9 +1,8 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react"
-import { useQueryClient } from "@tanstack/react-query"
+import { useQuery, useQueryClient } from "@tanstack/react-query"
 import { Link } from "react-router"
 import { Layers, RefreshCw } from "lucide-react"
 import {
-  advisories,
   Capped,
   CopyButton,
   csvList,
@@ -18,6 +17,7 @@ import {
   RailFacet,
   RailQueues,
   RailReset,
+  Rows,
   Search,
   Section,
   SEV,
@@ -30,8 +30,9 @@ import { Button } from "@/components/ui/button"
 import { Checkbox } from "@/components/ui/checkbox"
 import { useAction, useFilters, useMedia } from "@/hooks"
 import { cn } from "@/lib/utils"
-import { api, ApiError, type ImageRow, type ImageStatus } from "@/lib/api"
-import { imageKey, imageMajor, imageNewest, imageScanned, useChosen, useModel, useSystem, type Finding, type Severity } from "@/lib/model"
+import { api, ApiError, type HostRow, type ImageRow, type ImageStatus } from "@/lib/api"
+import { imageKey, imageMajor, imageNewest, imageScanned, useSystem, type Severity } from "@/lib/model"
+import { patchQuery, toAdvisory, useChosenPatchFixes, useHosts, useImages, usePatchAdvisories, type ChosenPatchFix } from "@/lib/queries"
 import { ago, num, plural } from "@/lib/format"
 import { useStore } from "@/lib/store"
 import { fixView } from "@/pages/patch"
@@ -46,7 +47,7 @@ export const IMAGE_STATUS: Record<ImageStatus, { label: string; help: string }> 
   current: { label: "Up to date", help: "You run the newest build of this tag, and there is no newer version" },
 }
 
-type Shown = { i: ImageRow; fs: Finding[]; key: string; kev: boolean; topSev: Severity | null }
+type Shown = { i: ImageRow; key: string; kev: boolean; topSev: Severity | null }
 
 const BY: Record<string, (a: Shown, b: Shown) => number> = {
   score: (a, b) => b.i.score - a.i.score,
@@ -77,10 +78,24 @@ const topSeverity = (i: ImageRow): Severity | null => {
   return null
 }
 
+const hasSev = (i: ImageRow, s: string) => {
+  switch (s) {
+    case "critical": return i.critical > 0
+    case "high": return i.high > 0
+    case "medium": return i.medium > 0
+    case "low": return i.low > 0
+    case "negligible": return i.negligible > 0
+    case "unknown": return i.unknown > 0
+    default: return false
+  }
+}
+
 export function ImagesPage() {
-  const { images, active } = useModel()
+  const { images, imageByKey } = useImages()
+  const { hostById } = useHosts()
   const system = useSystem()
-  const fixes = useChosen()
+  const patchData = useQuery(patchQuery()).data
+  const fixes = useChosenPatchFixes(patchData?.fixes ?? [])
   const { plan, togglePlan } = useStore()
   const f = useFilters({ sort: "score" })
   const qc = useQueryClient()
@@ -92,18 +107,10 @@ export function ImagesPage() {
   const sortKey = f.get("sort")
   const sortOrder = f.get("order")
 
-  const all: Shown[] = useMemo(() => {
-    const byTarget = new Map<number, Finding[]>()
-    for (const x of active) {
-      const list = byTarget.get(x.row.target_id)
-      if (list) list.push(x)
-      else byTarget.set(x.row.target_id, [x])
-    }
-    return images.map((i) => {
-      const fs = i.hosts.flatMap((h) => (h.target_id ? (byTarget.get(h.target_id) ?? []) : []))
-      return { i, fs, key: imageKey(i), kev: fs.some((x) => x.adv.kev), topSev: topSeverity(i) }
-    })
-  }, [images, active])
+  const all: Shown[] = useMemo(
+    () => images.map((i) => ({ i, key: imageKey(i), kev: i.kev > 0, topSev: topSeverity(i) })),
+    [images],
+  )
 
   const statuses = csvList(status)
   const registries = csvList(registry)
@@ -116,14 +123,14 @@ export function ImagesPage() {
     const regSel = csvList(registry)
     const hSel = csvList(host)
     const sSel = csvList(severity)
-    const list = all.filter(({ i, fs, kev }) =>
+    const list = all.filter(({ i, kev }) =>
       (!words || `${i.name} ${i.repository} ${i.tag} ${i.hosts.map((h) => `${h.name} ${h.containers.join(" ")}`).join(" ")}`.toLowerCase().includes(words)) &&
       (!stSel.length || stSel.includes(i.status)) &&
       (!regSel.length || regSel.includes(i.registry)) &&
       (!hSel.length || i.hosts.some((h) => hSel.includes(h.name))) &&
-      (!sSel.length || fs.some((x) => sSel.includes(x.adv.severity))) &&
+      (!sSel.length || sSel.some((s) => hasSev(i, s))) &&
       (!exploited || kev) &&
-      (!vulnerable || fs.length > 0))
+      (!vulnerable || i.total > 0))
     const compare = BY[sortKey] ?? BY.score
     const dir = sortOrder === "asc" && sortKey !== "name" ? -1 : sortOrder === "desc" && sortKey === "name" ? -1 : 1
     return [...list].sort((a, b) => dir * compare(a, b) || a.i.name.localeCompare(b.i.name))
@@ -136,13 +143,13 @@ export function ImagesPage() {
     const hostCounts = new Map<string, number>()
     let kevCount = 0
     let vulnCount = 0
-    for (const { i, fs, kev } of all) {
+    for (const { i, kev } of all) {
       statusCounts.set(i.status, (statusCounts.get(i.status) ?? 0) + 1)
       if (kev) kevCount++
-      if (fs.length > 0) vulnCount++
-      const seenSev = new Set<Severity>()
-      for (const x of fs) seenSev.add(x.adv.severity)
-      for (const s of seenSev) sevCounts.set(s, (sevCounts.get(s) ?? 0) + 1)
+      if (i.total > 0) vulnCount++
+      for (const s of SEVS) {
+        if (hasSev(i, s)) sevCounts.set(s, (sevCounts.get(s) ?? 0) + 1)
+      }
       if (i.registry) regCounts.set(i.registry, (regCounts.get(i.registry) ?? 0) + 1)
       for (const h of i.hosts) hostCounts.set(h.name, (hostCounts.get(h.name) ?? 0) + 1)
     }
@@ -161,10 +168,11 @@ export function ImagesPage() {
   const ic = system.data?.image_check
   const checking = (system.data?.queue.image_checks ?? 0) > 0
   const wasChecking = useRef(false)
-  // Refresh once when a batch of registry checks finishes; data_version handles in-between updates.
+  // Refresh images & patch once when a batch of registry checks finishes; data_version handles in-between updates.
   useEffect(() => {
     if (wasChecking.current && !checking) {
-      void qc.invalidateQueries({ queryKey: ["model"] })
+      void qc.invalidateQueries({ queryKey: ["images"] })
+      void qc.invalidateQueries({ queryKey: ["patch"] })
     }
     wasChecking.current = checking
   }, [checking, qc])
@@ -234,7 +242,7 @@ export function ImagesPage() {
     )
   }
 
-  const detail = sel ? <ImageDetail key={sel.key} image={sel.i} findings={sel.fs} /> : <Nothing>Nothing to show.</Nothing>
+  const detail = sel ? <ImageDetail key={sel.key} image={sel.i} fixes={fixes} hostById={hostById} imageByKey={imageByKey} /> : <Nothing>Nothing to show.</Nothing>
   const containers = shown.reduce((n, x) => n + x.i.containers, 0)
   const checkNote = ic ? (ic.enabled ? (checking ? "Checking registries" : ic.last_checked ? `Checked ${ago(ic.last_checked)}` : "Not checked yet") : "Registry checks off") : null
 
@@ -284,7 +292,7 @@ export function ImagesPage() {
                   <span className="truncate text-xs text-muted-foreground max-sm:hidden">{IMAGE_STATUS[s].help}</span>
                 </div>
                 <ul className="divide-y">
-                  {rows.map(({ i, fs, key, kev, topSev }) => {
+                  {rows.map(({ i, key, kev, topSev }) => {
                     const fix = fixes.find((x) => x.id === `image:${key}`)
                     const current = desktop && sel?.key === key
                     const newest = imageNewest(i)
@@ -337,7 +345,7 @@ export function ImagesPage() {
                           {scanned ? (
                             <>
                               <span className={cn("w-14 text-right text-xs", i.critical > 0 ? "font-semibold text-critical" : "text-muted-foreground")}>{i.critical > 0 ? num(i.critical) : "—"}</span>
-                              <span className={cn("w-12 text-right font-medium", fs.length > 0 ? "text-foreground" : "text-muted-foreground")}>{num(fs.length)}</span>
+                              <span className={cn("w-12 text-right font-medium", i.total > 0 ? "text-foreground" : "text-muted-foreground")}>{num(i.total)}</span>
                             </>
                           ) : (
                             <span className="text-xs text-muted-foreground">Not scanned</span>
@@ -360,12 +368,12 @@ export function ImagesPage() {
   )
 }
 
-function ImageDetail({ image: i, findings }: { image: ImageRow; findings: Finding[] }) {
-  const fixes = useChosen()
+function ImageDetail({ image: i, fixes, hostById, imageByKey }: { image: ImageRow; fixes: ChosenPatchFix[]; hostById: Map<number, HostRow>; imageByKey: Map<string, ImageRow> }) {
   const { plan, togglePlan, setStay } = useStore()
-  const fix = fixes.find((x) => x.id === `image:${imageKey(i)}`)
-  const cleared = new Set(fix?.clears)
-  const rest = advisories(findings.filter((x) => !cleared.has(x)))
+  const key = imageKey(i)
+  const fix = fixes.find((x) => x.id === `image:${key}`)
+  const advsQuery = usePatchAdvisories({ imageKey: key, enabled: imageScanned(i) && i.total > 0 })
+  const rest = (advsQuery.data?.remaining ?? []).map(toAdvisory)
   const digest = i.digest || i.image_id
   const rows: [ReactNode, ReactNode][] = [
     ["State", <>{IMAGE_STATUS[i.status].label}<span className="block text-muted-foreground">{i.check_error || IMAGE_STATUS[i.status].help}</span></>],
@@ -375,7 +383,7 @@ function ImageDetail({ image: i, findings }: { image: ImageRow; findings: Findin
     ["First seen", <When key="seen" t={i.first_seen} />],
     ...(imageMajor(i) ? [["New major", `${imageMajor(i)}, needs a closer look`] as [ReactNode, ReactNode]] : []),
     ...(i.drift ? [["Newer build", <span key="drift" className="font-mono text-xs [overflow-wrap:anywhere]">{i.upstream_digest}</span>] as [ReactNode, ReactNode]] : []),
-    ["Findings", imageScanned(i) ? <Link key="find" className="link" to={i.hosts.length === 1 && i.hosts[0].target_id ? `/findings?target_id=${i.hosts[0].target_id}` : `/findings?view=places&q=${encodeURIComponent(i.ref || i.name)}`}>{plural(findings.length, "finding")}</Link> : "Not scanned yet"],
+    ["Findings", imageScanned(i) ? <Link key="find" className="link" to={i.hosts.length === 1 && i.hosts[0].target_id ? `/findings?target_id=${i.hosts[0].target_id}` : `/findings?view=places&q=${encodeURIComponent(i.ref || i.name)}`}>{plural(i.total, "finding")}</Link> : "Not scanned yet"],
     ...(i.update_since ? [["Newer since", <When key="since" t={i.update_since} />] as [ReactNode, ReactNode]] : []),
     ...(i.checked_at ? [["Compared", <When key="cmp" t={i.checked_at} />] as [ReactNode, ReactNode]] : []),
     [i.digest ? "Digest" : "Image ID", <span key="dig" className="font-mono text-xs [overflow-wrap:anywhere]">{digest}</span>],
@@ -383,8 +391,12 @@ function ImageDetail({ image: i, findings }: { image: ImageRow; findings: Findin
   const more = (
     <>
       <Section title="Image" end={digest && <CopyButton text={digest} label={i.digest ? "Copy digest" : "Copy ID"} variant="outline" size="sm" />}><Facts rows={rows} /></Section>
-      {rest.length > 0 && <Section title={fix ? `${rest.length} that stay open` : `${rest.length} without a fix to install`} end={<Link className="link" to={`/?view=wait&q=${encodeURIComponent(i.name)}`}>See why</Link>}><Capped vulns={rest} /></Section>}
+      {advsQuery.isPending && i.total > 0 ? (
+        <Section title="Findings"><Rows rows={3} /></Section>
+      ) : rest.length > 0 && (
+        <Section title={fix ? `${rest.length} that stay open` : `${rest.length} without a fix to install`} end={<Link className="link" to={`/?view=wait&q=${encodeURIComponent(i.name)}`}>See why</Link>}><Capped vulns={rest} /></Section>
+      )}
     </>
   )
-  return fix ? <Inspector {...fixView({ fix, chosen: plan.includes(fix.id), onTick: () => togglePlan(fix.id), onStay: (s) => setStay(fix.id, s), more })} /> : <Inspector title={<span className="[overflow-wrap:anywhere]">{i.name}</span>} note={i.tag || "no tag"}>{more}</Inspector>
+  return fix ? <Inspector {...fixView({ fix, hostById, imageByKey, chosen: plan.includes(fix.id), onTick: () => togglePlan(fix.id), onStay: (s) => setStay(fix.id, s), more })} /> : <Inspector title={<span className="[overflow-wrap:anywhere]">{i.name}</span>} note={i.tag || "no tag"}>{more}</Inspector>
 }

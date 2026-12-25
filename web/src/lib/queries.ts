@@ -1,0 +1,205 @@
+import { useMemo } from "react"
+import { keepPreviousData, queryOptions, useQuery, useSuspenseQuery } from "@tanstack/react-query"
+import {
+  api,
+  type HostRow,
+  type ImageRow,
+  type List,
+  type PatchAdvisory,
+  type PatchAdvisoriesResponse,
+  type PatchCounts,
+  type PatchFix,
+  type PatchHostCell,
+  type PatchItem,
+  type PatchPiece,
+  type PatchResponse,
+} from "@/lib/api"
+import { imageKey, imageNewest, type Advisory } from "@/lib/model"
+import { absolute, command, libraryLine, remark } from "@/lib/shell"
+import { useStore } from "@/lib/store"
+
+export const toAdvisory = (a: PatchAdvisory): Advisory => ({
+  id: a.id,
+  label: a.label,
+  title: a.title,
+  severity: a.severity,
+  cvss: a.cvss,
+  epss: a.epss,
+  epssPct: a.epss_pct,
+  risk: a.risk,
+  kev: a.kev,
+  aliases: a.aliases ?? [],
+})
+
+const uniq = <T,>(xs: T[]) => [...new Set(xs)]
+
+export const hostsQuery = queryOptions({
+  queryKey: ["hosts"] as const,
+  queryFn: ({ signal }) =>
+    api.get<List<HostRow>>("/hosts", { page: 1, size: 500, sort: "name", order: "asc" }, signal).then((r) => r.items),
+  staleTime: 30_000,
+})
+
+export const imagesQuery = queryOptions({
+  queryKey: ["images"] as const,
+  queryFn: ({ signal }) =>
+    api.get<List<ImageRow>>("/images", { page: 1, size: 500 }, signal).then((r) => r.items),
+  staleTime: 30_000,
+})
+
+export function patchQuery(params?: { hostId?: number; q?: string }) {
+  const hostId = params?.hostId ?? 0
+  const q = params?.q?.trim() ?? ""
+  return queryOptions({
+    queryKey: ["patch", hostId, q] as const,
+    queryFn: ({ signal }) =>
+      api.get<PatchResponse>(
+        "/patch",
+        { ...(hostId > 0 ? { host_id: hostId } : {}), ...(q ? { q } : {}) },
+        signal,
+      ),
+    staleTime: 30_000,
+  })
+}
+
+export function useHosts() {
+  const hosts = useSuspenseQuery(hostsQuery).data
+  const groups = useMemo(() => uniq(hosts.map((h) => h.group).filter(Boolean)).sort(), [hosts])
+  const hostById = useMemo(() => new Map(hosts.map((h) => [h.id, h])), [hosts])
+  return { hosts, groups, hostById }
+}
+
+export function useImages() {
+  const images = useSuspenseQuery(imagesQuery).data
+  const imageByKey = useMemo(() => new Map(images.map((i) => [imageKey(i), i])), [images])
+  return { images, imageByKey }
+}
+
+export function usePatch(params?: { hostId?: number; q?: string }) {
+  return useSuspenseQuery(patchQuery(params)).data
+}
+
+export function usePatchFiltered(params?: { hostId?: number; q?: string }) {
+  const base = useSuspenseQuery(patchQuery({ hostId: params?.hostId })).data
+  const q = params?.q?.trim() ?? ""
+  const filtered = useQuery({
+    ...patchQuery({ hostId: params?.hostId, q }),
+    enabled: Boolean(q),
+    placeholderData: keepPreviousData,
+  })
+  return q ? (filtered.data ?? base) : base
+}
+
+export function usePatchAdvisories(params: { id?: string; stay?: boolean; imageKey?: string; enabled?: boolean }) {
+  const id = params.id ?? ""
+  const stay = Boolean(params.stay)
+  const imgKey = params.imageKey ?? ""
+  const enabled = (params.enabled ?? true) && Boolean(id || imgKey)
+  return useQuery({
+    queryKey: ["patch-advisories", id, stay, imgKey] as const,
+    queryFn: ({ signal }) =>
+      api.get<PatchAdvisoriesResponse>(
+        "/patch/advisories",
+        imgKey ? { image_key: imgKey } : { id, ...(stay ? { stay: "true" } : {}) },
+        signal,
+      ),
+    enabled,
+    staleTime: 30_000,
+  })
+}
+
+export interface ChosenPatchFix extends PatchFix {
+  staying: boolean
+  target: string
+  activeCount: number
+  activeCounts: PatchCounts
+  activeByHost: Record<number, PatchHostCell>
+  activeKEVClears: Record<string, number>
+  activeVulnCount: number
+}
+
+export function useChosenPatchFixes(fixes: PatchFix[]): ChosenPatchFix[] {
+  const stay = useStore((s) => s.stay)
+  return useMemo(
+    () =>
+      fixes.map((f) => {
+        const staying = Boolean(f.stay) && stay.includes(f.id)
+        return {
+          ...f,
+          staying,
+          target: staying ? f.stay! : f.to,
+          activeCount: staying ? f.stay_count : f.count,
+          activeCounts: staying ? f.stay_counts : f.counts,
+          activeByHost: staying && f.stay_by_host ? f.stay_by_host : f.by_host,
+          activeKEVClears: (staying ? f.stay_kev_clears : f.kev_clears) ?? {},
+          activeVulnCount: staying ? f.stay_vuln_count : f.vuln_count,
+        }
+      }),
+    [fixes, stay],
+  )
+}
+
+export function patchLinesFor(fix: ChosenPatchFix, item: PatchItem, image?: ImageRow): string[] {
+  const version = (p: PatchPiece) => (fix.staying && p.stay ? p.stay : p.to)
+  if (fix.kind === "image" || fix.kind === "rebuild") {
+    const i = image
+    const imgName = i?.name ?? fix.name
+    const imgTag = i?.tag ?? fix.from
+    const containers = i ? uniq(i.hosts.filter((h) => h.id === item.host_id).flatMap((h) => h.containers)).join(", ") : ""
+    const newest = i ? imageNewest(i) : (fix.to !== "Newer build" && fix.to !== "Rebuild" ? fix.to : "")
+    const ref = newest ? `${imgName}:${newest}` : ""
+    if (fix.kind === "rebuild") {
+      return [remark(`Rebuild ${imgName}:${imgTag} on a current base image, then recreate its containers.`)]
+    }
+    return [
+      ref ? remark(`In the Compose file set image: ${ref}`) : remark(`${imgName}:${imgTag} has a newer build under the same tag.`),
+      remark(`Then, in the Compose folder of ${containers || imgName}:`),
+      "docker compose pull",
+      "docker compose up -d",
+    ]
+  }
+  const names = uniq(item.pieces.map((p) => p.name))
+  switch (fix.type) {
+    case "deb":
+      return [command(names, `sudo apt-get install --only-upgrade ${names.join(" ")}`)]
+    case "apk":
+      return [command(names, `sudo apk upgrade ${names.join(" ")}`)]
+    case "rpm":
+      return [command(names, `sudo dnf upgrade ${names.join(" ")}`)]
+    case "python":
+    case "npm":
+      return item.pieces.map((p) => libraryLine(fix.type, p.name, version(p), p.path))
+    case "go-module":
+      return [remark(`Update ${absolute(item.pieces[0].path)}. A newer release of it brings the fixed Go modules.`)]
+    default:
+      return item.pieces.map((p) => remark(`Replace ${absolute(p.path)} (${p.installed}) with version ${version(p)}, then restart what uses it.`))
+  }
+}
+
+export function patchRunbook(
+  fixes: ChosenPatchFix[],
+  hostById: Map<number, HostRow>,
+  imageByKey?: Map<string, ImageRow>,
+): { host: HostRow; lines: string[] }[] {
+  const by = new Map<number, { host: HostRow; apt: string[]; rest: string[] }>()
+  for (const f of fixes) {
+    const img = f.image_key ? imageByKey?.get(f.image_key) : undefined
+    for (const item of f.items) {
+      const host = hostById.get(item.host_id)
+      if (!host) continue
+      const e = by.get(host.id) ?? { host, apt: [], rest: [] }
+      for (const l of patchLinesFor(f, item, img)) {
+        ;(l.startsWith("sudo apt-get install --only-upgrade ") ? e.apt : e.rest).push(l)
+      }
+      by.set(host.id, e)
+    }
+  }
+  const head = "sudo apt-get install --only-upgrade "
+  return [...by.values()].map(({ host, apt, rest }) => ({
+    host,
+    lines: [
+      ...(apt.length ? ["sudo apt-get update", head + apt.map((l) => l.slice(head.length)).join(" ")] : []),
+      ...uniq(rest),
+    ],
+  }))
+}

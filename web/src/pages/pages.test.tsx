@@ -4,9 +4,9 @@ import userEvent from "@testing-library/user-event"
 import { Route, Routes } from "react-router"
 import { readScanner } from "@/components/scanner"
 import { Shell } from "@/components/shell"
-import { build } from "@/lib/model"
+import { build, countSeverity, imageKey, type Model } from "@/lib/model"
 import { useStore } from "@/lib/store"
-import type { FindingRow, HostRow, ImageRow, SystemInfo, VulnRow } from "@/lib/api"
+import type { FindingRow, HostRow, ImageRow, PatchHostCell, PatchResponse, SystemInfo, VulnRow } from "@/lib/api"
 import { ActivityPage } from "@/pages/activity"
 import { FindingsPage } from "@/pages/findings"
 import { HostPage } from "@/pages/host"
@@ -76,6 +76,8 @@ const IMAGE: ImageRow = {
   low: 0,
   negligible: 0,
   unknown: 0,
+  total: 1,
+  fixable: 1,
 } as ImageRow
 
 const VULNS: VulnRow[] = [
@@ -175,12 +177,117 @@ const SYSTEM = {
   queue: { queued: 0, running: 0, failed_24h: 0, rematching: 0, next_db_update: "", image_checks: 0 },
 } as unknown as SystemInfo
 
-function seededClient() {
+function patchFromModel(m: Model, hostId = 0): PatchResponse {
+  const byHostSummary: Record<number, number> = {}
+  const fixableByHost: Record<number, number> = {}
+  const waitingByHost: Record<number, number> = {}
+  const kevTotals: Record<string, number> = {}
+  for (const f of m.active) {
+    byHostSummary[f.host.id] = (byHostSummary[f.host.id] ?? 0) + 1
+    if (f.fixId) fixableByHost[f.host.id] = (fixableByHost[f.host.id] ?? 0) + 1
+    if (f.stuck) waitingByHost[f.host.id] = (waitingByHost[f.host.id] ?? 0) + 1
+    if (f.adv.kev) kevTotals[f.adv.id] = (kevTotals[f.adv.id] ?? 0) + 1
+  }
+  const cells = (fs: typeof m.active) => {
+    const out: Record<number, PatchHostCell> = {}
+    for (const [hid, list] of Map.groupBy(fs, (x) => x.host.id)) {
+      const c = countSeverity(list)
+      out[hid] = { count: list.length, critical: c.critical, kev: list.some((x) => x.adv.kev), counts: c }
+    }
+    return out
+  }
+  const kevClears = (fs: typeof m.active) => {
+    const out: Record<string, number> = {}
+    for (const f of fs) if (f.adv.kev) out[f.adv.id] = (out[f.adv.id] ?? 0) + 1
+    return out
+  }
+  const fixes = m.fixes
+    .filter((fx) => !hostId || fx.hosts.some((h) => h.id === hostId))
+    .map((fx) => ({
+      id: fx.id,
+      kind: fx.kind,
+      name: fx.name,
+      type: fx.type,
+      from: fx.from,
+      to: fx.to,
+      stay: fx.stay,
+      unconfirmed: Boolean(fx.image),
+      image_key: fx.image ? imageKey(fx.image) : undefined,
+      host_ids: fx.hosts.map((h) => h.id),
+      packages: fx.packages,
+      count: fx.findings.length,
+      stay_count: fx.stayFindings.length,
+      kev: fx.kev,
+      vuln_count: new Set(fx.findings.map((f) => f.adv.id)).size,
+      stay_vuln_count: new Set(fx.stayFindings.map((f) => f.adv.id)).size,
+      counts: fx.counts,
+      stay_counts: countSeverity(fx.stayFindings),
+      by_host: cells(fx.findings),
+      stay_by_host: fx.stay ? cells(fx.stayFindings) : undefined,
+      kev_clears: kevClears(fx.findings),
+      stay_kev_clears: fx.stay ? kevClears(fx.stayFindings) : undefined,
+      items: fx.items.map((it) => {
+        const fs = fx.findings.filter((f) => f.host.id === it.host.id && f.row.target_name === it.target)
+        return {
+          host_id: it.host.id,
+          target_id: fs[0]?.row.target_id ?? 0,
+          target: it.target,
+          count: fs.length,
+          pieces: it.pieces,
+        }
+      }),
+    }))
+  const blocks = m.blocks
+    .filter((bl) => !hostId || bl.hosts.some((h) => h.id === hostId))
+    .map((bl) => ({
+      id: bl.id,
+      reason: bl.reason,
+      name: bl.name,
+      detail: bl.detail,
+      host_ids: bl.hosts.map((h) => h.id),
+      packages: bl.packages,
+      count: bl.findings.length,
+      kev: bl.kev,
+      vuln_count: new Set(bl.findings.map((f) => f.adv.id)).size,
+      counts: bl.counts,
+      by_host: cells(bl.findings),
+      eol: bl.eol,
+    }))
+  return {
+    data_version: 1,
+    summary: {
+      active: m.active.length,
+      fixable: m.active.filter((f) => f.fixId).length,
+      waiting: m.active.filter((f) => f.stuck).length,
+      kev: Object.keys(kevTotals).length,
+      fresh_7d: 0,
+      by_host: byHostSummary,
+      fixable_by_host: fixableByHost,
+      waiting_by_host: waitingByHost,
+    },
+    kev_totals: kevTotals,
+    fixes,
+    blocks,
+    ...(hostId ? { waiting_vulns: [] } : {}),
+  }
+}
+
+function seedClientWith(hosts: HostRow[], images: ImageRow[], findings: FindingRow[], vulns: VulnRow[]) {
   const qc = createTestQueryClient()
-  qc.setQueryData(["model"], build([HOST], [IMAGE], FINDINGS, VULNS, new Map(), false))
+  qc.setQueryDefaults(["model"], { gcTime: Infinity })
+  const model = build(hosts, images, findings, vulns, new Map(), false)
+  qc.setQueryData(["model"], model)
+  qc.setQueryData(["hosts"], hosts)
+  qc.setQueryData(["images"], images)
+  qc.setQueryData(["patch", 0, ""], patchFromModel(model))
+  for (const h of hosts) qc.setQueryData(["patch", h.id, ""], patchFromModel(model, h.id))
   qc.setQueryData(["system"], SYSTEM)
   qc.setQueryData(["me"], { authenticated: true, auth_enabled: true })
-  return qc
+  return { qc, model }
+}
+
+function seededClient() {
+  return seedClientWith([HOST], [IMAGE], FINDINGS, VULNS).qc
 }
 
 function stubApi() {
@@ -199,6 +306,8 @@ function stubApi() {
           { status: 200 },
         )
       }
+      if (url.startsWith("/api/v1/patch/advisories")) return new Response(JSON.stringify({ advisories: [], remaining: [] }), { status: 200 })
+      if (url.startsWith("/api/v1/eol")) return new Response(JSON.stringify({ hosts: [], targets: [] }), { status: 200 })
       if (url.startsWith("/api/v1/trends")) return new Response("[]", { status: 200 })
       if (url.startsWith("/api/v1/triage")) return new Response(JSON.stringify({ items: [], total: 0, page: 1, size: 50 }), { status: 200 })
       if (url.startsWith("/api/v1/scans")) return new Response(JSON.stringify({ items: [], total: 0, page: 1, size: 50 }), { status: 200 })
@@ -373,10 +482,7 @@ describe("Main console pages and Shell", () => {
       total: 0,
       hosts: [{ id: 1, name: "web-01", target_id: 99, containers: ["cache"] }],
     }
-    const qc = createTestQueryClient()
-    qc.setQueryData(["model"], build([HOST], [IMAGE, img2], FINDINGS, VULNS, new Map(), false))
-    qc.setQueryData(["system"], SYSTEM)
-    qc.setQueryData(["me"], { authenticated: true, auth_enabled: true })
+    const { qc } = seedClientWith([HOST], [IMAGE, img2], FINDINGS, VULNS)
 
     renderWithProviders(<ImagesPage />, { queryClient: qc, initialEntries: ["/images"] })
     expect(screen.getAllByText("nginx").length).toBeGreaterThanOrEqual(1)
@@ -449,10 +555,7 @@ describe("Main console pages and Shell", () => {
       ip: "10.0.0.22",
       agent_version: "0.4.0",
     }
-    const qc = createTestQueryClient()
-    qc.setQueryData(["model"], build([HOST, host2], [IMAGE], FINDINGS, VULNS, new Map(), false))
-    qc.setQueryData(["system"], SYSTEM)
-    qc.setQueryData(["me"], { authenticated: true, auth_enabled: true })
+    const { qc } = seedClientWith([HOST, host2], [IMAGE], FINDINGS, VULNS)
 
     renderWithProviders(<HostsPage />, { queryClient: qc, initialEntries: ["/hosts"] })
     expect(screen.getByText("web-01")).toBeInTheDocument()
@@ -512,10 +615,7 @@ describe("Main console pages and Shell", () => {
       { ...VULNS[0], description: "Vulnerability in Python packages parser" },
       VULNS[1],
     ]
-    const qc = createTestQueryClient()
-    qc.setQueryData(["model"], build([HOST], [IMAGE], FINDINGS, vulnsWithPackagesWord, new Map(), false))
-    qc.setQueryData(["system"], SYSTEM)
-    qc.setQueryData(["me"], { authenticated: true, auth_enabled: true })
+    const { qc } = seedClientWith([HOST], [IMAGE], FINDINGS, vulnsWithPackagesWord)
 
     renderWithProviders(
       <Routes>
@@ -562,13 +662,9 @@ describe("Main console pages and Shell", () => {
     const imgA: ImageRow = { ...IMAGE, name: "app", repository: "app", tag: "1.0", ref: "app:1.0", hosts: [{ id: 1, name: "web-01", target_id: 2, containers: ["app-a"] }] }
     const imgB: ImageRow = { ...IMAGE, name: "app", repository: "app", tag: "latest", ref: "app:latest", hosts: [{ id: 1, name: "web-01", target_id: 2, containers: ["app-b"] }] }
     const sharedFinding: FindingRow = { ...FINDINGS[0], id: 901, target_id: 2, target_name: "app:1.0" }
-    const model = build([HOST], [imgA, imgB], [sharedFinding], [VULNS[0]], new Map(), false)
+    const { qc, model } = seedClientWith([HOST], [imgA, imgB], [sharedFinding], [VULNS[0]])
     expect(model.fixes).toHaveLength(2)
     useStore.setState({ plan: model.fixes.map((f) => f.id), stay: [] })
-
-    const qc = createTestQueryClient()
-    qc.setQueryData(["model"], model)
-    qc.setQueryData(["system"], SYSTEM)
 
     renderWithProviders(<PatchPage />, { queryClient: qc, initialEntries: ["/"] })
     await user.click(screen.getByRole("tab", { name: "2 ticked" }))

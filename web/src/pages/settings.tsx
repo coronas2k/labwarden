@@ -16,7 +16,8 @@ import { useAction } from "@/hooks"
 import { cn } from "@/lib/utils"
 import { agentSnippets, agentUpdateSnippet, TTL_OPTIONS } from "@/lib/agent"
 import { api, type AgentCredential, type APIToken, type CentralTarget, type Me, type SystemInfo, type Token } from "@/lib/api"
-import { modelQuery, useSystem } from "@/lib/model"
+import { useSystem } from "@/lib/model"
+import { hostsQuery } from "@/lib/queries"
 import { ago, exact, num, plural, span, until } from "@/lib/format"
 import { useSheet } from "@/lib/useSheet"
 import { Confirm } from "@/pages/host"
@@ -119,7 +120,7 @@ function Enrollment() {
   const system = useSystem()
   const tokens = useQuery({ queryKey: ["tokens"], queryFn: () => api.get<Token[]>("/tokens") })
   const creds = useQuery({ queryKey: ["credentials"], queryFn: () => api.get<AgentCredential[]>("/agent-credentials") })
-  const hostIds = useQuery({ ...modelQuery, select: (m) => new Map(m.hosts.map((h) => [h.name, h.id])) }).data
+  const hostIds = useQuery({ ...hostsQuery, select: (hs) => new Map(hs.map((h) => [h.name, h.id])) }).data
   const update = agentUpdateSnippet(system.data?.install_sha256).split("\n")
   const docker = agentSnippets({ sha256: system.data?.install_sha256 }).docker.replace(" -e LABWARDEN_TOKEN=<token>", "").split("\n")
   return (

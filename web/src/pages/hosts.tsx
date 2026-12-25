@@ -27,7 +27,8 @@ import { Button } from "@/components/ui/button"
 import { useFilters, useMedia } from "@/hooks"
 import { cn } from "@/lib/utils"
 import { api, type EOLInfo, type HostRow, type HostStatus } from "@/lib/api"
-import { agentOutdated, countSeverity, distroName, osName, useModel, useSystem, type EolOverview, type Severity } from "@/lib/model"
+import { agentOutdated, distroName, osName, useSystem, type EolOverview, type Severity } from "@/lib/model"
+import { useHosts } from "@/lib/queries"
 import { date, num, plural, span } from "@/lib/format"
 import { useSheet } from "@/lib/useSheet"
 
@@ -62,13 +63,13 @@ const KEYS = ["q", "group", "kind", "status", "eol", "agent"]
 const FACET_KEYS = ["group", "kind", "status", "eol", "agent"]
 const month = (d: string) => date(d, { month: "short", year: "numeric" })
 
-const topSeverity = (c: ReturnType<typeof countSeverity>): Severity | null => {
-  if (c.critical > 0) return "critical"
-  if (c.high > 0) return "high"
-  if (c.medium > 0) return "medium"
-  if (c.low > 0) return "low"
-  if (c.negligible > 0) return "negligible"
-  if (c.unknown > 0) return "unknown"
+const topSeverity = (h: HostRow): Severity | null => {
+  if (h.critical > 0) return "critical"
+  if (h.high > 0) return "high"
+  if (h.medium > 0) return "medium"
+  if (h.low > 0) return "low"
+  if (h.negligible > 0) return "negligible"
+  if (h.unknown > 0) return "unknown"
   return null
 }
 
@@ -89,7 +90,7 @@ export const EolText = ({ eol }: { eol?: EOLInfo }) =>
   )
 
 export function HostsPage() {
-  const { hosts, byHost } = useModel()
+  const { hosts } = useHosts()
   const addHost = useSheet("add-host")
   const system = useSystem()
   const navigate = useNavigate()
@@ -286,17 +287,15 @@ export function HostsPage() {
                   <span className="text-xs font-semibold text-foreground">
                     {name}
                     <span className="ml-1.5 font-normal text-muted-foreground">
-                      {plural(hs.length, "host")}, {plural(hs.reduce((n, h) => n + (byHost.get(h.id)?.length ?? 0), 0), "finding")}
+                      {plural(hs.length, "host")}, {plural(hs.reduce((n, h) => n + h.total, 0), "finding")}
                     </span>
                   </span>
                 </div>
               )}
               <ul className="divide-y">
                 {hs.map((h) => {
-                  const fs = byHost.get(h.id) ?? []
-                  const c = countSeverity(fs)
-                  const topSev = topSeverity(c)
-                  const kev = fs.some((x) => x.adv.kev)
+                  const topSev = topSeverity(h)
+                  const kev = (h.kev ?? 0) > 0
                   const outdated = agentOutdated(h.agent_version, serverAgent)
                   return (
                     <li
@@ -354,10 +353,10 @@ export function HostsPage() {
                         </div>
                       </div>
                       <div className="flex shrink-0 items-center gap-4 text-xs tabular-nums">
-                        <span className={cn("w-14 text-right font-medium", c.critical > 0 ? "text-critical" : "text-muted-foreground")}>
-                          {c.critical > 0 ? num(c.critical) : "—"}
+                        <span className={cn("w-14 text-right font-medium", h.critical > 0 ? "text-critical" : "text-muted-foreground")}>
+                          {h.critical > 0 ? num(h.critical) : "—"}
                         </span>
-                        <span className="w-12 text-right font-medium text-foreground">{num(fs.length)}</span>
+                        <span className="w-12 text-right font-medium text-foreground">{num(h.total)}</span>
                         <ChevronRight className="size-3.5 text-muted-foreground/50 transition-transform group-hover:translate-x-0.5 group-hover:text-foreground" aria-hidden="true" />
                       </div>
                     </li>
@@ -384,7 +383,7 @@ export function HostsPage() {
 
 // Support windows on one time axis: what has run out, what is next.
 function Support() {
-  const { hosts } = useModel()
+  const { hosts } = useHosts()
   const q = useQuery({ queryKey: ["eol"], queryFn: () => api.get<EolOverview>("/eol") })
   const all = [
     ...hosts.flatMap((h) => (h.eol?.eol_from ? [{ eol: h.eol, name: h.name }] : [])),

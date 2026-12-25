@@ -360,7 +360,7 @@ export const useModel = (): Model => useSuspenseQuery(modelQuery).data
 export const systemQuery = queryOptions({ queryKey: ["system"], queryFn: ({ signal }) => api.get<SystemInfo>("/system", undefined, signal), refetchInterval: (q) => { const s = q.state.data?.queue; return s && s.queued + s.running + s.image_checks > 0 ? 5_000 : 30_000 } })
 export const useSystem = () => useQuery(systemQuery)
 
-/** Refresh the model only when the server's data_version advances. */
+/** Refresh server-backed dashboard caches only when data_version advances. */
 export function useDataSync() {
   const qc = useQueryClient()
   const system = useSystem()
@@ -373,9 +373,10 @@ export function useDataSync() {
       return
     }
     if (version === seen.current) return
-    if (qc.isFetching({ queryKey: ["model"] }) > 0) return
     seen.current = version
-    void qc.invalidateQueries({ queryKey: ["model"] })
+    for (const key of [["hosts"], ["images"], ["patch"], ["patch-advisories"], ["eol"], ["model"]] as const) {
+      if (qc.isFetching({ queryKey: key }) === 0) void qc.invalidateQueries({ queryKey: key })
+    }
   }, [version, system.dataUpdatedAt, qc])
 }
 

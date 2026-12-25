@@ -344,7 +344,14 @@ const EXPIRY_PRESETS: [string, string][] = [
   ["custom", "Custom date"],
 ]
 
-export function DecisionForm({ vulns, onDone, suggest = "ignored", rules = [] }: { vulns: Vuln[]; onDone?: () => void; suggest?: TriageStatus; rules?: TriageRule[] }) {
+export interface DecisionVuln {
+  adv: { id: string; label: string }
+  hosts: { id: number; name: string; group: string }[]
+  findings?: { row: { target_id: number; target_name: string }; host: { name: string } }[]
+  targets?: { id: number; name: string; host_name: string }[]
+}
+
+export function DecisionForm({ vulns, onDone, suggest = "ignored", rules = [] }: { vulns: DecisionVuln[]; onDone?: () => void; suggest?: TriageStatus; rules?: TriageRule[] }) {
   const qc = useQueryClient()
   const uid = useId()
   const noteRef = useRef<HTMLTextAreaElement>(null)
@@ -365,7 +372,10 @@ export function DecisionForm({ vulns, onDone, suggest = "ignored", rules = [] }:
   const exists = rules.find((r) => keyOf(r) === scope)
   const hosts = [...new Map(vulns.flatMap((v) => v.hosts.map((h) => [h.id, h]))).values()]
   const groups = [...new Set(hosts.map((h) => h.group).filter(Boolean))]
-  const targets = [...new Map(vulns.flatMap((v) => v.findings.filter((f) => f.row.target_name !== "/").map((f) => [f.row.target_id, `${f.row.target_name} on ${f.host.name}`]))).entries()]
+  const targets = [...new Map(vulns.flatMap((v) => [
+    ...(v.findings ?? []).filter((f) => f.row.target_name !== "/").map((f) => [f.row.target_id, `${f.row.target_name} on ${f.host.name}`] as const),
+    ...(v.targets ?? []).filter((t) => t.name !== "/").map((t) => [t.id, `${t.name} on ${t.host_name}`] as const),
+  ])).entries()]
   const known = new Set(["global", ...groups.map((g) => `group:${g}`), ...hosts.map((h) => `host:${h.id}`), ...targets.map(([id]) => `target:${id}`)])
   const others = rules.filter((r) => !known.has(keyOf(r)))
   const needsReason = status === "ignored" || status === "false_positive"

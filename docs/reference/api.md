@@ -7,7 +7,7 @@ LabWarden exposes a JSON REST API under `/api/v1` plus `/healthz` and `/metrics`
 | Credential | Header / mechanism | Access scope |
 |---|---|---|
 | **Admin session** | Session cookie from `POST /api/v1/auth/login` | Full read and write access to all dashboard endpoints, settings, logs, and raw SBOM export |
-| **Read-only API token (`vxr_…`)** | `Authorization: Bearer vxr_…` | A fixed list of 21 read-only `GET /api/v1/*` endpoints (below) plus `GET /metrics` when `LABWARDEN_METRICS=bearer`. Cannot mutate state or read secrets, logs, system status, or raw SBOMs (`401`). |
+| **Read-only API token (`vxr_…`)** | `Authorization: Bearer vxr_…` | A fixed list of 23 read-only `GET /api/v1/*` endpoints (below) plus `GET /metrics` when `LABWARDEN_METRICS=bearer`. Cannot mutate state or read secrets, logs, system status, or raw SBOMs (`401`). |
 | **Enrollment token (`vxe_…`)** | `Authorization: Bearer vxe_…` | `POST /api/v1/ingest/enroll` only |
 | **Host credential (`vxa_…`)** | `Authorization: Bearer vxa_…` | `/api/v1/ingest/{run,sbom,event}` for its own bound host only (`403` for any other host) |
 
@@ -58,6 +58,8 @@ Accessible with either an **admin session** or a **read-only API token (`Authori
 | Method | Path | Query parameters | Description |
 |---|---|---|---|
 | `GET` | `/api/v1/summary` | — | Fleet-wide severity counts, KEV count, fixable count, host/target totals, and EOL summary (supports `ETag` / `If-None-Match` → `304`) |
+| `GET` | `/api/v1/patch` | `host_id`, `q` | Server-computed remediation plan (`fixes`, `blocks`, `summary`, `kev_totals`, and `waiting_vulns` when scoped to `host_id`), cached by store `data_version` (supports `ETag` / `If-None-Match` → `304`) |
+| `GET` | `/api/v1/patch/advisories` | `id`, `stay` (`true`), `image_key` | Deduplicated advisories for a Fix ID, Block ID, or container `image_key` (including `remaining` advisories for images; supports `ETag` / `If-None-Match` → `304`) |
 | `GET` | `/api/v1/trends` | `days` (default `30`) | Daily historical exposure trend |
 | `GET` | `/api/v1/eol` | — | VMs and live scan targets at `eol` or `approaching` (within 90 days), plus dataset `fetched_at`, `refresh_enabled`, and `cycles` |
 | `GET` | `/api/v1/groups` | — | Distinct host groups with summary counts |

@@ -12,7 +12,8 @@ import { toast } from "sonner"
 import { cn } from "@/lib/utils"
 import type { UseQueryResult } from "@tanstack/react-query"
 import type { HostStatus, List } from "@/lib/api"
-import { useModel, type Advisory, type Counts, type Finding, type FixKind, type Severity } from "@/lib/model"
+import type { Advisory, Counts, Finding, FixKind, Severity } from "@/lib/model"
+import { useHosts } from "@/lib/queries"
 import { ago, copy, epss, exact, num } from "@/lib/format"
 
 /** Edge-to-edge architectural planes: crisp main canvas beside a warm-stone inspector (and optional filter rail). */
@@ -453,7 +454,7 @@ export const SideSheet = ({ open, onOpenChange, title, children, side = "right" 
 )
 
 export function GroupPick({ value, onChange }: { value: string; onChange: (v: string) => void }) {
-  const { groups } = useModel()
+  const { groups } = useHosts()
   return groups.length > 1 ? <Pick label="Group" value={value || "any"} idle="any" onChange={(v) => onChange(v === "any" ? "" : v)} options={[["any", "Any group"], ...groups.map((g): [string, string] => [g, g])]} /> : null
 }
 

@@ -12,28 +12,46 @@ import { Input } from "@/components/ui/input"
 import { Label } from "@/components/ui/label"
 import { Textarea } from "@/components/ui/textarea"
 import { useAction, useFilters, useMedia, usePaged } from "@/hooks"
-import { api, type EventRow, type HostRow, type ScanRow, type TargetRow } from "@/lib/api"
-import { agentOutdated, countSeverity, distroName, imageKey, imageNewest, runbook, useChosen, useModel, useSystem, imageMajor } from "@/lib/model"
+import { api, type EventRow, type HostRow, type ImageRow, type PatchBlockReason, type PatchWaitingVuln, type ScanRow, type TargetRow } from "@/lib/api"
+import { agentOutdated, distroName, imageKey, imageMajor, imageNewest, useSystem } from "@/lib/model"
+import { patchRunbook, useChosenPatchFixes, useHosts, useImages, usePatch, type ChosenPatchFix } from "@/lib/queries"
 import { ago, date, plural, span } from "@/lib/format"
 import { useStore } from "@/lib/store"
 import { EolText } from "@/pages/hosts"
 import { IMAGE_STATUS } from "@/pages/images"
 
+const hostCounts = (h: HostRow) => ({ critical: h.critical, high: h.high, medium: h.medium, low: h.low, negligible: h.negligible, unknown: h.unknown })
+
 export function HostPage() {
   const { id } = useParams()
-  const { hosts, byHost, images } = useModel()
+  const { hosts, hostById } = useHosts()
+  const { images, imageByKey } = useImages()
   const f = useFilters({ tab: "fixes" })
   const wide = useMedia("(min-width: 1180px)")
   const h = hosts.find((x) => String(x.id) === id) ?? hosts.find((x) => x.name === id)
   if (!h) return <Workspace bodyClass="grid place-items-center"><Nothing>There is no such host. It may have been removed. <Link className="link text-foreground" to="/hosts">See all hosts</Link></Nothing></Workspace>
 
-  const findings = byHost.get(h.id) ?? []
+  return <HostView host={h} hostById={hostById} images={images} imageByKey={imageByKey} f={f} wide={wide} />
+}
+
+function HostView({ host: h, hostById, images, imageByKey, f, wide }: {
+  host: HostRow
+  hostById: Map<number, HostRow>
+  images: ImageRow[]
+  imageByKey: Map<string, ImageRow>
+  f: ReturnType<typeof useFilters>
+  wide: boolean
+}) {
+  const patch = usePatch({ hostId: h.id })
+  const fixes = useChosenPatchFixes(patch.fixes)
   const mine = images.filter((i) => i.hosts.some((x) => x.id === h.id))
   const rawTab = f.get("tab")
   const tab = rawTab === "findings" ? "fixes" : rawTab
-  const side = <Side key={h.id} host={h} />
+  const side = <Side key={h.id} host={h} fixes={fixes} hostById={hostById} imageByKey={imageByKey} />
   const to = (t: string) => `/hosts/${h.id}${t === "fixes" ? "" : `?tab=${t}`}`
-  const waiting = findings.filter((x) => x.stuck).length
+  const totalOpen = patch.summary.by_host[h.id] ?? h.total
+  const fixable = patch.summary.fixable_by_host[h.id] ?? 0
+  const waiting = patch.summary.waiting_by_host[h.id] ?? 0
 
   return (
     <Workspace
@@ -43,11 +61,11 @@ export function HostPage() {
         <Head
           back={<Link to="/hosts" className="link mb-1 inline-block text-xs text-muted-foreground hover:text-foreground">All hosts</Link>}
           title={h.name}
-          note={<span className="flex flex-wrap items-center gap-x-4"><Health health={h.status}>{h.status === "ok" ? `Reported ${ago(h.last_seen)}` : `${HEALTH[h.status]}, last report ${ago(h.last_seen)}`}</Health><span>{findings.length ? `${plural(findings.length, "open finding")}: ${sevText(countSeverity(findings))}` : "No open findings"}</span></span>}
-          end={findings.length > 0 && <Button asChild variant="outline"><Link to={`/findings?host_id=${h.id}`}>See all findings</Link></Button>}
+          note={<span className="flex flex-wrap items-center gap-x-4"><Health health={h.status}>{h.status === "ok" ? `Reported ${ago(h.last_seen)}` : `${HEALTH[h.status]}, last report ${ago(h.last_seen)}`}</Health><span>{totalOpen ? `${plural(totalOpen, "open finding")}: ${sevText(hostCounts(h))}` : "No open findings"}</span></span>}
+          end={totalOpen > 0 && <Button asChild variant="outline"><Link to={`/findings?host_id=${h.id}`}>See all findings</Link></Button>}
         >
           <Views label="About this host" items={[
-            { to: to("fixes"), label: "Fixes", count: findings.length - waiting, on: tab === "fixes" },
+            { to: to("fixes"), label: "Fixes", count: fixable, on: tab === "fixes" },
             { to: to("waiting"), label: "No fix to install", count: waiting, on: tab === "waiting" },
             ...(h.kind === "docker" || mine.length ? [{ to: to("images"), label: "Containers", count: mine.reduce((n, i) => n + (i.hosts.find((x) => x.id === h.id)?.containers.length ?? 0), 0), on: tab === "images" }] : []),
             { to: to("targets"), label: "Package lists", count: h.targets, on: tab === "targets" },
@@ -57,30 +75,29 @@ export function HostPage() {
         </Head>
       }
     >
-      {tab === "waiting" ? <WaitingHere host={h} /> : tab === "images" ? <Images host={h} /> : tab === "targets" ? <Targets host={h} /> : tab === "scans" ? <Scans host={h} /> : tab === "logs" ? <Logs host={h} /> : <Fixes host={h} />}
+      {tab === "waiting" ? <WaitingHere host={h} rows={patch.waiting_vulns ?? []} /> : tab === "images" ? <Images host={h} images={mine} /> : tab === "targets" ? <Targets host={h} /> : tab === "scans" ? <Scans host={h} /> : tab === "logs" ? <Logs host={h} /> : <Fixes host={h} fixes={fixes} />}
       {!wide && <div className="mt-6 border-t">{side}</div>}
     </Workspace>
   )
 }
 
-function Fixes({ host: h }: { host: HostRow }) {
-  const fixes = useChosen()
+function Fixes({ host: h, fixes }: { host: HostRow; fixes: ChosenPatchFix[] }) {
   const { plan, setPlan, togglePlan } = useStore()
-  const mine = fixes.filter((x) => x.hosts.some((y) => y.id === h.id))
-  const ids = mine.map((x) => x.id)
-  if (!mine.length) return <Empty icon={<CheckCheck />} title="Nothing to install here">Every fix that exists for {h.name} is in place.</Empty>
+  const ids = fixes.map((x) => x.id)
+  if (!fixes.length) return <Empty icon={<CheckCheck />} title="Nothing to install here">Every fix that exists for {h.name} is in place.</Empty>
   return (
     <>
       <div className="max-lg:overflow-x-auto">
         <table className="tbl min-w-[40rem]">
           <thead><tr><th className="w-12"><Checkbox aria-label="Select every fix" checked={ids.every((x) => plan.includes(x)) ? true : ids.some((x) => plan.includes(x)) ? "indeterminate" : false} onCheckedChange={(c) => setPlan(c === true ? [...new Set([...plan, ...ids])] : plan.filter((p) => !ids.includes(p)))} /></th><th>Fix</th><th>Installed</th><th>Upgrade to</th><SevHeads /></tr></thead>
-          <tbody>{mine.map((x) => {
-            const here = x.clears.filter((y) => y.host.id === h.id)
+          <tbody>{fixes.map((x) => {
+            const cell = x.activeByHost[h.id]
+            const counts = cell?.counts ?? { critical: 0, high: 0, medium: 0, low: 0, negligible: 0, unknown: 0 }
             return (
               <tr key={x.id}>
                 <td><Checkbox checked={plan.includes(x.id)} onCheckedChange={() => togglePlan(x.id)} aria-label={`Select ${x.name}`} /></td>
-                <td className="font-medium"><span className="flex items-center gap-1.5"><Link to={`/?q=${encodeURIComponent(x.name)}`} className="hover:underline">{x.name}</Link>{here.some((y) => y.adv.kev) && <Exploited />}</span></td>
-                <td className="text-muted-foreground [overflow-wrap:anywhere]">{x.from}</td><td className="[overflow-wrap:anywhere]">{x.target}</td><SevCells c={countSeverity(here)} />
+                <td className="font-medium"><span className="flex items-center gap-1.5"><Link to={`/?q=${encodeURIComponent(x.name)}`} className="hover:underline">{x.name}</Link>{cell?.kev && <Exploited />}</span></td>
+                <td className="text-muted-foreground [overflow-wrap:anywhere]">{x.from}</td><td className="[overflow-wrap:anywhere]">{x.target}</td><SevCells c={counts} />
               </tr>
             )
           })}</tbody>
@@ -91,34 +108,43 @@ function Fixes({ host: h }: { host: HostRow }) {
   )
 }
 
-const WHY = { eol: "System no longer supported", image: "Waiting for a newer image", waiting: "No fix released yet", wontfix: "Will not be fixed", unknown: "No information" }
-function WaitingHere({ host: h }: { host: HostRow }) {
-  const { byHost } = useModel()
-  const rows = [...Map.groupBy((byHost.get(h.id) ?? []).filter((x) => x.stuck), (x) => `${x.adv.id}\n${x.stuck}`).values()].sort((a, b) => Number(b[0].adv.kev) - Number(a[0].adv.kev) || b[0].adv.cvss - a[0].adv.cvss)
+const WHY: Record<PatchBlockReason, string> = { eol: "System no longer supported", image: "Waiting for a newer image", waiting: "No fix released yet", wontfix: "Will not be fixed", unknown: "No information" }
+function WaitingHere({ host: h, rows }: { host: HostRow; rows: PatchWaitingVuln[] }) {
   const [all, setAll] = useState(false)
   if (!rows.length) return <Empty icon={<CheckCheck />} title="Nothing is waiting">Every open finding on {h.name} has a fix you can install.</Empty>
   return (
     <>
       <table className="tbl max-md:[&_.wide]:hidden">
         <thead><tr><th>Vulnerability</th><th className="wide">Package</th><th>Severity</th><th className="wide">Why</th></tr></thead>
-        <tbody>{(all ? rows : rows.slice(0, 100)).map((xs) => { const x = xs[0]; const names = [...new Set(xs.map((y) => y.row.pkg_name))]; return <tr key={x.adv.id + x.stuck}><td className="py-2!"><Link to={`/findings/${encodeURIComponent(x.adv.id)}`} className="line-clamp-2 font-medium [overflow-wrap:anywhere] hover:underline">{x.adv.title}{x.adv.kev && <Exploited className="ml-1.5" />}</Link><span className="block text-xs text-muted-foreground">{x.adv.label}</span></td><td className="wide text-muted-foreground" title={names.join(", ")}>{names[0]}{names.length > 1 && ` +${names.length - 1}`}</td><td><SevTag s={x.adv.severity} /></td><td className="wide text-muted-foreground">{WHY[x.stuck!]}</td></tr> })}</tbody>
+        <tbody>{(all ? rows : rows.slice(0, 100)).map((x) => (
+          <tr key={x.id + x.reason}>
+            <td className="py-2!"><Link to={`/findings/${encodeURIComponent(x.id)}`} className="line-clamp-2 font-medium [overflow-wrap:anywhere] hover:underline">{x.title}{x.kev && <Exploited className="ml-1.5" />}</Link><span className="block text-xs text-muted-foreground">{x.label}</span></td>
+            <td className="wide text-muted-foreground" title={x.packages.join(", ")}>{x.packages[0]}{x.packages.length > 1 && ` +${x.packages.length - 1}`}</td>
+            <td><SevTag s={x.severity} /></td>
+            <td className="wide text-muted-foreground">{WHY[x.reason]}</td>
+          </tr>
+        ))}</tbody>
       </table>
       {!all && rows.length > 100 && <div className="p-5"><Button variant="outline" onClick={() => setAll(true)}>Show {rows.length - 100} more</Button></div>}
     </>
   )
 }
 
-function Images({ host: h }: { host: HostRow }) {
-  const { images, active } = useModel()
+function Images({ host: h, images }: { host: HostRow; images: ImageRow[] }) {
   const rows = images.flatMap((i) => { const on = i.hosts.find((x) => x.id === h.id); return on ? [{ i, on }] : [] })
   if (!rows.length) return <Empty icon={<ScanLine />} title="No running containers">The agent lists running containers at the end of each run.</Empty>
   return (
     <div className="max-lg:overflow-x-auto"><table className="tbl min-w-[44rem]">
       <thead><tr><th>Container</th><th>Image</th><th>State</th><th>Newest</th><SevHeads /></tr></thead>
-      <tbody>{rows.map(({ i, on }) => {
-        const fs = active.filter((x) => x.row.target_id === on.target_id)
-        return <tr key={imageKey(i)}><td className="font-medium [overflow-wrap:anywhere]">{on.containers.join(", ")}{fs.some((x) => x.adv.kev) && <Exploited className="ml-1.5" />}</td><td><Link to={`/images?q=${encodeURIComponent(i.name)}`} className="hover:underline">{i.name}</Link><span className="block text-xs text-muted-foreground">{i.tag || "no tag"}</span></td><td title={IMAGE_STATUS[i.status].help}>{IMAGE_STATUS[i.status].label}</td><td className="text-muted-foreground">{imageNewest(i) || (i.drift ? "newer build" : "")}{imageMajor(i) && <span className="block text-xs">{imageMajor(i)} is a new major</span>}</td>{on.target_id ? <SevCells c={countSeverity(fs)} /> : <td colSpan={4} className="n text-muted-foreground">Not scanned yet</td>}</tr>
-      })}</tbody>
+      <tbody>{rows.map(({ i, on }) => (
+        <tr key={imageKey(i)}>
+          <td className="font-medium [overflow-wrap:anywhere]">{on.containers.join(", ")}{i.kev > 0 && <Exploited className="ml-1.5" />}</td>
+          <td><Link to={`/images?q=${encodeURIComponent(i.name)}`} className="hover:underline">{i.name}</Link><span className="block text-xs text-muted-foreground">{i.tag || "no tag"}</span></td>
+          <td title={IMAGE_STATUS[i.status].help}>{IMAGE_STATUS[i.status].label}</td>
+          <td className="text-muted-foreground">{imageNewest(i) || (i.drift ? "newer build" : "")}{imageMajor(i) && <span className="block text-xs">{imageMajor(i)} is a new major</span>}</td>
+          {on.target_id ? <SevCells c={{ critical: i.critical, high: i.high, medium: i.medium, low: i.low, negligible: i.negligible, unknown: i.unknown }} /> : <td colSpan={4} className="n text-muted-foreground">Not scanned yet</td>}
+        </tr>
+      ))}</tbody>
     </table></div>
   )
 }
@@ -164,14 +190,13 @@ function Logs({ host: h }: { host: HostRow }) {
   return <Paged query={q} page={f.page} size={50} onPage={(p) => f.set({ page: String(p) })} empty={<Empty icon={<ScrollText />} title="Nothing logged">Runs, warnings and errors of this host's agent show up here.</Empty>}>{(rows) => <EventList rows={rows} host={false} onRun={(r) => navigate(`/activity/logs?run_id=${encodeURIComponent(r)}`)} />}</Paged>
 }
 
-function Side({ host: h }: { host: HostRow }) {
+function Side({ host: h, fixes, hostById, imageByKey }: { host: HostRow; fixes: ChosenPatchFix[]; hostById: Map<number, HostRow>; imageByKey: Map<string, ImageRow> }) {
   const system = useSystem()
-  const fixes = useChosen()
   const [editing, setEditing] = useState(false)
   const current = system.data?.agent_version
   const old = agentOutdated(h.agent_version, current)
   // Only this host's part of each fix.
-  const lines = runbook(fixes.flatMap((x) => { const items = x.items.filter((i) => i.host.id === h.id); return items.length ? [{ ...x, items }] : [] }))[0]?.lines ?? []
+  const lines = patchRunbook(fixes.flatMap((x) => { const items = x.items.filter((i) => i.host_id === h.id); return items.length ? [{ ...x, items }] : [] }), hostById, imageByKey)[0]?.lines ?? []
   const rows: [string, ReactNode][] = [
     ["System", <>{h.os || "Not known"}{h.eol?.eol_from && <span className={h.eol.state === "eol" ? "block font-medium text-critical" : "block text-muted-foreground"}>{h.eol.state === "eol" ? "No updates since" : "Updates until"} {date(h.eol.eol_from)}</span>}</>],
     ["Kind", KIND[h.kind] ?? h.kind],
@@ -186,7 +211,7 @@ function Side({ host: h }: { host: HostRow }) {
     <Inspector
       title="About this host"
       actions={<>
-        {h.kind !== "central" && <Confirm icon={<KeyRound />} label="Reset credential" title={`Reset the credential of ${h.name}?`} body="Its agent stops reporting until you enroll it again with a new token. The history stays." run={() => api.del(`/hosts/${h.id}/credential`)} done="Credential reset" />}
+        {h.kind !== "central" && <Confirm icon={<KeyRound />} label="Reset credential" title={`Reset the credential of ${h.name}?`} body="Its agent stops reporting until you enroll it again with a new token. The history stays." run={() => api.del(`/hosts/${h.id}/credential`)} done="Credential reset" invalidate={[["credentials"], ["hosts"]]} />}
         <Confirm danger icon={<Trash2 />} label="Remove host" title={`Remove ${h.name}?`} body="Its findings, scans and credential are deleted. The agent keeps running until you uninstall it, but its reports are refused." run={() => api.del(`/hosts/${h.id}`)} done={`${h.name} removed`} to="/hosts" />
       </>}
     >
@@ -202,10 +227,10 @@ function Side({ host: h }: { host: HostRow }) {
 }
 
 function EditForm({ host: h, onDone }: { host: HostRow; onDone: () => void }) {
-  const { groups } = useModel()
+  const { groups } = useHosts()
   const [group, setGroup] = useState(h.group)
   const [notes, setNotes] = useState(h.notes)
-  const save = useAction(() => api.patch(`/hosts/${h.id}`, { group: group.trim(), notes: notes.trim() }), "Host saved", "The host was not saved")
+  const save = useAction(() => api.patch(`/hosts/${h.id}`, { group: group.trim(), notes: notes.trim() }), "Host saved", "The host was not saved", undefined, [["hosts"], ["host", h.id]])
   return (
     <Section title="Group and notes">
       <form className="space-y-3" onSubmit={(e) => { e.preventDefault(); save.mutate(undefined, { onSuccess: onDone }) }}>

@@ -26,7 +26,8 @@ import { Button } from "@/components/ui/button"
 import { Sheet, SheetContent, SheetDescription, SheetHeader, SheetTitle } from "@/components/ui/sheet"
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip"
 import { api, type Me } from "@/lib/api"
-import { modelQuery, useDataSync } from "@/lib/model"
+import { useDataSync } from "@/lib/model"
+import { hostsQuery, patchQuery } from "@/lib/queries"
 import { useStore } from "@/lib/store"
 import { useSheet } from "@/lib/useSheet"
 
@@ -104,8 +105,8 @@ export function Shell() {
     return () => window.removeEventListener("keydown", onKey)
   }, [setCommand])
 
-  const quiet = useQuery({ ...modelQuery, select: (m) => m.hosts.filter((h) => h.status !== "ok").length }).data ?? 0
-  const fixIds = useQuery({ ...modelQuery, select: (m) => new Set(m.fixes.map((x) => x.id)) }).data
+  const quiet = useQuery({ ...hostsQuery, select: (hs) => hs.filter((h) => h.status !== "ok").length }).data ?? 0
+  const fixIds = useQuery({ ...patchQuery(), select: (p) => new Set(p.fixes.map((x) => x.id)) }).data
   const selected = fixIds ? plan.filter((id) => fixIds.has(id)).length : plan.length
   const alarm = quiet > 0 && (
     <span
