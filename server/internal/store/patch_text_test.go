@@ -17,7 +17,6 @@ var (
 	refIssueSummary = regexp.MustCompile(`(?i)^Issue summary:\s*`)
 	refSpaces       = regexp.MustCompile(`\s+`)
 	refTrailWord    = regexp.MustCompile(`\s+\S*$`)
-	refSentence     = regexp.MustCompile(`(?s)^.{11,}?[.!?](?: |$)`)
 )
 
 func refTitleOf(description, fallback string) string {
@@ -25,8 +24,15 @@ func refTitleOf(description, fallback string) string {
 	if text == "" {
 		return fallback
 	}
-	if m := refSentence.FindString(text); m != "" {
-		text = strings.TrimSuffix(strings.TrimSuffix(m, " "), ".")
+	for i := 11; i < len(text); i++ { // bytes, not characters
+		c := text[i]
+		if (c == '.' || c == '!' || c == '?') && (i+1 == len(text) || text[i+1] == ' ') {
+			if c != '.' {
+				i++
+			}
+			text = text[:i]
+			break
+		}
 	}
 	if utf8.RuneCountInString(text) <= 130 {
 		return text
@@ -52,7 +58,7 @@ func TestPatchTextMatchesReference(t *testing.T) {
 	}
 	for range 50000 {
 		desc := []string{"", "Issue summary:", "ISSUE Summary: \n"}[r.IntN(3)] +
-			join(60, "overflow", "a", "in", " ", " ", " ", "  ", "\n", "\t\r\n", "\f", "\v", ".", ". ", "! ", "?", "1.2")
+			join(60, "overflow", "é", "a", "in", " ", " ", " ", "  ", "\n", "\t\r\n", "\f", "\v", ".", ". ", "! ", "?", "1.2")
 		if got, want := patchTitleOf(desc, "CVE"), refTitleOf(desc, "CVE"); got != want {
 			t.Fatalf("patchTitleOf(%q) = %q, want %q", desc, got, want)
 		}
@@ -65,8 +71,9 @@ func TestPatchTextMatchesReference(t *testing.T) {
 			t.Fatalf("patchTrimEpoch(%q) = %q, want %q", v, got, want)
 		}
 	}
-	long := strings.Repeat("é", 131) + "\u00a0ü"
-	if got, want := patchTitleOf(long, ""), refTitleOf(long, ""); got != want {
-		t.Errorf("patchTitleOf(%q) = %q, want %q", long, got, want)
+	for _, desc := range []string{strings.Repeat("é", 131) + "\u00a0ü", "éééééé. Next sentence is long enough."} {
+		if got, want := patchTitleOf(desc, ""), refTitleOf(desc, ""); got != want {
+			t.Errorf("patchTitleOf(%q) = %q, want %q", desc, got, want)
+		}
 	}
 }
