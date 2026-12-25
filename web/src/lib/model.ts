@@ -2,12 +2,26 @@
 
 import { useEffect, useRef } from "react"
 import { queryOptions, useQuery, useQueryClient } from "@tanstack/react-query"
-import { api, type EOLInfo, type ImageRow, type SystemInfo } from "@/lib/api"
+import { api, type EOLInfo, type ImageRow, type ImageStatus, type SystemInfo } from "@/lib/api"
 
 export type Severity = "critical" | "high" | "medium" | "low" | "negligible" | "unknown"
-export const SEVERITIES: Severity[] = ["critical", "high", "medium", "low", "negligible", "unknown"]
 export type Counts = Record<Severity, number>
 export const DAY = 86_400_000
+
+export const insecure = typeof window !== "undefined" && window.location.protocol === "http:" && !["localhost", "127.0.0.1", "[::1]"].includes(window.location.hostname)
+
+const SEVERITIES: readonly Severity[] = ["critical", "high", "medium", "low", "negligible", "unknown"]
+export const topSeverity = (c: Counts): Severity | null => SEVERITIES.find((s) => c[s] > 0) ?? null
+
+export const IMAGE_STATUS: Record<ImageStatus, { label: string; help: string }> = {
+  outdated: { label: "Newer image available", help: "The tag points at a newer build, or a newer version exists" },
+  local: { label: "Built here", help: "No registry to compare with. Rebuild it to pick up newer packages" },
+  error: { label: "Check failed", help: "The registry could not be asked. The next check tries again" },
+  not_found: { label: "Not in its registry", help: "The registry does not know this image, or it needs credentials" },
+  unchecked: { label: "Not compared yet", help: "Its registry has not been asked, or is not on the server's list" },
+  pinned: { label: "Pinned to one build", help: "Started from a digest, so it stays on exactly that build" },
+  current: { label: "Up to date", help: "You run the newest build of this tag, and there is no newer version" },
+}
 
 export interface EolOverview {
   targets: { id: number; name: string; host_id: number; host_name: string; distro: string; eol: EOLInfo }[]
@@ -27,7 +41,6 @@ export interface Advisory {
 }
 
 export type Stuck = "waiting" | "wontfix" | "unknown"
-export type FixKind = "os" | "app" | "binary" | "image" | "rebuild"
 
 // Advisory text, first sentence, cleaned up for a table row.
 export function titleOf(description: string, fallback: string) {

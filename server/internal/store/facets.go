@@ -180,6 +180,11 @@ func resolveTriage(m *activeTriageMap, vulnID string, targetID, hostID int64, gr
 	return "open"
 }
 
+func (m *activeTriageMap) active(vulnID string, targetID, hostID int64, grp string) bool {
+	st := resolveTriage(m, vulnID, targetID, hostID, grp)
+	return st == "open" || st == "acknowledged"
+}
+
 func (s *Store) getFacetsSnapshot(ctx context.Context) (*facetsSnapshot, string, error) {
 	return s.facetsCache.get(ctx, s, "f", 5*time.Minute, s.computeFacetsSnapshot)
 }

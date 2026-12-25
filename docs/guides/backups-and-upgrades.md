@@ -97,7 +97,7 @@ curl -fsSLO https://raw.githubusercontent.com/coronas2k/labwarden/main/docker-co
 docker compose pull && docker compose up -d
 ```
 
-The database is migrated automatically on startup. Check the [GitHub Releases](https://github.com/coronas2k/labwarden/releases) notes before upgrading for any breaking changes.
+The database is migrated automatically on startup. Migrations are one-way: if you need to roll back to an older release, restore the pre-upgrade backup rather than running an older server against a migrated database. Check the [GitHub Releases](https://github.com/coronas2k/labwarden/releases) notes before upgrading for any breaking changes.
 
 ### 2. Verify image provenance (optional)
 

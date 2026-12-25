@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"database/sql"
+	"strconv"
 	"time"
 )
 
@@ -195,7 +196,7 @@ func (s *Store) Trends(ctx context.Context, days int) ([]DailyStat, error) {
 	s.tryRefreshDailyIfDirty(rctx)
 	cancel()
 	rows, err := s.r.QueryContext(ctx, `SELECT day, critical, high, medium, low, negligible, unknown, total, fixable, hosts, kev
-		FROM stats_daily WHERE day >= date('now', ?) ORDER BY day`, "-"+itoa(days)+" days")
+		FROM stats_daily WHERE day >= date('now', ?) ORDER BY day`, "-"+strconv.Itoa(days)+" days")
 	if err != nil {
 		return nil, err
 	}

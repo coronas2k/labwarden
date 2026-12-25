@@ -3,9 +3,9 @@ import { useState, type ReactNode } from "react"
 import { Link, useNavigate, useParams, useSearchParams } from "react-router"
 import { usePrefetchQuery, useQuery, type UseQueryResult } from "@tanstack/react-query"
 import { CheckCheck, Download, KeyRound, Pencil, ScanLine, ScrollText, Trash2 } from "lucide-react"
-import { Commands, Empty, Exploited, Facts, Failed, HEALTH, Head, Health, Inspector, KIND, Nothing, Notice, PageSkeleton, Paged, Rows, Section, SevCells, SevHeads, SevTag, Views, When, Workspace, sevText } from "@/components/parts"
+import { Confirm } from "@/components/confirm"
+import { Commands, Empty, EolText, Exploited, Facts, Failed, HEALTH, Head, Health, Inspector, KIND, Nothing, Notice, PageSkeleton, Paged, Rows, Section, SevCells, SevHeads, SevTag, Views, When, Workspace, sevText } from "@/components/parts"
 import { EventList, ScanSheet, ScanTable } from "@/components/records"
-import { AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle, AlertDialogTrigger } from "@/components/ui/alert-dialog"
 import { Button } from "@/components/ui/button"
 import { Checkbox } from "@/components/ui/checkbox"
 import { Input } from "@/components/ui/input"
@@ -13,12 +13,10 @@ import { Label } from "@/components/ui/label"
 import { Textarea } from "@/components/ui/textarea"
 import { useAction, useFilters, useMedia, usePaged } from "@/hooks"
 import { api, ApiError, type EventRow, type HostRow, type ImageRow, type PatchBlockReason, type PatchWaitingVuln, type ScanRow } from "@/lib/api"
-import { agentOutdated, distroName, imageKey, imageMajor, imageNewest, useSystem } from "@/lib/model"
+import { agentOutdated, distroName, IMAGE_STATUS, imageKey, imageMajor, imageNewest, useSystem } from "@/lib/model"
 import { hostDetailQuery, hostImagesQuery, imagesQuery, patchQuery, patchRunbook, useChosenPatchFixes, useHosts, useImages, usePatch, type ChosenPatchFix } from "@/lib/queries"
 import { ago, date, plural, span } from "@/lib/format"
 import { useStore } from "@/lib/store"
-import { EolText } from "@/pages/hosts"
-import { IMAGE_STATUS } from "@/pages/images"
 
 const hostCounts = (h: HostRow) => ({ critical: h.critical, high: h.high, medium: h.medium, low: h.low, negligible: h.negligible, unknown: h.unknown })
 
@@ -256,19 +254,5 @@ function EditForm({ host: h, onDone }: { host: HostRow; onDone: () => void }) {
         <div className="flex gap-2"><Button type="submit" disabled={save.isPending || !group.trim()}>{save.isPending ? "Saving" : "Save"}</Button><Button type="button" variant="outline" onClick={onDone}>Cancel</Button></div>
       </form>
     </Section>
-  )
-}
-
-export function Confirm({ icon, label, title, body, run, done, danger, to, quiet, invalidate }: { icon?: ReactNode; label: string; title: string; body: string; run: () => Promise<unknown>; done: string; danger?: boolean; to?: string; quiet?: boolean; invalidate?: readonly (readonly unknown[])[] }) {
-  const navigate = useNavigate()
-  const act = useAction(run, done, `${label} did not work`, to ? () => navigate(to) : undefined, invalidate)
-  return (
-    <AlertDialog>
-      <AlertDialogTrigger asChild><Button className={quiet ? "align-middle" : undefined} variant={quiet ? "ghost" : danger ? "destructive" : "outline"} size={quiet ? "sm" : "default"} disabled={act.isPending}>{icon} {label}</Button></AlertDialogTrigger>
-      <AlertDialogContent>
-        <AlertDialogHeader><AlertDialogTitle>{title}</AlertDialogTitle><AlertDialogDescription>{body}</AlertDialogDescription></AlertDialogHeader>
-        <AlertDialogFooter><AlertDialogCancel>Cancel</AlertDialogCancel><AlertDialogAction variant={danger ? "destructive" : "default"} onClick={() => act.mutate()}>{label}</AlertDialogAction></AlertDialogFooter>
-      </AlertDialogContent>
-    </AlertDialog>
   )
 }

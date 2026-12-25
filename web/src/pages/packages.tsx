@@ -31,7 +31,7 @@ import { useFilters, useMedia, usePaged } from "@/hooks"
 import { cn } from "@/lib/utils"
 import { api, qs, type PackageInventoryRow, type PackageList } from "@/lib/api"
 import { absolute } from "@/lib/shell"
-import type { Severity } from "@/lib/model"
+import { topSeverity } from "@/lib/model"
 import { useHosts } from "@/lib/queries"
 import { num, plural } from "@/lib/format"
 
@@ -47,15 +47,6 @@ const SORT_OPTIONS: [string, string][] = [
 ]
 const keyOf = (p: PackageInventoryRow) => `${p.pkg_type}|${p.name}|${p.version}|${p.purl}`
 const counts = (p: PackageInventoryRow) => ({ critical: p.critical, high: p.high, medium: p.medium, low: p.low, negligible: p.negligible, unknown: p.unknown })
-const topSeverity = (p: PackageInventoryRow): Severity | null => {
-  if (p.critical > 0) return "critical"
-  if (p.high > 0) return "high"
-  if (p.medium > 0) return "medium"
-  if (p.low > 0) return "low"
-  if (p.negligible > 0) return "negligible"
-  if (p.unknown > 0) return "unknown"
-  return null
-}
 
 export function PackagesPage() {
   const f = useFilters({ sort: "name" })

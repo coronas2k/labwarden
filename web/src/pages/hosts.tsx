@@ -1,16 +1,18 @@
 import { useMemo, useState } from "react"
 import { Link, useNavigate } from "react-router"
 import { useQuery } from "@tanstack/react-query"
-import { ChevronRight, CloudCog, Container, Server, Unplug } from "lucide-react"
+import { ChevronRight, Unplug } from "lucide-react"
 import {
   csvList,
   Empty,
+  EolText,
   Exploited,
   FilterTrigger,
   HEALTH,
   Health,
   Inspector,
   KIND,
+  KindIcon,
   Nothing,
   Pick,
   Rail,
@@ -26,8 +28,8 @@ import {
 import { Button } from "@/components/ui/button"
 import { useFilters, useMedia } from "@/hooks"
 import { cn } from "@/lib/utils"
-import { api, type EOLInfo, type HostRow, type HostStatus } from "@/lib/api"
-import { agentOutdated, distroName, osName, useSystem, type EolOverview, type Severity } from "@/lib/model"
+import { api, type HostRow, type HostStatus } from "@/lib/api"
+import { agentOutdated, distroName, osName, topSeverity, useSystem, type EolOverview } from "@/lib/model"
 import { useHosts } from "@/lib/queries"
 import { date, num, plural, span } from "@/lib/format"
 import { useSheet } from "@/lib/useSheet"
@@ -61,33 +63,8 @@ const GROUP_OPTIONS: [string, string][] = [
 const HEALTH_KEYS: HostStatus[] = ["ok", "stale", "failing"]
 const KEYS = ["q", "group", "kind", "status", "eol", "agent"]
 const FACET_KEYS = ["group", "kind", "status", "eol", "agent"]
-const month = (d: string) => date(d, { month: "short", year: "numeric" })
-
-const topSeverity = (h: HostRow): Severity | null => {
-  if (h.critical > 0) return "critical"
-  if (h.high > 0) return "high"
-  if (h.medium > 0) return "medium"
-  if (h.low > 0) return "low"
-  if (h.negligible > 0) return "negligible"
-  if (h.unknown > 0) return "unknown"
-  return null
-}
-
-const KindIcon = ({ kind }: { kind: string }) => {
-  const Icon = kind === "docker" ? Container : kind === "central" ? CloudCog : Server
-  return <Icon className="size-3.5 shrink-0 text-muted-foreground" aria-hidden="true" />
-}
 
 const sameSet = (a: string[], b: string[]) => a.length === b.length && b.every((x) => a.includes(x))
-
-export const EolText = ({ eol }: { eol?: EOLInfo }) =>
-  !eol?.eol_from ? (
-    <span className="text-muted-foreground">Not known</span>
-  ) : eol.state === "eol" ? (
-    <span className="font-medium text-critical">Ended {month(eol.eol_from)}</span>
-  ) : (
-    <span className={eol.state === "approaching" ? "font-medium text-foreground" : "text-muted-foreground"}>{month(eol.eol_from)}</span>
-  )
 
 export function HostsPage() {
   const { hosts } = useHosts()

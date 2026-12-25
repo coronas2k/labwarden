@@ -559,4 +559,43 @@ JOIN targets t ON t.latest_scan_id = f.scan_id AND t.retired_at IS NULL
 JOIN hosts h ON h.id = t.host_id
 WHERE f.is_current = 1;
 `,
+	// 18: store per-scan deduplicated counts (keyed by vuln_id, pkg_name,
+	// pkg_type, location) and distinct vulnerability count on scans so
+	// ListImages can answer single-target image groups from scans plus a small
+	// triage delta, like activeTotalsSQL does for hosts.
+	`
+ALTER TABLE scans ADD COLUMN dedup_critical INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE scans ADD COLUMN dedup_high INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE scans ADD COLUMN dedup_medium INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE scans ADD COLUMN dedup_low INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE scans ADD COLUMN dedup_negligible INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE scans ADD COLUMN dedup_unknown INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE scans ADD COLUMN dedup_total INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE scans ADD COLUMN dedup_fixable INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE scans ADD COLUMN dedup_vulns INTEGER NOT NULL DEFAULT 0;
+UPDATE scans SET
+  dedup_critical   = d.c,
+  dedup_high       = d.h,
+  dedup_medium     = d.m,
+  dedup_low        = d.l,
+  dedup_negligible = d.n,
+  dedup_unknown    = d.u,
+  dedup_total      = d.t,
+  dedup_fixable    = d.f,
+  dedup_vulns      = d.vulns
+FROM (
+  SELECT scan_id,
+    SUM(sev_rank=5) c, SUM(sev_rank=4) h, SUM(sev_rank=3) m, SUM(sev_rank=2) l,
+    SUM(sev_rank=1) n, SUM(sev_rank=0) u, COUNT(*) t, SUM(fixable) f,
+    COUNT(DISTINCT vuln_id) vulns
+  FROM (
+    SELECT scan_id, vuln_id, MAX(sev_rank) sev_rank, MAX(fix_state='fixed') fixable
+    FROM findings
+    WHERE scan_id IN (SELECT latest_scan_id FROM targets WHERE latest_scan_id IS NOT NULL)
+    GROUP BY scan_id, vuln_id, pkg_name, pkg_type, location
+  )
+  GROUP BY scan_id
+) d
+WHERE scans.id = d.scan_id;
+`,
 }

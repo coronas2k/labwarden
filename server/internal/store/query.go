@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"fmt"
+	"math"
 	"slices"
 	"strconv"
 	"strings"
@@ -43,7 +44,11 @@ func (p *Page) norm() {
 }
 
 func (p Page) limit() string {
-	return fmt.Sprintf(" LIMIT %d OFFSET %d", p.Size, (p.Page-1)*p.Size)
+	off := int64(math.MaxInt64)
+	if p.Page-1 <= math.MaxInt64/p.Size {
+		off = int64(p.Page-1) * int64(p.Size)
+	}
+	return fmt.Sprintf(" LIMIT %d OFFSET %d", p.Size, off)
 }
 
 // orderBy resolves a user-supplied sort key against a whitelist; unknown keys

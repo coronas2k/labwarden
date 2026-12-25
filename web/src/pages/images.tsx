@@ -32,21 +32,11 @@ import { Checkbox } from "@/components/ui/checkbox"
 import { useAction, useFilters, useMedia } from "@/hooks"
 import { cn } from "@/lib/utils"
 import { api, ApiError, type HostRow, type ImageRow, type ImageStatus } from "@/lib/api"
-import { imageKey, imageMajor, imageNewest, imageScanned, useSystem, type Severity } from "@/lib/model"
+import { IMAGE_STATUS, imageKey, imageMajor, imageNewest, imageScanned, topSeverity, useSystem, type Severity } from "@/lib/model"
 import { patchQuery, toAdvisory, useChosenPatchFixes, useHosts, useImages, usePatchAdvisories, type ChosenPatchFix } from "@/lib/queries"
 import { ago, num, plural } from "@/lib/format"
 import { useStore } from "@/lib/store"
-import { fixView } from "@/pages/patch"
-
-export const IMAGE_STATUS: Record<ImageStatus, { label: string; help: string }> = {
-  outdated: { label: "Newer image available", help: "The tag points at a newer build, or a newer version exists" },
-  local: { label: "Built here", help: "No registry to compare with. Rebuild it to pick up newer packages" },
-  error: { label: "Check failed", help: "The registry could not be asked. The next check tries again" },
-  not_found: { label: "Not in its registry", help: "The registry does not know this image, or it needs credentials" },
-  unchecked: { label: "Not compared yet", help: "Its registry has not been asked, or is not on the server's list" },
-  pinned: { label: "Pinned to one build", help: "Started from a digest, so it stays on exactly that build" },
-  current: { label: "Up to date", help: "You run the newest build of this tag, and there is no newer version" },
-}
+import { fixView } from "@/components/fix-inspector"
 
 type Shown = { i: ImageRow; key: string; kev: boolean; topSev: Severity | null }
 
@@ -68,16 +58,6 @@ const ORDER = Object.keys(IMAGE_STATUS) as ImageStatus[]
 const SEVS: Severity[] = ["critical", "high", "medium", "low", "negligible"]
 const KEYS = ["q", "status", "registry", "host", "severity", "exploited", "vulnerable"]
 const FACET_KEYS = ["status", "registry", "host", "severity", "exploited", "vulnerable"]
-
-const topSeverity = (i: ImageRow): Severity | null => {
-  if (i.critical > 0) return "critical"
-  if (i.high > 0) return "high"
-  if (i.medium > 0) return "medium"
-  if (i.low > 0) return "low"
-  if (i.negligible > 0) return "negligible"
-  if (i.unknown > 0) return "unknown"
-  return null
-}
 
 const hasSev = (i: ImageRow, s: string) => {
   switch (s) {

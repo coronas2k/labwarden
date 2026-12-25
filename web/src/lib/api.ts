@@ -1,11 +1,8 @@
 // Typed client for the LabWarden REST API (/api/v1).
 
 export type Severity = "Critical" | "High" | "Medium" | "Low" | "Negligible" | "Unknown"
-export const SEVERITIES: Severity[] = ["Critical", "High", "Medium", "Low", "Negligible", "Unknown"]
 export type TriageStatus = "open" | "acknowledged" | "ignored" | "false_positive"
-export const TRIAGE_STATUSES: TriageStatus[] = ["open", "acknowledged", "ignored", "false_positive"]
 export type TriageScopeKind = "global" | "group" | "host" | "target"
-export const TRIAGE_SCOPES: TriageScopeKind[] = ["global", "group", "host", "target"]
 
 export interface TriageRule {
   id: number
@@ -45,41 +42,12 @@ export interface List<T> {
   size: number
 }
 
-export interface NameCount {
-  name: string
-  count: number
-}
-
 export interface EOLInfo {
   state: "eol" | "approaching" | "ok"
   product: string
   cycle: string
   eol_from?: string
   days_left?: number
-}
-
-export interface Summary {
-  findings: Counts
-  unique: Counts
-  kev: number
-  hosts: number
-  stale_hosts: number
-  failing_hosts: number
-  targets: number
-  eol_hosts?: number
-  eol_targets?: number
-  eol_approaching_hosts?: number
-  eol_approaching_targets?: number
-  new_last_7d: number
-  scans_24h: number
-  last_scan: string
-  by_fix_state: NameCount[]
-  by_pkg_type: NameCount[]
-  by_group: NameCount[]
-  by_status: NameCount[]
-  top_vulns: { id: string; severity: Severity; risk: number; epss: number; kev: boolean; hosts: number; packages: string }[]
-  top_hosts: ({ id: number; name: string; score: number } & Counts)[]
-  top_packages: NameCount[]
 }
 
 export interface DailyStat extends Counts {

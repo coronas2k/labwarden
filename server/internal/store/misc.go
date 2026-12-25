@@ -3,12 +3,9 @@ package store
 import (
 	"context"
 	"fmt"
-	"strconv"
 	"strings"
 	"time"
 )
-
-func itoa(i int) string { return strconv.Itoa(i) }
 
 // ---- events (the Logs page) ----
 

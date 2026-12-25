@@ -96,6 +96,7 @@ func sqliteDSN(path string, readOnly bool) (string, error) {
 		q.Set("_synchronous", "NORMAL")
 		q.Set("_txlock", "immediate")
 		q.Add("_pragma", "cache_size(-16000)")
+		q.Add("_pragma", "journal_size_limit(67108864)")
 	}
 	u := url.URL{Scheme: "file", Path: filepath.ToSlash(abs), RawQuery: q.Encode()}
 	return u.String(), nil

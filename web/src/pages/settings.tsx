@@ -16,12 +16,11 @@ import { useAction } from "@/hooks"
 import { cn } from "@/lib/utils"
 import { agentSnippets, agentUpdateSnippet, TTL_OPTIONS } from "@/lib/agent"
 import { api, type AgentCredential, type APIToken, type CentralTarget, type Me, type SystemInfo, type Token } from "@/lib/api"
-import { useSystem } from "@/lib/model"
+import { Confirm } from "@/components/confirm"
+import { insecure, useSystem } from "@/lib/model"
 import { hostsQuery } from "@/lib/queries"
 import { ago, exact, num, plural, span, until } from "@/lib/format"
 import { useSheet } from "@/lib/useSheet"
-import { Confirm } from "@/pages/host"
-import { insecure } from "@/pages/login"
 
 const SECTIONS: { id: string; label: string; icon: LucideIcon; note: string; wide?: boolean; body: () => ReactNode }[] = [
   { id: "enrollment", label: "Enrollment", icon: Server, wide: true, note: "An agent uses a token once, then keeps its own credential. Revoking a token only stops new enrollments.", body: () => <Enrollment /> },
