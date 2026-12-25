@@ -1858,17 +1858,110 @@ func TestFindingsFacetsAndVulnDetailEndpoint(t *testing.T) {
 		t.Fatalf("GET /vulnerabilities?fix=fixed: status=%d count=%d", code, len(vl.Items))
 	}
 	var detail struct {
-		Vulnerability store.VulnDetail `json:"vulnerability"`
-		Affected      []store.FindingRow `json:"affected"`
-		FixIDs        []string         `json:"fix_ids"`
-		StayFixIDs    []string         `json:"stay_fix_ids"`
-		StuckCount    int              `json:"stuck_count"`
-		StuckPackages []string         `json:"stuck_packages"`
+		Vulnerability   store.VulnDetail        `json:"vulnerability"`
+		Affected        []store.FindingRow      `json:"affected"`
+		Hosts           []store.VulnScopeHost   `json:"hosts"`
+		Targets         []store.VulnScopeTarget `json:"targets"`
+		ActiveCount     int                     `json:"active_count"`
+		EffectiveStatus string                  `json:"effective_status"`
+		FixIDs          []string                `json:"fix_ids"`
+		StayFixIDs      []string                `json:"stay_fix_ids"`
+		StuckCount      int                     `json:"stuck_count"`
+		StuckPackages   []string                `json:"stuck_packages"`
 	}
 	if code := getJSON(t, c, ts.URL+"/api/v1/vulnerabilities/"+url.PathEscape(vl.Items[0].ID), &detail); code != http.StatusOK {
 		t.Fatalf("GET /vulnerabilities/%s = %d, want 200", vl.Items[0].ID, code)
 	}
-	if len(detail.Affected) == 0 || len(detail.FixIDs) == 0 {
-		t.Fatalf("expected affected and fix_ids on detail: %+v", detail)
+	if len(detail.Affected) == 0 || len(detail.FixIDs) == 0 || len(detail.Hosts) != 1 || detail.ActiveCount == 0 || detail.EffectiveStatus != "open" {
+		t.Fatalf("expected affected, hosts, active_count, effective_status, and fix_ids on detail: %+v", detail)
+	}
+
+	// GET /api/v1/vulnerabilities/scopes returns affected hosts/targets and works with a read-only vxr_ token.
+	_, rawTok, err := st.CreateAPIToken(context.Background(), "scopes-ro", 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	reqScopes, _ := http.NewRequest(http.MethodGet, ts.URL+"/api/v1/vulnerabilities/scopes?id="+url.QueryEscape(vl.Items[0].ID), nil)
+	reqScopes.Header.Set("Authorization", "Bearer "+rawTok)
+	respScopes, err := http.DefaultClient.Do(reqScopes)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var scopes store.VulnScopes
+	if err := json.NewDecoder(respScopes.Body).Decode(&scopes); err != nil {
+		respScopes.Body.Close()
+		t.Fatal(err)
+	}
+	respScopes.Body.Close()
+	if respScopes.StatusCode != http.StatusOK || len(scopes.Hosts) != 1 || scopes.Hosts[0].Name != "facet-host" {
+		t.Fatalf("GET /vulnerabilities/scopes (vxr_): status=%d scopes=%+v", respScopes.StatusCode, scopes)
+	}
+
+	// Rejects >200 IDs with 400.
+	q := url.Values{}
+	for i := 0; i < 201; i++ {
+		q.Add("id", fmt.Sprintf("CVE-2026-%04d", i))
+	}
+	if code := getJSON(t, c, ts.URL+"/api/v1/vulnerabilities/scopes?"+q.Encode(), &scopes); code != http.StatusBadRequest {
+		t.Fatalf("GET /vulnerabilities/scopes (>200 ids) = %d, want 400", code)
+	}
+}
+
+func TestETagNotStaleAfterTriageExpiry(t *testing.T) {
+	ts, st := newTestServer(t)
+	rep, err := grype.Parse(bytes.NewReader(fixture(t)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.IngestReport(context.Background(), store.IngestMeta{
+		Host: "exp-host", Kind: "vm", Group: "prod", Target: "/", RunID: "r1", Source: "agent",
+	}, rep); err != nil {
+		t.Fatal(err)
+	}
+	c := login(t, ts, testPassword)
+
+	var vl store.List[store.VulnRow]
+	if code := getJSON(t, c, ts.URL+"/api/v1/vulnerabilities?size=1", &vl); code != http.StatusOK || len(vl.Items) == 0 {
+		t.Fatalf("GET /vulnerabilities = %d, len=%d", code, len(vl.Items))
+	}
+	vid := vl.Items[0].ID
+
+	// Add a triage rule that expires in 2 seconds (UTC RFC3339 whole second).
+	expAt := time.Now().UTC().Truncate(time.Second).Add(2 * time.Second)
+	if err := st.SetTriageRule(context.Background(), vid, store.TriageScope{Scope: "global"}, "ignored", "short", expAt.Format(time.RFC3339)); err != nil {
+		t.Fatal(err)
+	}
+
+	// Fetch /summary while rule is active and record ETag.
+	resp1, err := c.Get(ts.URL + "/api/v1/summary")
+	if err != nil {
+		t.Fatal(err)
+	}
+	etag1 := resp1.Header.Get("ETag")
+	var sum1 store.Summary
+	_ = json.NewDecoder(resp1.Body).Decode(&sum1)
+	resp1.Body.Close()
+	if resp1.StatusCode != http.StatusOK || etag1 == "" {
+		t.Fatalf("initial GET /summary: status=%d etag=%q", resp1.StatusCode, etag1)
+	}
+
+	// Wait until after the rule expires.
+	time.Sleep(time.Until(expAt) + 200*time.Millisecond)
+
+	// Re-fetching with the old ETag must return 200 (not stale 304) with updated counts.
+	req2, _ := http.NewRequest(http.MethodGet, ts.URL+"/api/v1/summary", nil)
+	req2.Header.Set("If-None-Match", etag1)
+	resp2, err := c.Do(req2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var sum2 store.Summary
+	_ = json.NewDecoder(resp2.Body).Decode(&sum2)
+	resp2.Body.Close()
+	if resp2.StatusCode != http.StatusOK {
+		t.Fatalf("GET /summary after triage expiry with old ETag = %d, want 200", resp2.StatusCode)
+	}
+	if sum2.Findings.Total <= sum1.Findings.Total {
+		t.Fatalf("expected finding count to rise after triage expiry: before=%d after=%d", sum1.Findings.Total, sum2.Findings.Total)
 	}
 }

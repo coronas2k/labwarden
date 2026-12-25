@@ -15,7 +15,9 @@ import {
   type PatchItem,
   type PatchPiece,
   type PatchResponse,
+  type TargetRow,
   type VulnDetailResponse,
+  type VulnScopes,
 } from "@/lib/api"
 import { imageKey, imageNewest, type Advisory } from "@/lib/model"
 import { absolute, command, libraryLine, remark } from "@/lib/shell"
@@ -56,19 +58,71 @@ export const toAdvisory = (a: PatchAdvisory): Advisory => ({
 
 const uniq = <T,>(xs: T[]) => [...new Set(xs)]
 
+async function fetchPages<T>(
+  path: string,
+  params: Record<string, string | number | undefined>,
+  signal?: AbortSignal,
+): Promise<T[]> {
+  const size = 500
+  const all: T[] = []
+  for (let page = 1; ; page++) {
+    const r = await api.get<List<T>>(path, { ...params, page, size }, signal)
+    all.push(...r.items)
+    if (all.length >= r.total || r.items.length === 0) break
+  }
+  return all
+}
+
 export const hostsQuery = queryOptions({
   queryKey: ["hosts"] as const,
-  queryFn: ({ signal }) =>
-    api.get<List<HostRow>>("/hosts", { page: 1, size: 500, sort: "name", order: "asc" }, signal).then((r) => r.items),
+  queryFn: ({ signal }) => fetchPages<HostRow>("/hosts", { sort: "name", order: "asc" }, signal),
   staleTime: 30_000,
 })
 
+export const hostDetailQuery = (id: number) =>
+  queryOptions({
+    queryKey: ["host", id] as const,
+    queryFn: ({ signal }) => api.get<{ host: HostRow; targets: TargetRow[] }>(`/hosts/${id}`, undefined, signal),
+    retry: (n, err) => !(err instanceof ApiError && err.status === 404) && n < 2,
+    staleTime: 30_000,
+  })
+
 export const imagesQuery = queryOptions({
   queryKey: ["images"] as const,
-  queryFn: ({ signal }) =>
-    api.get<List<ImageRow>>("/images", { page: 1, size: 500 }, signal).then((r) => r.items),
+  queryFn: ({ signal }) => fetchPages<ImageRow>("/images", {}, signal),
   staleTime: 30_000,
 })
+
+export const hostImagesQuery = (hostId: number) =>
+  queryOptions({
+    queryKey: ["images", "host", hostId] as const,
+    queryFn: ({ signal }) => fetchPages<ImageRow>("/images", { host: hostId }, signal),
+    staleTime: 30_000,
+  })
+
+const SCOPE_BATCH = 100
+
+export function vulnScopesQuery(ids: string[]) {
+  const sorted = [...new Set(ids)].sort()
+  return queryOptions({
+    queryKey: ["vuln-scopes", ...sorted] as const,
+    queryFn: async ({ signal }): Promise<VulnScopes> => {
+      if (!sorted.length) return { hosts: [], targets: [] }
+      const hostMap = new Map<number, VulnScopes["hosts"][number]>()
+      const targetMap = new Map<number, VulnScopes["targets"][number]>()
+      for (let i = 0; i < sorted.length; i += SCOPE_BATCH) {
+        const res = await api.get<VulnScopes>("/vulnerabilities/scopes", { id: sorted.slice(i, i + SCOPE_BATCH) }, signal)
+        for (const h of res.hosts) hostMap.set(h.id, h)
+        for (const t of res.targets) targetMap.set(t.id, t)
+      }
+      return {
+        hosts: [...hostMap.values()].sort((a, b) => a.name.localeCompare(b.name) || a.id - b.id),
+        targets: [...targetMap.values()].sort((a, b) => a.host_name.localeCompare(b.host_name) || a.name.localeCompare(b.name) || a.id - b.id),
+      }
+    },
+    staleTime: 30_000,
+  })
+}
 
 export function patchQuery(params?: { hostId?: number; q?: string }) {
   const hostId = params?.hostId ?? 0

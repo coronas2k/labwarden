@@ -528,7 +528,7 @@ JOIN targets t ON t.latest_scan_id = f.scan_id AND t.retired_at IS NULL
 JOIN hosts h ON h.id = t.host_id
 WHERE f.is_current = 1;
 
-CREATE INDEX findings_current_sort ON findings(sev_rank DESC, risk DESC, id ASC) WHERE is_current = 1;
+CREATE INDEX findings_current_sort ON findings(kev DESC, sev_rank DESC, epss DESC, risk DESC, id ASC) WHERE is_current = 1;
 CREATE INDEX findings_current_vuln ON findings(vuln_id, sev_rank DESC, fix_state, kev, first_seen, pkg_name, scan_id) WHERE is_current = 1;
 ANALYZE;
 `,

@@ -5,7 +5,7 @@ import { CircleSlash, Hourglass, Layers, PartyPopper, PowerOff, Unplug } from "l
 import { toast } from "sonner"
 import { DecisionForm, type DecisionVuln } from "@/components/finding"
 import { HostGrid } from "@/components/grid"
-import { Capped, Chip, Commands, CopyButton, Empty, Exploited, Facts, GroupPick, Head, heat, Inspector, Nothing, Pick, Rows, Search, Section, Segments, sevText, SideSheet, Views, Workspace } from "@/components/parts"
+import { Capped, Chip, Commands, CopyButton, Empty, Exploited, Facts, Failed, GroupPick, Head, heat, Inspector, Nothing, Pick, Rows, Search, Section, Segments, sevText, SideSheet, Views, Workspace } from "@/components/parts"
 import { Button } from "@/components/ui/button"
 import { Checkbox } from "@/components/ui/checkbox"
 import { Label } from "@/components/ui/label"
@@ -14,7 +14,7 @@ import { useFilters, useMedia } from "@/hooks"
 import { cn } from "@/lib/utils"
 import type { HostRow, ImageRow, PatchBlock, PatchBlockReason, PatchHostCell, PatchSummary } from "@/lib/api"
 import { useSystem } from "@/lib/model"
-import { patchRunbook, toAdvisory, useChosenPatchFixes, useHosts, useImages, usePatchAdvisories, usePatchFiltered, type ChosenPatchFix } from "@/lib/queries"
+import { patchRunbook, toAdvisory, useChosenPatchFixes, useHosts, useImages, usePatch, usePatchAdvisories, usePatchFiltered, type ChosenPatchFix } from "@/lib/queries"
 import { ago, date, num, plural } from "@/lib/format"
 import { useStore } from "@/lib/store"
 import { useSheet } from "@/lib/useSheet"
@@ -65,7 +65,9 @@ function Fixing() {
   const { imageByKey } = useImages()
   const f = useFilters({ sort: "urgent" })
   const [q, sort, only, group] = [f.get("q"), f.get("sort"), f.get("exploited"), f.get("group")]
+  const basePatch = usePatch()
   const patch = usePatchFiltered({ q })
+  const allFixes = useChosenPatchFixes(basePatch.fixes)
   const fixes = useChosenPatchFixes(patch.fixes)
   const { plan, setPlan, togglePlan, setStay } = useStore()
   const [focus, setFocus] = useState<string>()
@@ -79,7 +81,7 @@ function Fixing() {
   const shown = fixes
     .filter((x) => (!only || x.kev > 0) && (!group || x.host_ids.some((id) => colIds.has(id))))
     .sort((SORTS[sort] ?? SORTS.urgent)[1])
-  const chosen = plan.flatMap((id) => fixes.find((x) => x.id === id) ?? [])
+  const chosen = plan.flatMap((id) => allFixes.find((x) => x.id === id) ?? [])
   const clearedByHost: Record<number, number> = {}
   let clearedTotal = 0
   const maybeByTarget = new Map<number, number>()
@@ -103,7 +105,7 @@ function Fixing() {
   let maybe = 0
   for (const n of maybeByTarget.values()) maybe += n
   const fix = shown.find((x) => x.id === focus) ?? shown[0]
-  const activeTotal = patch.summary.active
+  const activeTotal = basePatch.summary.active
   const left = Math.max(0, activeTotal - clearedTotal)
   const clear = () => f.clear(["q", "exploited", "group"])
 
@@ -113,7 +115,7 @@ function Fixing() {
     if (!plan.includes(id)) setSide("chosen")
     else if (plan.length === 1) setSide("fix")
   }
-  const still = Object.entries(patch.kev_totals).filter(([vid, total]) => (clearedKev[vid] ?? 0) < total).length
+  const still = Object.entries(basePatch.kev_totals).filter(([vid, total]) => (clearedKev[vid] ?? 0) < total).length
 
   const panel = (
     <Inspector
@@ -201,7 +203,13 @@ function FixAdvisories({ id, staying, count, unconfirmed }: { id: string; stayin
   const vulns = (q.data?.advisories ?? []).map(toAdvisory)
   return (
     <Section title={`${unconfirmed ? "May clear" : "Clears"} ${plural(q.data ? vulns.length : count, "vulnerability", "vulnerabilities")}`}>
-      {q.isPending ? <Rows rows={Math.min(count || 3, 5)} /> : <Capped vulns={vulns} />}
+      {q.isPending ? (
+        <Rows rows={Math.min(count || 3, 5)} />
+      ) : q.error || !q.data ? (
+        <Failed what="The vulnerabilities" error={q.error ?? new Error("Could not load")} onRetry={() => void q.refetch()} />
+      ) : (
+        <Capped vulns={vulns} />
+      )}
     </Section>
   )
 }
@@ -318,7 +326,13 @@ function BlockInspector({ block, hostById, deciding, onDeciding }: { block: Patc
     >
       {deciding ? (
         <Section title={`Decide on ${plural(q.data ? vulns.length : block.vuln_count, "vulnerability", "vulnerabilities")}`}>
-          {q.isPending ? <Rows rows={4} /> : <DecisionForm vulns={decisionVulns} suggest={block.reason === "waiting" ? "acknowledged" : "ignored"} onDone={() => onDeciding(false)} />}
+          {q.isPending ? (
+            <Rows rows={4} />
+          ) : q.error || !q.data ? (
+            <Failed what="The vulnerabilities" error={q.error ?? new Error("Could not load")} onRetry={() => void q.refetch()} />
+          ) : (
+            <DecisionForm vulns={decisionVulns} suggest={block.reason === "waiting" ? "acknowledged" : "ignored"} onDone={() => onDeciding(false)} />
+          )}
         </Section>
       ) : (
         <>
@@ -330,7 +344,13 @@ function BlockInspector({ block, hostById, deciding, onDeciding }: { block: Patc
             ["Open", `${plural(block.count, "finding")}: ${sevText(block.counts)}`],
           ]} />
           <Section title={plural(q.data ? vulns.length : block.vuln_count, "vulnerability", "vulnerabilities")}>
-            {q.isPending ? <Rows rows={Math.min(block.vuln_count || 3, 5)} /> : <Capped vulns={vulns} />}
+            {q.isPending ? (
+              <Rows rows={Math.min(block.vuln_count || 3, 5)} />
+            ) : q.error || !q.data ? (
+              <Failed what="The vulnerabilities" error={q.error ?? new Error("Could not load")} onRetry={() => void q.refetch()} />
+            ) : (
+              <Capped vulns={vulns} />
+            )}
           </Section>
         </>
       )}

@@ -3,9 +3,20 @@ package store
 import (
 	"context"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 )
+
+func openFacetsTestStore(t *testing.T) *Store {
+	t.Helper()
+	st, err := Open(filepath.Join(t.TempDir(), "test.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = st.Close() })
+	return st
+}
 
 func TestFindingsFacetsAndVulnParity(t *testing.T) {
 	ctx := context.Background()
@@ -134,5 +145,253 @@ func TestFindingsFacetsAndVulnParity(t *testing.T) {
 	tr, err := st.ListTriageRules(ctx, TriageFilter{}, Page{Size: 10})
 	if err != nil || len(tr.Items) != 1 || tr.Items[0].Description == "" {
 		t.Fatalf("ListTriageRules description missing: %+v, %v", tr, err)
+	}
+}
+
+func TestFindingSeveritySortPrioritizesKEVAndUsesIndex(t *testing.T) {
+	ctx := context.Background()
+	st := openFacetsTestStore(t)
+	now := time.Now().UTC().Format(time.RFC3339)
+
+	exec := func(q string, args ...any) {
+		t.Helper()
+		if _, err := st.w.ExecContext(ctx, q, args...); err != nil {
+			t.Fatalf("%s: %v", q, err)
+		}
+	}
+	exec(`INSERT INTO hosts(id, name, grp, kind, os, first_seen, last_seen) VALUES (1, 'web-01', 'prod', 'vm', 'Debian 12', ?, ?)`, now, now)
+	exec(`INSERT INTO targets(id, host_id, name, type, distro, first_seen, last_scanned, latest_scan_id) VALUES (10, 1, '/', 'directory', 'debian 12', ?, ?, 100)`, now, now)
+	exec(`INSERT INTO scans(id, target_id, host_id, run_id, source, scanned_at, received_at) VALUES (100, 10, 1, 'r1', 'agent', ?, ?)`, now, now)
+	exec(`INSERT INTO vulns(id, severity, description, aliases, cvss_score, epss, epss_pct, kev, risk, first_seen, updated_at) VALUES
+		('CVE-2026-CRIT', 'Critical', 'Non-KEV critical.', '[]', 9.8, 0.9, 0.99, 0, 99, ?, ?),
+		('CVE-2026-KEV',  'High',     'KEV high.',         '[]', 7.5, 0.4, 0.80, 1, 50, ?, ?)`, now, now, now, now)
+	exec(`INSERT INTO findings(id, scan_id, vuln_id, severity, sev_rank, pkg_name, pkg_version, pkg_type, purl, location, fix_state, fix_versions, risk, epss, kev, cvss_score, first_seen, is_current) VALUES
+		(1, 100, 'CVE-2026-CRIT', 'Critical', 5, 'pkg-a', '1.0', 'deb', '', '', 'fixed', '1.1', 99, 0.9, 0, 9.8, ?, 1),
+		(2, 100, 'CVE-2026-KEV',  'High',     4, 'pkg-b', '1.0', 'deb', '', '', 'fixed', '1.1', 50, 0.4, 1, 7.5, ?, 1)`, now, now)
+	st.bumpGen()
+
+	// Fast path (unfiltered, no active triage).
+	fast, err := st.ListFindings(ctx, FindingFilter{Status: "active"}, Page{Sort: "severity", Order: "desc", Size: 10})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(fast.Items) != 2 || fast.Items[0].VulnID != "CVE-2026-KEV" || fast.Items[1].VulnID != "CVE-2026-CRIT" {
+		t.Fatalf("fast path severity sort order = %+v, want KEV High before non-KEV Critical", fast.Items)
+	}
+
+	// Filtered path uses findingOrderBy and matches fast path ordering.
+	filtered, err := st.ListFindings(ctx, FindingFilter{Status: "active", Group: "prod"}, Page{Sort: "severity", Order: "desc", Size: 10})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(filtered.Items) != 2 || filtered.Items[0].VulnID != "CVE-2026-KEV" || filtered.Items[1].VulnID != "CVE-2026-CRIT" {
+		t.Fatalf("filtered path severity sort order = %+v, want KEV High before non-KEV Critical", filtered.Items)
+	}
+
+	// Verify EXPLAIN QUERY PLAN on findingFastSelect uses findings_current_sort without a temp B-tree.
+	rows, err := st.r.QueryContext(ctx, "EXPLAIN QUERY PLAN "+findingFastSelect+" LIMIT 25 OFFSET 0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rows.Close()
+	var plan strings.Builder
+	for rows.Next() {
+		var id, parent, notused int
+		var detail string
+		if err := rows.Scan(&id, &parent, &notused, &detail); err != nil {
+			t.Fatal(err)
+		}
+		plan.WriteString(detail)
+		plan.WriteByte('\n')
+	}
+	planText := plan.String()
+	if !strings.Contains(planText, "findings_current_sort") || strings.Contains(planText, "TEMP B-TREE") {
+		t.Fatalf("unexpected query plan for findingFastSelect:\n%s", planText)
+	}
+}
+
+func TestVulnDetailMetaAndVulnScopes(t *testing.T) {
+	ctx := context.Background()
+	st := openFacetsTestStore(t)
+	now := time.Now().UTC().Format(time.RFC3339)
+
+	exec := func(q string, args ...any) {
+		t.Helper()
+		if _, err := st.w.ExecContext(ctx, q, args...); err != nil {
+			t.Fatalf("%s: %v", q, err)
+		}
+	}
+	exec(`INSERT INTO hosts(id, name, grp, kind, os, first_seen, last_seen) VALUES
+		(1, 'web-01', 'prod', 'docker', 'Debian 12', ?, ?),
+		(2, 'db-01',  'infra', 'vm',    'Debian 12', ?, ?)`, now, now, now, now)
+	exec(`INSERT INTO targets(id, host_id, name, type, distro, first_seen, last_scanned, latest_scan_id) VALUES
+		(10, 1, '/',          'directory', 'debian 12', ?, ?, 100),
+		(11, 1, 'nginx:1.25', 'image',     'debian 12', ?, ?, 101),
+		(20, 2, '/',          'directory', 'debian 12', ?, ?, 200)`, now, now, now, now, now, now)
+	exec(`INSERT INTO scans(id, target_id, host_id, run_id, source, scanned_at, received_at) VALUES
+		(100, 10, 1, 'r1', 'agent', ?, ?),
+		(101, 11, 1, 'r1', 'agent', ?, ?),
+		(200, 20, 2, 'r1', 'agent', ?, ?)`, now, now, now, now, now, now)
+	exec(`INSERT INTO vulns(id, severity, description, aliases, cvss_score, epss, epss_pct, kev, risk, first_seen, updated_at) VALUES
+		('CVE-2026-1001', 'High', 'First flaw.',  '[]', 7.5, 0.2, 0.5, 0, 50, ?, ?),
+		('CVE-2026-1002', 'High', 'Second flaw.', '[]', 7.5, 0.2, 0.5, 0, 50, ?, ?)`, now, now, now, now)
+	exec(`INSERT INTO findings(id, scan_id, vuln_id, severity, sev_rank, pkg_name, pkg_version, pkg_type, purl, location, fix_state, fix_versions, risk, epss, kev, cvss_score, first_seen, is_current) VALUES
+		(1, 100, 'CVE-2026-1001', 'High', 4, 'openssl', '3.0', 'deb', '', '', 'not-fixed', '', 50, 0.2, 0, 7.5, ?, 1),
+		(2, 101, 'CVE-2026-1001', 'High', 4, 'nginx',   '1.25', 'deb', '', '', 'not-fixed', '', 50, 0.2, 0, 7.5, ?, 1),
+		(3, 200, 'CVE-2026-1002', 'High', 4, 'curl',    '7.88', 'deb', '', '', 'not-fixed', '', 50, 0.2, 0, 7.5, ?, 1)`, now, now, now)
+	st.bumpGen()
+
+	// Host-scoped acknowledged rule covers all current findings of CVE-2026-1001 without touching global status.
+	if err := st.SetTriageRule(ctx, "CVE-2026-1001", TriageScope{Scope: "host", HostID: 1}, "acknowledged", "watching", ""); err != nil {
+		t.Fatal(err)
+	}
+	meta, err := st.VulnDetailMeta(ctx, "CVE-2026-1001", "open")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if meta.EffectiveStatus != "acknowledged" || meta.ActiveCount != 2 {
+		t.Fatalf("VulnDetailMeta = %+v, want EffectiveStatus=acknowledged ActiveCount=2", meta)
+	}
+	if len(meta.Hosts) != 1 || meta.Hosts[0].ID != 1 || len(meta.Targets) != 1 || meta.Targets[0].Name != "nginx:1.25" {
+		t.Fatalf("VulnDetailMeta scopes = hosts:%+v targets:%+v", meta.Hosts, meta.Targets)
+	}
+
+	// VulnScopes aggregates across multiple vulnerabilities and rejects >200 IDs.
+	scopes, err := st.VulnScopes(ctx, []string{"CVE-2026-1001", "CVE-2026-1002", "CVE-2026-1001"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(scopes.Hosts) != 2 || len(scopes.Targets) != 1 || scopes.Targets[0].ID != 11 {
+		t.Fatalf("VulnScopes = %+v, want 2 hosts and 1 non-root target", scopes)
+	}
+	tooMany := make([]string, maxScopeVulnIDs+1)
+	for i := range tooMany {
+		tooMany[i] = "CVE-2026-" + string(rune('A'+i/26)) + string(rune('A'+i%26)) + string(rune('0'+i%10))
+	}
+	if _, err := st.VulnScopes(ctx, tooMany); err == nil {
+		t.Fatal("expected error for >200 vuln IDs")
+	}
+}
+
+func TestScanDiffUnavailableForRetiredAndPruned(t *testing.T) {
+	ctx := context.Background()
+	st := openFacetsTestStore(t)
+	t1 := time.Now().UTC().Add(-2 * time.Hour).Format(time.RFC3339)
+	t2 := time.Now().UTC().Add(-1 * time.Hour).Format(time.RFC3339)
+
+	exec := func(q string, args ...any) {
+		t.Helper()
+		if _, err := st.w.ExecContext(ctx, q, args...); err != nil {
+			t.Fatalf("%s: %v", q, err)
+		}
+	}
+	exec(`INSERT INTO hosts(id, name, grp, kind, os, first_seen, last_seen) VALUES (1, 'web-01', 'prod', 'vm', 'Debian 12', ?, ?)`, t1, t2)
+	exec(`INSERT INTO targets(id, host_id, name, type, distro, first_seen, last_scanned, latest_scan_id, retired_at) VALUES
+		(10, 1, 'retired-app', 'image', 'debian 12', ?, ?, 102, ?),
+		(20, 1, 'revived-app', 'image', 'debian 12', ?, ?, 202, NULL)`, t1, t2, t2, t1, t2)
+	exec(`INSERT INTO scans(id, target_id, host_id, run_id, source, scanned_at, received_at, total) VALUES
+		(101, 10, 1, 'r1', 'agent', ?, ?, 1),
+		(102, 10, 1, 'r2', 'agent', ?, ?, 1),
+		(201, 20, 1, 'r1', 'agent', ?, ?, 1),
+		(202, 20, 1, 'r2', 'agent', ?, ?, 1)`, t1, t1, t2, t2, t1, t1, t2, t2)
+	exec(`INSERT INTO vulns(id, severity, description, aliases, cvss_score, epss, epss_pct, kev, risk, first_seen, updated_at) VALUES
+		('CVE-2026-5001', 'High', 'Test flaw.', '[]', 7.5, 0.2, 0.5, 0, 50, ?, ?)`, t1, t2)
+	// Retired target has findings retained on latest scan, but target is retired.
+	exec(`INSERT INTO findings(id, scan_id, vuln_id, severity, sev_rank, pkg_name, pkg_version, pkg_type, purl, location, fix_state, fix_versions, risk, epss, kev, cvss_score, first_seen, is_current) VALUES
+		(1, 102, 'CVE-2026-5001', 'High', 4, 'openssl', '3.0', 'deb', '', '', 'fixed', '3.1', 50, 0.2, 0, 7.5, ?, 0),
+		(2, 202, 'CVE-2026-5001', 'High', 4, 'openssl', '3.0', 'deb', '', '', 'fixed', '3.1', 50, 0.2, 0, 7.5, ?, 1)`, t2, t2)
+	// Notice scan 201 has total=1 in scans, but 0 rows in findings (pruned while retired).
+
+	dRetired, err := st.ScanDiff(ctx, 102)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if dRetired.Available || dRetired.Reason == "" {
+		t.Fatalf("ScanDiff on retired target = %+v, want Available=false with reason", dRetired)
+	}
+
+	dRevived, err := st.ScanDiff(ctx, 202)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if dRevived.Available || dRevived.Reason == "" {
+		t.Fatalf("ScanDiff on revived target with pruned previous scan = %+v, want Available=false with reason", dRevived)
+	}
+}
+
+func TestSyncDataVersionAdvancesOnTimeTransitions(t *testing.T) {
+	ctx := context.Background()
+	st := openFacetsTestStore(t)
+	now := time.Now().UTC()
+	recent := now.Add(-10 * time.Minute).Format(time.RFC3339)
+
+	exec := func(q string, args ...any) {
+		t.Helper()
+		if _, err := st.w.ExecContext(ctx, q, args...); err != nil {
+			t.Fatalf("%s: %v", q, err)
+		}
+	}
+	exec(`INSERT INTO hosts(id, name, grp, kind, os, first_seen, last_seen, interval_sec) VALUES (1, 'web-01', 'prod', 'vm', 'Debian 12', ?, ?, 3600)`, recent, recent)
+	exec(`INSERT INTO targets(id, host_id, name, type, distro, first_seen, last_scanned, latest_scan_id) VALUES (10, 1, '/', 'directory', 'debian 12', ?, ?, 100)`, recent, recent)
+	exec(`INSERT INTO scans(id, target_id, host_id, run_id, source, scanned_at, received_at) VALUES (100, 10, 1, 'r1', 'agent', ?, ?)`, recent, recent)
+	exec(`INSERT INTO vulns(id, severity, description, aliases, cvss_score, epss, epss_pct, kev, risk, first_seen, updated_at) VALUES ('CVE-2026-9001', 'High', 'Expiring triage test.', '[]', 7.5, 0.2, 0.5, 0, 50, ?, ?)`, recent, recent)
+	exec(`INSERT INTO findings(id, scan_id, vuln_id, severity, sev_rank, pkg_name, pkg_version, pkg_type, purl, location, fix_state, fix_versions, risk, epss, kev, cvss_score, first_seen, is_current) VALUES (1, 100, 'CVE-2026-9001', 'High', 4, 'openssl', '3.0', 'deb', '', '', 'fixed', '3.1', 50, 0.2, 0, 7.5, ?, 1)`, recent)
+	st.bumpGen()
+
+	expAt := now.Add(30 * time.Minute).UTC().Truncate(time.Second)
+	if err := st.SetTriageRule(ctx, "CVE-2026-9001", TriageScope{Scope: "global"}, "ignored", "temp", expAt.Format(time.RFC3339)); err != nil {
+		t.Fatal(err)
+	}
+
+	// Prime caches and verify deadline tracks the triage rule expiry.
+	v1 := st.SyncDataVersion(ctx)
+	if _, err := st.Summary(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.Patch(ctx, 0, ""); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.FindingsFacets(ctx, "active"); err != nil {
+		t.Fatal(err)
+	}
+	st.deadlineMu.Lock()
+	gotDeadline := st.nextDeadline
+	st.deadlineMu.Unlock()
+	if !gotDeadline.Equal(expAt) {
+		t.Fatalf("nextDeadline = %v, want triage expiry %v", gotDeadline, expAt)
+	}
+	if st.SummaryETag(ctx) == "" || st.PatchETag(ctx) == "" || st.FacetsETag(ctx) == "" {
+		t.Fatal("expected non-empty ETags while caches are fresh")
+	}
+
+	// Simulate the triage rule expiring: update DB row into the past and mark deadline elapsed.
+	exec(`UPDATE triage_rules SET expires_at = strftime('%Y-%m-%dT%H:%M:%SZ','now','-1 second') WHERE vuln_id = 'CVE-2026-9001'`)
+	st.deadlineMu.Lock()
+	st.nextDeadline = time.Now().UTC().Add(-time.Second)
+	st.deadlineMu.Unlock()
+
+	v2 := st.SyncDataVersion(ctx)
+	if v2 <= v1 {
+		t.Fatalf("SyncDataVersion after expiry = %d, want > %d", v2, v1)
+	}
+	if st.SummaryETag(ctx) != "" || st.PatchETag(ctx) != "" || st.FacetsETag(ctx) != "" {
+		t.Fatalf("expected cold ETags after time-based generation advance: summary=%q patch=%q facets=%q",
+			st.SummaryETag(ctx), st.PatchETag(ctx), st.FacetsETag(ctx))
+	}
+	sum, err := st.Summary(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if sum.Findings.Total != 1 {
+		t.Fatalf("Summary after triage expiry = %d findings, want 1", sum.Findings.Total)
+	}
+
+	// Now nextDeadline should track the host staleness transition (last_seen + 2.5*3600s + 1s).
+	wantStale := now.Add(-10*time.Minute).UTC().Truncate(time.Second).Add(time.Duration(3600*2.5)*time.Second + time.Second)
+	st.deadlineMu.Lock()
+	gotStale := st.nextDeadline
+	st.deadlineMu.Unlock()
+	if !gotStale.Equal(wantStale) {
+		t.Fatalf("nextDeadline after triage expiry = %v, want host staleness %v", gotStale, wantStale)
 	}
 }

@@ -50,10 +50,13 @@ export const splitList = (raw: string): string[] => {
   return raw.split(",").map((s) => s.trim()).filter(Boolean)
 }
 
-export const imageKey = (i: Pick<ImageRow, "name" | "tag" | "digest">) => `${i.name}\0${i.tag}\0${i.digest}`
-export const imageNewest = (i: Pick<ImageRow, "newest_tag" | "newest_in_major">) => i.newest_tag || i.newest_in_major || ""
-export const imageMajor = (i: Pick<ImageRow, "newest_tag" | "newest_in_major">) => Boolean(i.newest_tag && i.newest_in_major && i.newest_tag !== i.newest_in_major)
-export const imageScanned = (i: Pick<ImageRow, "target_id">) => i.target_id > 0
+export const imageKey = (i: Pick<ImageRow, "repository" | "tag" | "pinned_digest" | "digest" | "image_id">) =>
+  `${i.repository}|${i.tag}|${i.pinned_digest}|${i.digest || i.image_id}`
+export const imageNewest = (i: Pick<ImageRow, "newest_tag" | "newest_in_major">) => i.newest_in_major || i.newest_tag || ""
+export const imageMajor = (i: Pick<ImageRow, "newest_tag" | "newest_in_major">) =>
+  i.newest_in_major && i.newest_tag && i.newest_tag !== i.newest_in_major ? i.newest_tag : ""
+export const imageScanned = (i: Pick<ImageRow, "total" | "target_id" | "hosts">) =>
+  i.total > 0 || i.target_id > 0 || i.hosts.some((h) => Boolean(h.target_id))
 
 const DISTRO_NAME: Record<string, string> = {
   debian: "Debian",
@@ -100,7 +103,7 @@ export function useDataSync() {
   useEffect(() => {
     if (version === undefined) return
     if (prev.current !== undefined && prev.current !== version) {
-      for (const key of [["hosts"], ["images"], ["patch"], ["patch-advisories"], ["eol"], ["findings"], ["findings-facets"], ["vuln"], ["page"]] as const) {
+      for (const key of [["hosts"], ["host"], ["images"], ["patch"], ["patch-advisories"], ["eol"], ["findings"], ["findings-facets"], ["vuln"], ["vuln-scopes"], ["page"]] as const) {
         void qc.invalidateQueries({ queryKey: key })
       }
     }

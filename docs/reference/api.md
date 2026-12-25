@@ -7,7 +7,7 @@ LabWarden exposes a JSON REST API under `/api/v1` plus `/healthz` and `/metrics`
 | Credential | Header / mechanism | Access scope |
 |---|---|---|
 | **Admin session** | Session cookie from `POST /api/v1/auth/login` | Full read and write access to all dashboard endpoints, settings, logs, and raw SBOM export |
-| **Read-only API token (`vxr_…`)** | `Authorization: Bearer vxr_…` | A fixed list of 24 read-only `GET /api/v1/*` endpoints (below) plus `GET /metrics` when `LABWARDEN_METRICS=bearer`. Cannot mutate state or read secrets, logs, system status, or raw SBOMs (`401`). |
+| **Read-only API token (`vxr_…`)** | `Authorization: Bearer vxr_…` | A fixed list of 25 read-only `GET /api/v1/*` endpoints (below) plus `GET /metrics` when `LABWARDEN_METRICS=bearer`. Cannot mutate state or read secrets, logs, system status, or raw SBOMs (`401`). |
 | **Enrollment token (`vxe_…`)** | `Authorization: Bearer vxe_…` | `POST /api/v1/ingest/enroll` only |
 | **Host credential (`vxa_…`)** | `Authorization: Bearer vxa_…` | `/api/v1/ingest/{run,sbom,event}` for its own bound host only (`403` for any other host) |
 
@@ -69,7 +69,8 @@ Accessible with either an **admin session** or a **read-only API token (`Authori
 | Method | Path | Query parameters | Description |
 |---|---|---|---|
 | `GET` | `/api/v1/vulnerabilities` | Finding filters + pagination | Aggregated vulnerabilities (one row per CVE/GHSA) |
-| `GET` | `/api/v1/vulnerabilities/{id}` | — | Vulnerability metadata (`CVSS`, `EPSS`, references, CWEs), up to 500 affected instances, matching triage rules, and cached remediation `fix_ids` / `stay_fix_ids` / `stuck_count` |
+| `GET` | `/api/v1/vulnerabilities/scopes` | `id` (repeated or comma-separated, up to 200) | Deduplicated affected `hosts` and non-root `targets` across the requested vulnerabilities, for bulk triage scope selection |
+| `GET` | `/api/v1/vulnerabilities/{id}` | — | Vulnerability metadata (`CVSS`, `EPSS`, references, CWEs), up to 500 affected instances, complete affected `hosts` / `targets`, `active_count`, `effective_status`, matching triage rules, and cached remediation `fix_ids` / `stay_fix_ids` / `stuck_count` |
 | `GET` | `/api/v1/vulnerabilities/export.csv` | Finding filters | Streams matching findings as `text/csv` (`labwarden-findings.csv`) with spreadsheet formula neutralization |
 | `GET` | `/api/v1/findings` | Finding filters + pagination | Individual finding instances (package on target) |
 | `GET` | `/api/v1/findings/facets` | `status` (default `active`) | Generation-cached Findings filter rail counts: active smart queues (`needs`, `kev`, `fresh_7d`, `fixable`, `no_fix`) and status-scoped distinct-vulnerability facets (`severity`, `fix_state`, `pkg_type`, `group`; supports `ETag` / `If-None-Match` → `304`) |

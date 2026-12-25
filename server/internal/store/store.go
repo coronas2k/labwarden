@@ -26,6 +26,9 @@ type Store struct {
 	dailyMu       sync.Mutex
 	notifyEnabled atomic.Bool
 	gen           atomic.Uint64
+	deadlineMu    sync.Mutex
+	deadlineGen   uint64
+	nextDeadline  time.Time
 	summaryCache  cached[*Summary]
 	patchCache    cached[*patchSnapshot]
 	facetsCache   cached[*facetsSnapshot]

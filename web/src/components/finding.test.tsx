@@ -289,4 +289,109 @@ describe("DecisionForm and RemoveRule", () => {
     expect(screen.getByLabelText("Ends on")).toBeInTheDocument()
     expect(screen.getByText(/CWE-502/)).toBeInTheDocument()
   })
+
+  it("uses effective_status, active_count (including acknowledged), and unbounded hosts/targets in FindingDetail", async () => {
+    const user = userEvent.setup()
+    vi.stubGlobal(
+      "fetch",
+      vi.fn().mockImplementation(async (url: string) => {
+        if (url === "/api/v1/vulnerabilities/CVE-2026-2222") {
+          return new Response(
+            JSON.stringify({
+              vulnerability: {
+                id: "CVE-2026-2222",
+                severity: "High",
+                description: "Host-scoped acknowledged issue.",
+                data_source: "",
+                namespace: "nvd:cpe",
+                urls: "",
+                cvss: 7.5,
+                cvss_vector: "",
+                epss: 0.1,
+                epss_pct: 0.5,
+                kev: false,
+                cwes: "",
+                aliases: "",
+                risk: 50,
+                first_seen: "2026-01-01T00:00:00Z",
+                updated_at: "2026-01-02T00:00:00Z",
+                status: "open",
+                note: "",
+                expires_at: "",
+              },
+              // Affected slice only contains host 1 with acknowledged status,
+              // while server metadata reports both hosts and a non-root container target.
+              affected: [
+                {
+                  id: 1,
+                  vuln_id: "CVE-2026-2222",
+                  severity: "High",
+                  pkg_name: "openssl",
+                  pkg_version: "3.0.11",
+                  pkg_type: "deb",
+                  purl: "",
+                  location: "/var/lib/dpkg/status",
+                  fix_state: "not-fixed",
+                  fix_versions: "",
+                  risk: 50,
+                  epss: 0.1,
+                  kev: false,
+                  cvss: 7.5,
+                  first_seen: "2026-01-01T00:00:00Z",
+                  target_id: 10,
+                  target_name: "/",
+                  host_id: 1,
+                  host_name: "web-01",
+                  group: "prod",
+                  status: "acknowledged",
+                },
+              ],
+              affected_total: 2,
+              hosts: [
+                { id: 1, name: "web-01", group: "prod" },
+                { id: 2, name: "web-02", group: "prod" },
+              ],
+              targets: [{ id: 22, name: "nginx:1.25", host_name: "web-02" }],
+              active_count: 2,
+              effective_status: "acknowledged",
+              triage_rules: [],
+              stuck_count: 2,
+              stuck_packages: ["openssl"],
+            }),
+            { status: 200 },
+          )
+        }
+        if (url === "/api/v1/patch") return new Response(JSON.stringify(EMPTY_PATCH), { status: 200 })
+        return new Response(JSON.stringify({ items: [], total: 0, page: 1, size: 500 }), { status: 200 })
+      }),
+    )
+    const h1 = { id: 1, name: "web-01", group: "prod", status: "ok", kind: "vm", os: "Debian 12", arch: "amd64", ip: "10.0.0.1", agent_version: "0.6.0", notes: "", first_seen: "", last_seen: "", interval_sec: 3600, last_run_status: "ok", targets: 1, score: 10, critical: 0, high: 1, medium: 0, low: 0, negligible: 0, unknown: 0, total: 1, fixable: 0 } as HostRow
+    const h2 = { ...h1, id: 2, name: "web-02" } as HostRow
+    const qc = createTestQueryClient()
+    qc.setQueryData(["hosts"], [h1, h2])
+    qc.setQueryData(["patch", 0, ""], EMPTY_PATCH)
+
+    renderWithProviders(<FindingDetail id="CVE-2026-2222" />, { queryClient: qc })
+    // Exposure uses complete `hosts` (2/2 = 100%) rather than the capped `affected` slice (1/2 = 50%).
+    expect(await screen.findByText("100%")).toBeInTheDocument()
+    // Effective status badge reflects host-scoped rule ("Acknowledged"), not global "Open".
+    expect(screen.getAllByText("Acknowledged").length).toBeGreaterThanOrEqual(2)
+    // "See why" link stays visible when findings are acknowledged (active_count > 0).
+    expect(screen.getByRole("link", { name: "See why" })).toBeInTheDocument()
+    // Scope selector includes target beyond the affected slice.
+    const scopeTrigger = screen.getByRole("combobox", { name: "Applies to" })
+    scopeTrigger.focus()
+    await user.keyboard("{ArrowDown}")
+    expect(await screen.findByRole("option", { name: "Only nginx:1.25 on web-02" })).toBeInTheDocument()
+  })
+
+  it("disables Save decision when DecisionForm receives no vulnerabilities", async () => {
+    const fetchMock = vi.fn()
+    vi.stubGlobal("fetch", fetchMock)
+    const qc = createTestQueryClient()
+    renderWithProviders(<DecisionForm vulns={[]} suggest="acknowledged" />, { queryClient: qc })
+    const btn = screen.getByRole("button", { name: "Save decision" })
+    expect(btn).toBeDisabled()
+    expect(fetchMock).not.toHaveBeenCalled()
+  })
 })

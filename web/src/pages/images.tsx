@@ -9,6 +9,7 @@ import {
   Empty,
   Exploited,
   Facts,
+  Failed,
   FilterTrigger,
   Inspector,
   Nothing,
@@ -391,8 +392,10 @@ function ImageDetail({ image: i, fixes, hostById, imageByKey }: { image: ImageRo
   const more = (
     <>
       <Section title="Image" end={digest && <CopyButton text={digest} label={i.digest ? "Copy digest" : "Copy ID"} variant="outline" size="sm" />}><Facts rows={rows} /></Section>
-      {advsQuery.isPending && i.total > 0 ? (
+      {advsQuery.isPending && imageScanned(i) && i.total > 0 ? (
         <Section title="Findings"><Rows rows={3} /></Section>
+      ) : advsQuery.error ? (
+        <Section title="Findings"><Failed what="The vulnerabilities" error={advsQuery.error} onRetry={() => void advsQuery.refetch()} /></Section>
       ) : rest.length > 0 && (
         <Section title={fix ? `${rest.length} that stay open` : `${rest.length} without a fix to install`} end={<Link className="link" to={`/?view=wait&q=${encodeURIComponent(i.name)}`}>See why</Link>}><Capped vulns={rest} /></Section>
       )}

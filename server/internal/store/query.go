@@ -344,7 +344,7 @@ type FindingRow struct {
 }
 
 var findingSorts = map[string]string{
-	"severity":   "cf.sev_rank",
+	"severity":   "(cf.kev*10 + cf.sev_rank)",
 	"vuln_id":    "cf.vuln_id",
 	"id":         "cf.vuln_id",
 	"package":    "cf.pkg_name",
@@ -357,6 +357,16 @@ var findingSorts = map[string]string{
 	"target":     "cf.target_name",
 	"first_seen": "cf.first_seen",
 	"seen":       "cf.first_seen",
+}
+
+func findingOrderBy(p Page) string {
+	if p.Sort == "" || p.Sort == "severity" {
+		if p.Order == "asc" {
+			return " ORDER BY cf.kev ASC, cf.sev_rank ASC, cf.epss ASC, cf.risk ASC, cf.id ASC"
+		}
+		return " ORDER BY cf.kev DESC, cf.sev_rank DESC, cf.epss DESC, cf.risk DESC, cf.id ASC"
+	}
+	return p.orderBy(findingSorts, "severity", "cf.kev DESC, cf.sev_rank DESC, cf.epss DESC, cf.risk DESC, cf.id")
 }
 
 func findingsFromView(view string, f FindingFilter, w *where) string {
@@ -377,7 +387,7 @@ const findingFastSelect = `SELECT f.id, f.vuln_id, f.severity, f.pkg_name, f.pkg
 	CROSS JOIN targets t ON t.latest_scan_id = f.scan_id AND t.retired_at IS NULL
 	CROSS JOIN hosts h ON h.id = t.host_id
 	WHERE f.is_current = 1
-	ORDER BY f.sev_rank DESC, f.risk DESC, f.id ASC`
+	ORDER BY f.kev DESC, f.sev_rank DESC, f.epss DESC, f.risk DESC, f.id ASC`
 
 func scanFinding(rows *sql.Rows) (FindingRow, error) {
 	var r FindingRow
@@ -422,7 +432,7 @@ func (s *Store) ListFindings(ctx context.Context, f FindingFilter, p Page) (*Lis
 	if !triaged && len(w.conds) == 0 && (p.Sort == "" || p.Sort == "severity") && p.Order == "desc" {
 		query = findingFastSelect + p.limit()
 	} else {
-		query = findingSelectCols + base + p.orderBy(findingSorts, "severity", "cf.risk DESC, cf.id") + p.limit()
+		query = findingSelectCols + base + findingOrderBy(p) + p.limit()
 	}
 	rows, err := tx.QueryContext(ctx, query, w.args...)
 	if err != nil {
@@ -508,7 +518,7 @@ func (s *Store) StreamFindings(ctx context.Context, f FindingFilter, p Page, fn 
 	var w where
 	f.applyFor(&w, triaged)
 	base := findingsFromView(cfView(triaged), f, &w)
-	rows, err := tx.QueryContext(ctx, findingSelectCols+base+p.orderBy(findingSorts, "severity", "cf.risk DESC, cf.id"), w.args...)
+	rows, err := tx.QueryContext(ctx, findingSelectCols+base+findingOrderBy(p), w.args...)
 	if err != nil {
 		return err
 	}
@@ -607,3 +617,146 @@ func (s *Store) getVulnByID(ctx context.Context, id string) (*VulnDetail, error)
 }
 
 var TriageStatuses = map[string]bool{"open": true, "acknowledged": true, "ignored": true, "false_positive": true}
+
+// VulnScopeHost identifies an affected host for triage scope selection and exposure calculation.
+type VulnScopeHost struct {
+	ID    int64  `json:"id"`
+	Name  string `json:"name"`
+	Group string `json:"group"`
+}
+
+// VulnScopeTarget identifies a non-root affected target (e.g. container image) for triage scope selection.
+type VulnScopeTarget struct {
+	ID       int64  `json:"id"`
+	Name     string `json:"name"`
+	HostName string `json:"host_name"`
+}
+
+// VulnScopes holds the deduplicated host and non-root target scopes across one or more vulnerabilities.
+type VulnScopes struct {
+	Hosts   []VulnScopeHost   `json:"hosts"`
+	Targets []VulnScopeTarget `json:"targets"`
+}
+
+// VulnDetailMeta holds unbounded scope and status summaries for GET /api/v1/vulnerabilities/{id}.
+type VulnDetailMeta struct {
+	Hosts           []VulnScopeHost
+	Targets         []VulnScopeTarget
+	ActiveCount     int
+	EffectiveStatus string
+}
+
+const maxScopeVulnIDs = 200
+
+func queryVulnScopesTx(ctx context.Context, tx *sql.Tx, vulnIDs []string) (*VulnScopes, error) {
+	out := &VulnScopes{Hosts: []VulnScopeHost{}, Targets: []VulnScopeTarget{}}
+	if len(vulnIDs) == 0 {
+		return out, nil
+	}
+	var hw where
+	hw.in("cf.vuln_id", vulnIDs)
+	hRows, err := tx.QueryContext(ctx, `SELECT DISTINCT cf.host_id, cf.host_name, cf.grp
+		FROM current_findings_raw cf`+hw.sql()+` ORDER BY cf.host_name, cf.host_id`, hw.args...)
+	if err != nil {
+		return nil, err
+	}
+	for hRows.Next() {
+		var h VulnScopeHost
+		if err := hRows.Scan(&h.ID, &h.Name, &h.Group); err != nil {
+			hRows.Close()
+			return nil, err
+		}
+		out.Hosts = append(out.Hosts, h)
+	}
+	if err := hRows.Close(); err != nil {
+		return nil, err
+	}
+
+	var tw where
+	tw.in("cf.vuln_id", vulnIDs)
+	tw.add("cf.target_name <> '/'")
+	tRows, err := tx.QueryContext(ctx, `SELECT DISTINCT cf.target_id, cf.target_name, cf.host_name
+		FROM current_findings_raw cf`+tw.sql()+` ORDER BY cf.host_name, cf.target_name, cf.target_id`, tw.args...)
+	if err != nil {
+		return nil, err
+	}
+	for tRows.Next() {
+		var t VulnScopeTarget
+		if err := tRows.Scan(&t.ID, &t.Name, &t.HostName); err != nil {
+			tRows.Close()
+			return nil, err
+		}
+		out.Targets = append(out.Targets, t)
+	}
+	if err := tRows.Close(); err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+// VulnDetailMeta returns complete affected host/target summaries, active count
+// (open + acknowledged), and effective status across all current findings of vulnID.
+func (s *Store) VulnDetailMeta(ctx context.Context, vulnID, globalStatus string) (*VulnDetailMeta, error) {
+	tx, err := s.r.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+	if err != nil {
+		return nil, err
+	}
+	defer tx.Rollback()
+
+	scopes, err := queryVulnScopesTx(ctx, tx, []string{vulnID})
+	if err != nil {
+		return nil, err
+	}
+	meta := &VulnDetailMeta{
+		Hosts:           scopes.Hosts,
+		Targets:         scopes.Targets,
+		EffectiveStatus: globalStatus,
+	}
+	triaged, err := hasActiveTriage(ctx, tx)
+	if err != nil {
+		return nil, err
+	}
+	if !triaged {
+		if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM current_findings_raw WHERE vuln_id = ?`, vulnID).Scan(&meta.ActiveCount); err != nil {
+			return nil, err
+		}
+		return meta, nil
+	}
+	var total, distinctStatus int
+	var minStatus string
+	if err := tx.QueryRowContext(ctx, `SELECT COUNT(*), COALESCE(SUM(status IN ('open','acknowledged')), 0),
+		COUNT(DISTINCT status), COALESCE(MIN(status), '')
+		FROM current_findings WHERE vuln_id = ?`, vulnID).Scan(&total, &meta.ActiveCount, &distinctStatus, &minStatus); err != nil {
+		return nil, err
+	}
+	if total > 0 && distinctStatus == 1 && minStatus != "" {
+		meta.EffectiveStatus = minStatus
+	}
+	return meta, nil
+}
+
+// VulnScopes returns the deduplicated affected hosts and non-root targets across up to 200 vulnerabilities.
+func (s *Store) VulnScopes(ctx context.Context, vulnIDs []string) (*VulnScopes, error) {
+	seen := make(map[string]struct{}, len(vulnIDs))
+	ids := make([]string, 0, len(vulnIDs))
+	for _, raw := range vulnIDs {
+		id := strings.TrimSpace(raw)
+		if id == "" {
+			continue
+		}
+		if _, ok := seen[id]; ok {
+			continue
+		}
+		seen[id] = struct{}{}
+		ids = append(ids, id)
+	}
+	if len(ids) > maxScopeVulnIDs {
+		return nil, fmt.Errorf("%w: at most %d vulnerability IDs per request", ErrInvalid, maxScopeVulnIDs)
+	}
+	tx, err := s.r.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+	if err != nil {
+		return nil, err
+	}
+	defer tx.Rollback()
+	return queryVulnScopesTx(ctx, tx, ids)
+}

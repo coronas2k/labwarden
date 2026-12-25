@@ -1092,4 +1092,174 @@ describe("Main console pages and Shell", () => {
     expect(readScanner({ ...SYSTEM, queue: { ...SYSTEM.queue, queued: 2, running: 1 } }).level).toBe("busy")
     expect(readScanner({ ...SYSTEM, scanner: { ...SYSTEM.scanner, db_error: "offline" } }).level).toBe("error")
   })
+
+  it("keeps ticked PatchPage fixes in selection and commands while searching for another fix", async () => {
+    const user = userEvent.setup()
+    useStore.getState().setPlan(["os:deb:openssl"])
+    const qc = seededClient()
+    renderWithProviders(
+      <Routes>
+        <Route path="/" element={<PatchPage />} />
+      </Routes>,
+      { queryClient: qc, initialEntries: ["/"] },
+    )
+
+    expect(await screen.findByText("1 ticked")).toBeInTheDocument()
+    const search = screen.getByPlaceholderText("Package, host or CVE")
+    await user.type(search, "nginx")
+    // Searching for nginx filters out openssl from shown rows, but openssl stays ticked in the plan.
+    expect(await screen.findByText("1 ticked")).toBeInTheDocument()
+    await user.click(screen.getByRole("tab", { name: "1 ticked" }))
+    expect(await screen.findByText(/sudo apt-get install --only-upgrade libssl3/)).toBeInTheDocument()
+  })
+
+  it("shows retryable error instead of empty list when PatchPage advisory fetch fails", async () => {
+    const qc = createTestQueryClient()
+    qc.setQueryData(["hosts"], [HOST])
+    qc.setQueryData(["images"], [IMAGE])
+    qc.setQueryData(["system"], SYSTEM)
+    qc.setQueryData(["patch", 0, ""], buildTestPatch([IMAGE], FINDINGS))
+    vi.stubGlobal(
+      "fetch",
+      vi.fn().mockImplementation(async (input: RequestInfo | URL) => {
+        const u = new URL(String(input), "http://localhost")
+        if (u.pathname === "/api/v1/system") {
+          return new Response(JSON.stringify(SYSTEM), { status: 200 })
+        }
+        if (u.pathname === "/api/v1/patch/advisories") {
+          return new Response(JSON.stringify({ error: "advisory lookup failed" }), { status: 500 })
+        }
+        return new Response(JSON.stringify({ items: [], total: 0, page: 1, size: 500 }), { status: 200 })
+      }),
+    )
+
+    renderWithProviders(
+      <Routes>
+        <Route path="/" element={<PatchPage />} />
+      </Routes>,
+      { queryClient: qc, initialEntries: ["/"] },
+    )
+
+    expect(await screen.findByText(/The vulnerabilities could not be loaded/i)).toBeInTheDocument()
+    expect(screen.getByRole("button", { name: "Try again" })).toBeInTheDocument()
+  })
+
+  it("redirects past-end FindingsPage page back to last page and loads bulk target scopes", async () => {
+    const user = userEvent.setup()
+    const qc = createTestQueryClient()
+    qc.setQueryData(["hosts"], [HOST])
+    qc.setQueryData(["images"], [IMAGE])
+    qc.setQueryData(["system"], SYSTEM)
+    qc.setQueryData(["findings-facets", "active"], buildTestFacets(FINDINGS, "active"))
+    qc.setQueryData(["findings-facets", "all"], buildTestFacets(FINDINGS, "all"))
+    qc.setQueryData(["patch", 0, ""], buildTestPatch([IMAGE], FINDINGS))
+
+    const scopeCalls: string[] = []
+    vi.stubGlobal(
+      "fetch",
+      vi.fn().mockImplementation(async (input: RequestInfo | URL) => {
+        const u = new URL(String(input), "http://localhost")
+        if (u.pathname === "/api/v1/system") {
+          return new Response(JSON.stringify(SYSTEM), { status: 200 })
+        }
+        if (u.pathname === "/api/v1/vulnerabilities") {
+          const page = Number(u.searchParams.get("page") || "1")
+          return new Response(
+            JSON.stringify({ items: page === 1 ? [VULNS[0]] : [], total: 1, page, size: 100 }),
+            { status: 200 },
+          )
+        }
+        if (u.pathname === "/api/v1/vulnerabilities/scopes") {
+          scopeCalls.push(u.search)
+          return new Response(
+            JSON.stringify({
+              hosts: [{ id: 1, name: "web-01", group: "prod" }],
+              targets: [{ id: 20, name: "nginx:1.25", host_name: "web-01" }],
+            }),
+            { status: 200 },
+          )
+        }
+        if (u.pathname === "/api/v1/findings/facets") {
+          return new Response(JSON.stringify(buildTestFacets(FINDINGS, u.searchParams.get("status") || "active")), { status: 200 })
+        }
+        return new Response(JSON.stringify({ items: [], total: 0, page: 1, size: 500 }), { status: 200 })
+      }),
+    )
+
+    renderWithProviders(
+      <Routes>
+        <Route path="/findings/:id?" element={<FindingsPage />} />
+      </Routes>,
+      { queryClient: qc, initialEntries: ["/findings?page=5"] },
+    )
+
+    // Past-end page 5 redirects back and displays page 1's vulnerability.
+    expect(await screen.findByText(/Remote code execution in OpenSSL/)).toBeInTheDocument()
+
+    // Pick row and open bulk DecisionForm -> loads /vulnerabilities/scopes and offers container target scope.
+    await user.click(screen.getByRole("checkbox", { name: "Pick CVE-2026-0001" }))
+    await user.click(screen.getByRole("button", { name: "Decide on these" }))
+    const scopeTrigger = await screen.findByRole("combobox", { name: "Applies to" })
+    expect(scopeCalls.length).toBe(1)
+    scopeTrigger.focus()
+    await user.keyboard("{ArrowDown}")
+    expect(await screen.findByRole("option", { name: "Only nginx:1.25 on web-01" })).toBeInTheDocument()
+  })
+
+  it("loads host-scoped container counts on HostPage Containers tab via /images?host=1", async () => {
+    const host2: HostRow = { ...HOST, id: 2, name: "web-02" }
+    const fleetImg: ImageRow = {
+      ...IMAGE,
+      critical: 9,
+      high: 4,
+      total: 13,
+      kev: 1,
+      hosts: [
+        { id: 1, name: "web-01", target_id: 20, containers: ["proxy"] },
+        { id: 2, name: "web-02", target_id: 21, containers: ["edge"] },
+      ],
+    }
+    const host1Img: ImageRow = {
+      ...IMAGE,
+      critical: 0,
+      high: 1,
+      total: 1,
+      kev: 0,
+      hosts: [{ id: 1, name: "web-01", target_id: 20, containers: ["proxy"] }],
+    }
+    const qc = createTestQueryClient()
+    qc.setQueryData(["hosts"], [HOST, host2])
+    qc.setQueryData(["images"], [fleetImg])
+    qc.setQueryData(["system"], SYSTEM)
+    qc.setQueryData(["patch", 1, ""], buildTestPatch([host1Img], FINDINGS, 1))
+    const imageUrls: string[] = []
+    vi.stubGlobal(
+      "fetch",
+      vi.fn().mockImplementation(async (input: RequestInfo | URL) => {
+        const u = new URL(String(input), "http://localhost")
+        if (u.pathname === "/api/v1/system") {
+          return new Response(JSON.stringify(SYSTEM), { status: 200 })
+        }
+        if (u.pathname === "/api/v1/images") {
+          imageUrls.push(u.search)
+          const items = u.searchParams.get("host") === "1" ? [host1Img] : [fleetImg]
+          return new Response(JSON.stringify({ items, total: items.length, page: 1, size: 500 }), { status: 200 })
+        }
+        return new Response(JSON.stringify({ items: [], total: 0, page: 1, size: 500 }), { status: 200 })
+      }),
+    )
+
+    renderWithProviders(
+      <Routes>
+        <Route path="/hosts/:id" element={<HostPage />} />
+      </Routes>,
+      { queryClient: qc, initialEntries: ["/hosts/1?tab=images"] },
+    )
+
+    const row = (await screen.findByText("proxy")).closest("tr")!
+    expect(imageUrls.some((s) => s.includes("host=1"))).toBe(true)
+    // Displays host-1's counts (0 critical / 1 high), not fleet-wide 9 critical!
+    expect(within(row).queryByText("9")).not.toBeInTheDocument()
+    expect(within(row).getByText("1")).toBeInTheDocument()
+  })
 })

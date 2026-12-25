@@ -229,10 +229,31 @@ export interface VulnDetail {
   expires_at: string
 }
 
+export interface VulnScopeHost {
+  id: number
+  name: string
+  group: string
+}
+
+export interface VulnScopeTarget {
+  id: number
+  name: string
+  host_name: string
+}
+
+export interface VulnScopes {
+  hosts: VulnScopeHost[]
+  targets: VulnScopeTarget[]
+}
+
 export interface VulnDetailResponse {
   vulnerability: VulnDetail
   affected?: FindingRow[]
   affected_total?: number
+  hosts?: VulnScopeHost[]
+  targets?: VulnScopeTarget[]
+  active_count?: number
+  effective_status?: TriageStatus
   triage_rules: TriageRule[] | null
   fix_ids?: string[]
   stay_fix_ids?: string[]

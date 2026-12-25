@@ -75,7 +75,7 @@ export function FindingDetail({ id, preview }: { id: string; preview?: VulnRow }
   const epssPctVal = d?.epss_pct ?? preview!.epss_pct
   const risk = d?.risk ?? preview!.risk
   const kev = d?.kev ?? preview!.kev
-  const status = d?.status ?? preview!.status
+  const status = preview?.status ?? q.data?.effective_status ?? d?.status ?? "open"
   const firstSeenRaw = d?.first_seen || preview?.first_seen || ""
   const firstSeen = firstSeenRaw ? Date.parse(firstSeenRaw) : 0
 
@@ -88,21 +88,22 @@ export function FindingDetail({ id, preview }: { id: string; preview?: VulnRow }
   const mine = fixes.filter((f) => fixIds.has(f.id))
   const stuckCount = q.data?.stuck_count ?? 0
   const stuckPackages = q.data?.stuck_packages ?? []
-  const openCount = affected.length ? affected.filter((f) => f.status === "open").length : (preview?.open ?? 0)
+  const openCount = q.data?.active_count ?? (affected.length ? affected.filter((f) => f.status === "open" || f.status === "acknowledged").length : (preview?.open ?? 0))
   const source = d && web(d.data_source) ? d.data_source : urls[0]
-  const affectedHostIds = [...new Set(affected.map((f) => f.host_id))]
-  const affectedHostCount = affected.length ? affectedHostIds.length : (preview?.hosts ?? 0)
+  const scopeHosts = q.data?.hosts ?? [...new Set(affected.map((f) => f.host_id))].map((hid) => {
+    const h = hostById.get(hid)
+    const row = affected.find((f) => f.host_id === hid)
+    return { id: hid, name: h?.name ?? row?.host_name ?? `Host #${hid}`, group: h?.group ?? row?.group ?? "" }
+  })
+  const scopeTargets = q.data?.targets ?? [...new Map(affected.filter((f) => f.target_name !== "/").map((f) => [f.target_id, { id: f.target_id, name: f.target_name, host_name: f.host_name }])).values()]
+  const affectedHostCount = q.data?.hosts ? q.data.hosts.length : (affected.length ? scopeHosts.length : (preview?.hosts ?? 0))
   const exposure = fleetHosts.length > 0 ? affectedHostCount / fleetHosts.length : 0
   const rulesKey = rules.map((r) => `${r.id}:${r.status}:${r.updated_at}`).join("|")
 
   const decisionVuln: DecisionVuln = {
     adv: { id: vulnId, label },
-    hosts: affectedHostIds.map((hid) => {
-      const h = hostById.get(hid)
-      const row = affected.find((f) => f.host_id === hid)
-      return { id: hid, name: h?.name ?? row?.host_name ?? `Host #${hid}`, group: h?.group ?? row?.group ?? "" }
-    }),
-    targets: [...new Map(affected.filter((f) => f.target_name !== "/").map((f) => [f.target_id, { id: f.target_id, name: f.target_name, host_name: f.host_name }])).values()],
+    hosts: scopeHosts,
+    targets: scopeTargets,
   }
 
   return (
@@ -442,6 +443,7 @@ export function DecisionForm({ vulns, onDone, suggest = "ignored", rules = [] }:
       className="space-y-3.5"
       onSubmit={(e) => {
         e.preventDefault()
+        if (!vulns.length) return
         if (needsReason && !note.trim()) { setError(true); return noteRef.current?.focus() }
         if (invalidCustom) { setDayError(true); return dayRef.current?.focus() }
         save.mutate()
@@ -495,7 +497,7 @@ export function DecisionForm({ vulns, onDone, suggest = "ignored", rules = [] }:
         <p id={`${uid}-note-error`} className="text-critical empty:hidden">{error && needsReason ? "Write a reason, so others know why this is not patched." : ""}</p>
       </div>
       <div className="flex items-center gap-2">
-        <Button type="submit" disabled={save.isPending}>{save.isPending ? "Saving" : "Save decision"}</Button>
+        <Button type="submit" disabled={save.isPending || !vulns.length}>{save.isPending ? "Saving" : "Save decision"}</Button>
         {onDone && <Button type="button" variant="outline" onClick={onDone}>Cancel</Button>}
       </div>
     </form>

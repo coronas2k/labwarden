@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest"
+import { afterEach, describe, expect, it, vi } from "vitest"
 import {
   agentOutdated,
   distroName,
@@ -10,7 +10,7 @@ import {
   splitList,
   titleOf,
 } from "@/lib/model"
-import { patchRunbook, vulnLabel, type ChosenPatchFix } from "@/lib/queries"
+import { hostsQuery, imagesQuery, patchRunbook, vulnLabel, type ChosenPatchFix } from "@/lib/queries"
 import type { HostRow, ImageRow } from "@/lib/api"
 
 const HOST: HostRow = {
@@ -74,6 +74,10 @@ const IMAGE: ImageRow = {
 } as ImageRow
 
 describe("model helpers and runbook generation", () => {
+  afterEach(() => {
+    vi.unstubAllGlobals()
+  })
+
   it("normalizes titles, lists, distro names, OS names, image helpers, and vuln labels", () => {
     expect(titleOf("Issue summary: Buffer overflow in foo. Extra details.", "CVE-1")).toBe("Buffer overflow in foo")
     expect(titleOf("", "CVE-1")).toBe("CVE-1")
@@ -82,13 +86,41 @@ describe("model helpers and runbook generation", () => {
     expect(distroName("debian 12")).toBe("Debian 12")
     expect(distroName("rocky 9")).toBe("Rocky Linux 9")
     expect(osName("Debian GNU/Linux 12 (bookworm)")).toBe("Debian 12")
-    expect(imageKey(IMAGE)).toBe("nginx\x001.25\x00sha256:abc")
-    expect(imageNewest(IMAGE)).toBe("1.27.3")
-    expect(imageMajor(IMAGE)).toBe(true)
+    expect(imageKey(IMAGE)).toBe("nginx|1.25||sha256:abc")
+    expect(imageKey({ ...IMAGE, digest: "", pinned_digest: "sha256:pin" })).toBe("nginx|1.25|sha256:pin|sha256:def")
+    expect(imageNewest(IMAGE)).toBe("1.25.5")
+    expect(imageNewest({ ...IMAGE, newest_in_major: "" })).toBe("1.27.3")
+    expect(imageMajor(IMAGE)).toBe("1.27.3")
+    expect(imageMajor({ ...IMAGE, newest_tag: "1.25.5", newest_in_major: "1.25.5" })).toBe("")
     expect(imageScanned(IMAGE)).toBe(true)
+    expect(imageScanned({ total: 0, target_id: 0, hosts: [{ id: 1, name: "web-01", containers: ["proxy"], target_id: 20 }] })).toBe(true)
+    expect(imageScanned({ total: 0, target_id: 0, hosts: [{ id: 1, name: "web-01", containers: ["proxy"] }] })).toBe(false)
     expect(vulnLabel("CVE-2026-0001", '["GHSA-1111"]')).toBe("CVE-2026-0001")
     expect(vulnLabel("GHSA-1111-2222", '["CVE-2026-0002"]')).toBe("CVE-2026-0002")
     expect(vulnLabel("GHSA-1111-2222", "")).toBe("GHSA-1111-2222")
+  })
+
+  it("loads all pages in hostsQuery and imagesQuery when fleet exceeds 500 rows", async () => {
+    const fetchMock = vi.fn().mockImplementation(async (raw: string) => {
+      const u = new URL(raw, "http://localhost")
+      const page = Number(u.searchParams.get("page") || "1")
+      if (u.pathname === "/api/v1/hosts") {
+        const items = page === 1 ? [HOST] : [{ ...HOST, id: 2, name: "web-02" }]
+        return new Response(JSON.stringify({ items, total: 2, page, size: 500 }), { status: 200 })
+      }
+      if (u.pathname === "/api/v1/images") {
+        const items = page === 1 ? [IMAGE] : [{ ...IMAGE, tag: "1.26", digest: "sha256:xyz" }]
+        return new Response(JSON.stringify({ items, total: 2, page, size: 500 }), { status: 200 })
+      }
+      return new Response(JSON.stringify({ items: [], total: 0, page: 1, size: 500 }), { status: 200 })
+    })
+    vi.stubGlobal("fetch", fetchMock)
+
+    const hosts = await hostsQuery.queryFn!({ queryKey: hostsQuery.queryKey, signal: new AbortController().signal, meta: undefined } as never)
+    expect(hosts.map((h) => h.name)).toEqual(["web-01", "web-02"])
+
+    const images = await imagesQuery.queryFn!({ queryKey: imagesQuery.queryKey, signal: new AbortController().signal, meta: undefined } as never)
+    expect(images.map((i) => i.tag)).toEqual(["1.25", "1.26"])
   })
 
   it("detects outdated agent versions including legacy 3.x numbering", () => {

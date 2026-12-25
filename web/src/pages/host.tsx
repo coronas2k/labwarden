@@ -1,9 +1,9 @@
 import { useSheet } from "@/lib/useSheet"
 import { useState, type ReactNode } from "react"
 import { Link, useNavigate, useParams, useSearchParams } from "react-router"
-import { useQuery } from "@tanstack/react-query"
+import { useQuery, type UseQueryResult } from "@tanstack/react-query"
 import { CheckCheck, Download, KeyRound, Pencil, ScanLine, ScrollText, Trash2 } from "lucide-react"
-import { Commands, Empty, Exploited, Facts, Failed, HEALTH, Head, Health, Inspector, KIND, Nothing, Notice, Paged, Rows, Section, SevCells, SevHeads, SevTag, Views, When, Workspace, sevText } from "@/components/parts"
+import { Commands, Empty, Exploited, Facts, Failed, HEALTH, Head, Health, Inspector, KIND, Nothing, Notice, PageSkeleton, Paged, Rows, Section, SevCells, SevHeads, SevTag, Views, When, Workspace, sevText } from "@/components/parts"
 import { EventList, ScanSheet, ScanTable } from "@/components/records"
 import { AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle, AlertDialogTrigger } from "@/components/ui/alert-dialog"
 import { Button } from "@/components/ui/button"
@@ -12,9 +12,9 @@ import { Input } from "@/components/ui/input"
 import { Label } from "@/components/ui/label"
 import { Textarea } from "@/components/ui/textarea"
 import { useAction, useFilters, useMedia, usePaged } from "@/hooks"
-import { api, type EventRow, type HostRow, type ImageRow, type PatchBlockReason, type PatchWaitingVuln, type ScanRow, type TargetRow } from "@/lib/api"
+import { api, ApiError, type EventRow, type HostRow, type ImageRow, type PatchBlockReason, type PatchWaitingVuln, type ScanRow } from "@/lib/api"
 import { agentOutdated, distroName, imageKey, imageMajor, imageNewest, useSystem } from "@/lib/model"
-import { patchRunbook, useChosenPatchFixes, useHosts, useImages, usePatch, type ChosenPatchFix } from "@/lib/queries"
+import { hostDetailQuery, hostImagesQuery, patchRunbook, useChosenPatchFixes, useHosts, useImages, usePatch, type ChosenPatchFix } from "@/lib/queries"
 import { ago, date, plural, span } from "@/lib/format"
 import { useStore } from "@/lib/store"
 import { EolText } from "@/pages/hosts"
@@ -28,10 +28,20 @@ export function HostPage() {
   const { images, imageByKey } = useImages()
   const f = useFilters({ tab: "fixes" })
   const wide = useMedia("(min-width: 1180px)")
-  const h = hosts.find((x) => String(x.id) === id) ?? hosts.find((x) => x.name === id)
+  const listed = hosts.find((x) => String(x.id) === id) ?? hosts.find((x) => x.name === id)
+  const numericId = !listed && id && /^\d+$/.test(id) ? Number(id) : 0
+  const fallback = useQuery({ ...hostDetailQuery(numericId), enabled: numericId > 0 })
+  if (!listed && numericId > 0) {
+    if (fallback.isPending) return <PageSkeleton />
+    if (fallback.error && !(fallback.error instanceof ApiError && fallback.error.status === 404)) {
+      return <Workspace bodyClass="grid place-items-center"><Failed what="This host" error={fallback.error} onRetry={() => void fallback.refetch()} /></Workspace>
+    }
+  }
+  const h = listed ?? fallback.data?.host
   if (!h) return <Workspace bodyClass="grid place-items-center"><Nothing>There is no such host. It may have been removed. <Link className="link text-foreground" to="/hosts">See all hosts</Link></Nothing></Workspace>
+  const effectiveHostById = hostById.has(h.id) ? hostById : new Map(hostById).set(h.id, h)
 
-  return <HostView host={h} hostById={hostById} images={images} imageByKey={imageByKey} f={f} wide={wide} />
+  return <HostView host={h} hostById={effectiveHostById} images={images} imageByKey={imageByKey} f={f} wide={wide} />
 }
 
 function HostView({ host: h, hostById, images, imageByKey, f, wide }: {
@@ -44,7 +54,8 @@ function HostView({ host: h, hostById, images, imageByKey, f, wide }: {
 }) {
   const patch = usePatch({ hostId: h.id })
   const fixes = useChosenPatchFixes(patch.fixes)
-  const mine = images.filter((i) => i.hosts.some((x) => x.id === h.id))
+  const hostImages = useQuery(hostImagesQuery(h.id))
+  const mine = hostImages.data ?? images.filter((i) => i.hosts.some((x) => x.id === h.id))
   const rawTab = f.get("tab")
   const tab = rawTab === "findings" ? "fixes" : rawTab
   const side = <Side key={h.id} host={h} fixes={fixes} hostById={hostById} imageByKey={imageByKey} />
@@ -75,7 +86,7 @@ function HostView({ host: h, hostById, images, imageByKey, f, wide }: {
         </Head>
       }
     >
-      {tab === "waiting" ? <WaitingHere host={h} rows={patch.waiting_vulns ?? []} /> : tab === "images" ? <Images host={h} images={mine} /> : tab === "targets" ? <Targets host={h} /> : tab === "scans" ? <Scans host={h} /> : tab === "logs" ? <Logs host={h} /> : <Fixes host={h} fixes={fixes} />}
+      {tab === "waiting" ? <WaitingHere host={h} rows={patch.waiting_vulns ?? []} /> : tab === "images" ? <Images host={h} query={hostImages} /> : tab === "targets" ? <Targets host={h} /> : tab === "scans" ? <Scans host={h} /> : tab === "logs" ? <Logs host={h} /> : <Fixes host={h} fixes={fixes} />}
       {!wide && <div className="mt-6 border-t">{side}</div>}
     </Workspace>
   )
@@ -130,8 +141,10 @@ function WaitingHere({ host: h, rows }: { host: HostRow; rows: PatchWaitingVuln[
   )
 }
 
-function Images({ host: h, images }: { host: HostRow; images: ImageRow[] }) {
-  const rows = images.flatMap((i) => { const on = i.hosts.find((x) => x.id === h.id); return on ? [{ i, on }] : [] })
+function Images({ host: h, query: q }: { host: HostRow; query: UseQueryResult<ImageRow[]> }) {
+  if (q.isPending) return <Rows rows={4} />
+  if (!q.data) return <Failed what="The containers" error={q.error!} onRetry={() => void q.refetch()} />
+  const rows = q.data.flatMap((i) => { const on = i.hosts.find((x) => x.id === h.id); return on ? [{ i, on }] : [] })
   if (!rows.length) return <Empty icon={<ScanLine />} title="No running containers">The agent lists running containers at the end of each run.</Empty>
   return (
     <div className="max-lg:overflow-x-auto"><table className="tbl min-w-[44rem]">
@@ -150,7 +163,7 @@ function Images({ host: h, images }: { host: HostRow; images: ImageRow[] }) {
 }
 
 function Targets({ host: h }: { host: HostRow }) {
-  const q = useQuery({ queryKey: ["host", h.id], queryFn: () => api.get<{ host: HostRow; targets: TargetRow[] }>(`/hosts/${h.id}`) })
+  const q = useQuery(hostDetailQuery(h.id))
   if (q.isPending) return <Rows rows={4} />
   if (!q.data) return <Failed what="The package lists" error={q.error!} onRetry={() => void q.refetch()} />
   const rows = [...q.data.targets].sort((a, b) => Number(Boolean(a.retired_at)) - Number(Boolean(b.retired_at)) || b.total - a.total)

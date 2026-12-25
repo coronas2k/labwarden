@@ -8,7 +8,6 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"io/fs"
 	"log/slog"
 	"net/http"
@@ -137,6 +136,7 @@ func (s *Server) Handler() http.Handler {
 			r.Get("/trends", s.trends)
 			r.Get("/vulnerabilities", s.listVulns)
 			r.Get("/vulnerabilities/export.csv", s.exportVulns)
+			r.Get("/vulnerabilities/scopes", s.vulnScopes)
 			r.Get("/vulnerabilities/{id}", s.getVuln)
 			r.Get("/triage", s.listTriage)
 			r.Get("/findings", s.listFindings)
@@ -326,10 +326,6 @@ func (s *Server) storeErr(w http.ResponseWriter, r *http.Request, err error) {
 		s.log.Error("request failed", "path", r.URL.Path, "err", err)
 		writeErr(w, http.StatusInternalServerError, "internal error")
 	}
-}
-
-func (s *Server) dataVersionETag() string {
-	return fmt.Sprintf(`W/"v%d"`, s.st.DataVersion())
 }
 
 func notModified(w http.ResponseWriter, r *http.Request, etag string) bool {

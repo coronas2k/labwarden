@@ -3,7 +3,7 @@ import { Link, useNavigate, useParams, useSearchParams } from "react-router"
 import { keepPreviousData, useQuery } from "@tanstack/react-query"
 import { Download, ShieldCheck, X } from "lucide-react"
 import { DecisionForm, FindingDetail, FIX_STATE, RemoveRule, ruleScope, type DecisionVuln } from "@/components/finding"
-import { csvList, ECO, Empty, Exploited, Failed, FilterTrigger, GroupPick, Inspector, Narrowed, Nothing, Paged, Pager, Pick, Rail, RailFacet, RailQueues, RailReset, Search, SEV, SevBars, SevCells, SevHeads, SevTag, SideSheet, SortHead, When, Workspace } from "@/components/parts"
+import { csvList, ECO, Empty, Exploited, Failed, FilterTrigger, GroupPick, Inspector, Narrowed, Nothing, Paged, Pager, Pick, Rail, RailFacet, RailQueues, RailReset, Rows, Search, SEV, SevBars, SevCells, SevHeads, SevTag, SideSheet, SortHead, When, Workspace } from "@/components/parts"
 import { Button } from "@/components/ui/button"
 import { Checkbox } from "@/components/ui/checkbox"
 import { Skeleton } from "@/components/ui/skeleton"
@@ -12,7 +12,7 @@ import { cn } from "@/lib/utils"
 import { api, qs, type FindingRow, type HostVulnRow, type List as PageList, type LocationRow, type TriageRule, type VulnRow } from "@/lib/api"
 import { absolute } from "@/lib/shell"
 import { DAY, splitList, titleOf, type Severity } from "@/lib/model"
-import { findingsFacetsQuery, useHosts, vulnLabel } from "@/lib/queries"
+import { findingsFacetsQuery, useHosts, vulnLabel, vulnScopesQuery } from "@/lib/queries"
 import { date, epss, num, plural } from "@/lib/format"
 import { TRIAGE } from "@/lib/store"
 
@@ -335,6 +335,11 @@ function List() {
   const rows = query.data?.items ?? []
   const total = query.data?.total ?? 0
   const page = query.data?.page ?? f.page
+  const pastEnd = Boolean(query.data && !rows.length && page > 1 && total > 0)
+  const last = Math.max(1, Math.ceil(total / SIZE))
+  useEffect(() => {
+    if (pastEnd) f.set({ page: String(Math.min(page - 1, last)) })
+  }, [pastEnd, page, last, f])
 
   const rowToDecision = (r: VulnRow): DecisionVuln => ({
     adv: { id: r.id, label: vulnLabel(r.id, r.aliases) },
@@ -388,12 +393,31 @@ function List() {
     return () => window.removeEventListener("keydown", onKey)
   })
 
-  const pickedVulns = [...picked.values()]
+  const pickedVulns = useMemo(() => [...picked.values()], [picked])
+  const pickedIds = useMemo(() => [...picked.keys()], [picked])
+  const bulkScopes = useQuery({ ...vulnScopesQuery(pickedIds), enabled: bulk && pickedIds.length > 0 })
+  const bulkVulns = useMemo(
+    () =>
+      pickedVulns.map((v, idx) =>
+        idx === 0 && bulkScopes.data
+          ? { ...v, hosts: bulkScopes.data.hosts, targets: bulkScopes.data.targets }
+          : v,
+      ),
+    [pickedVulns, bulkScopes.data],
+  )
   const endBulk = () => { setBulk(false); setPicked(new Map()) }
   const names = pickedVulns.map((v) => v.adv.label)
   const bulkForm = (
     <Inspector key="bulk" className="bg-background" title={`Decide on ${pickedVulns.length} at once`} note={names.length > 6 ? `${names.slice(0, 6).join(", ")} and ${names.length - 6} more` : names.join(", ")}>
-      <div className="mt-5"><DecisionForm vulns={pickedVulns} onDone={endBulk} /></div>
+      <div className="mt-5">
+        {bulkScopes.isPending ? (
+          <Rows rows={4} />
+        ) : bulkScopes.error || !bulkScopes.data ? (
+          <Failed what="Affected hosts and containers" error={bulkScopes.error ?? new Error("Could not load")} onRetry={() => void bulkScopes.refetch()} />
+        ) : (
+          <DecisionForm vulns={bulkVulns} onDone={endBulk} />
+        )}
+      </div>
     </Inspector>
   )
 
@@ -407,7 +431,7 @@ function List() {
       panel={bulk && pickedVulns.length ? bulkForm : selectedId ? <FindingDetail key={selectedId} id={selectedId} preview={selectedRow} /> : <Nothing>Pick a vulnerability to see its details.</Nothing>}
       head={<FindingsToolbar f={f} on="" onOpenFilters={() => setFiltersOpen(true)} />}
     >
-      {query.isPending ? (
+      {query.isPending || pastEnd ? (
         <ListSkeleton />
       ) : query.error ? (
         <Failed what="Findings" error={query.error} onRetry={() => void query.refetch()} />
