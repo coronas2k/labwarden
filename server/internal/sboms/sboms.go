@@ -5,6 +5,7 @@
 package sboms
 
 import (
+	"compress/gzip"
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
@@ -16,8 +17,6 @@ import (
 	"strings"
 	"syscall"
 	"time"
-
-	"github.com/klauspost/compress/gzip"
 )
 
 var shaRe = regexp.MustCompile(`^[0-9a-f]{64}$`)

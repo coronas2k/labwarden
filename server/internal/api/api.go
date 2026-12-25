@@ -330,9 +330,6 @@ func (s *Server) storeErr(w http.ResponseWriter, r *http.Request, err error) {
 
 func notModified(w http.ResponseWriter, r *http.Request, etag string) bool {
 	w.Header().Set("ETag", etag)
-	// Allow private browser caches to retain the ETag and revalidate on every
-	// request; non-ETag /api/ responses remain no-store.
-	w.Header().Set("Cache-Control", "private, no-cache")
 	inm := strings.TrimSpace(r.Header.Get("If-None-Match"))
 	if inm == "" {
 		return false

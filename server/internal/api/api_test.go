@@ -1667,9 +1667,6 @@ func TestDataVersionETagGzipAndCanceledStoreErr(t *testing.T) {
 	if resp.StatusCode != http.StatusOK || etag1 == "" {
 		t.Fatalf("summary: status=%d etag=%q", resp.StatusCode, etag1)
 	}
-	if cc := resp.Header.Get("Cache-Control"); cc != "private, no-cache" {
-		t.Fatalf("summary Cache-Control = %q, want private, no-cache", cc)
-	}
 
 	req304, _ := http.NewRequest(http.MethodGet, ts.URL+"/api/v1/summary", nil)
 	req304.Header.Set("If-None-Match", etag1)
