@@ -270,27 +270,10 @@ func (s *Store) IngestReport(ctx context.Context, m IngestMeta, rep *grype.Repor
 	if _, err := tx.ExecContext(ctx, `UPDATE targets SET latest_scan_id=? WHERE id=?`, scanID, targetID); err != nil {
 		return nil, err
 	}
-	// Link running containers to this target: the agent names an image
-	// target after the container's ref (Config.Image), or the 12-char
-	// image_id prefix when started from a bare ID. Sibling containers
-	// sharing the scanned image_id (deduplicated to one scan by the agent)
-	// point at the same target.
-	if rep.TargetType() != "filesystem" {
-		if _, err := tx.ExecContext(ctx, `
-			UPDATE container_images SET target_id = ?
-			WHERE host_id = ? AND (
-			  ref = ? OR substr(replace(image_id,'sha256:',''),1,12) = ?
-			  OR image_id IN (SELECT image_id FROM container_images WHERE host_id = ?
-			    AND (ref = ? OR substr(replace(image_id,'sha256:',''),1,12) = ?)))`,
-			targetID, hostID, targetName, targetName, hostID, targetName, targetName); err != nil {
-			return nil, fmt.Errorf("link container images: %w", err)
-		}
+	if err := linkContainerImagesTx(ctx, tx, hostID, targetID, targetName, rep.TargetType()); err != nil {
+		return nil, err
 	}
-	// Only the latest two scans per target keep their findings (current + diff base).
-	if _, err := tx.ExecContext(ctx, `
-		DELETE FROM findings WHERE scan_id IN (
-		  SELECT id FROM scans WHERE target_id=? AND id NOT IN (SELECT id FROM scans WHERE target_id=? ORDER BY id DESC LIMIT 2))`,
-		targetID, targetID); err != nil {
+	if err := pruneTargetFindingsTx(ctx, tx, targetID); err != nil {
 		return nil, err
 	}
 	var needsPackageIndex bool
@@ -313,6 +296,37 @@ func (s *Store) IngestReport(ctx context.Context, m IngestMeta, rep *grype.Repor
 		s.onIngest(m, res)
 	}
 	return res, nil
+}
+
+// linkContainerImagesTx links running containers to a scanned target: the
+// agent names an image target after the container's ref (Config.Image), or the
+// 12-char image_id prefix when started from a bare ID. Sibling containers
+// sharing the scanned image_id (deduplicated to one scan by the agent) point
+// at the same target.
+func linkContainerImagesTx(ctx context.Context, tx *sql.Tx, hostID, targetID int64, target, targetType string) error {
+	if targetType == "filesystem" {
+		return nil
+	}
+	if _, err := tx.ExecContext(ctx, `
+		UPDATE container_images SET target_id = ?
+		WHERE host_id = ? AND (
+		  ref = ? OR substr(replace(image_id,'sha256:',''),1,12) = ?
+		  OR image_id IN (SELECT image_id FROM container_images WHERE host_id = ?
+		    AND (ref = ? OR substr(replace(image_id,'sha256:',''),1,12) = ?)))`,
+		targetID, hostID, target, target, hostID, target, target); err != nil {
+		return fmt.Errorf("link container images: %w", err)
+	}
+	return nil
+}
+
+// pruneTargetFindingsTx keeps the findings of a target's latest two scans only
+// (current + diff base).
+func pruneTargetFindingsTx(ctx context.Context, tx *sql.Tx, targetID int64) error {
+	_, err := tx.ExecContext(ctx, `
+		DELETE FROM findings WHERE scan_id IN (
+		  SELECT id FROM scans WHERE target_id=? AND id NOT IN (SELECT id FROM scans WHERE target_id=? ORDER BY id DESC LIMIT 2))`,
+		targetID, targetID)
+	return err
 }
 
 func upsertHost(ctx context.Context, tx *sql.Tx, m IngestMeta, ts string) (int64, error) {

@@ -68,6 +68,12 @@ agent_matched_within() { # agent_matched_within <seconds> <service:host>: run th
 agent_matched_within 120 testbed-vm:testbed-vm
 agent_matched_within 120 testbed-docker-agent:testbed-docker
 agent_matched_within 15 testbed-vm:testbed-vm
+# Nothing was installed since the run before, so grype has nothing new to say.
+kept_since() { # kept_since <host> <time>: an SBOM recorded without a match after <time>
+  api "$URL/api/v1/events?q=vulnerability+DB+are+unchanged&host=$1&size=50" |
+    jqr -e --arg t "$2" '[.items[] | select(.ts >= $t)] | length > 0'
+}
+wait_for 15 "an unchanged SBOM is not matched again" kept_since testbed-vm "$since"
 wait_for 60 "testbed-vm reported findings" host_id testbed-vm
 wait_for 60 "testbed-docker reported findings" host_id testbed-docker
 

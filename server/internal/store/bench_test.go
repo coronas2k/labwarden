@@ -378,7 +378,23 @@ func BenchmarkStore(b *testing.B) {
 			}
 		})
 	}
-	// Last, because it writes.
+	// Last, because they write.
+	b.Run("ingest/skipped", func(b *testing.B) {
+		b.ReportAllocs()
+		const version, built = "0.0.0", "2026-01-02T03:04:05Z"
+		scan := scans[len(scans)-1]
+		scan.meta.SBOMSHA = strings.Repeat("a", 64)
+		rep := *scan.rep
+		rep.Descriptor.Version, rep.Descriptor.DB.Built = version, built
+		if _, err := s.IngestReport(b.Context(), scan.meta, &rep); err != nil {
+			b.Fatal(err)
+		}
+		for b.Loop() {
+			if res, err := s.RecordUnchanged(b.Context(), scan.meta, version, built); err != nil || res == nil {
+				b.Fatal(res, err)
+			}
+		}
+	})
 	b.Run("ingest/unchanged", func(b *testing.B) {
 		b.ReportAllocs()
 		scan := scans[len(scans)-1]
