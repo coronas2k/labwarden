@@ -45,7 +45,7 @@ docker compose stop labwarden
 docker run --rm \
   -v labwarden_labwarden-data:/data:ro \
   -v "$PWD/backups:/backup" \
-  alpine:3.25@sha256:69447917796609cfd4bc55d0e4989e311549510ca3c5ee4eb768e25dce5f78bc \
+  alpine:3.25@sha256:deacde40308b959536d03736c06b3d40e090189155a25fe244ec5c606cf9dc2e \
   tar czf "/backup/labwarden-$(date +%F).tar.gz" -C /data \
     --exclude ./grype-db --exclude ./tmp --exclude ./admin-password .
 docker compose start labwarden
@@ -77,7 +77,7 @@ docker compose stop labwarden
 docker run --rm \
   -v labwarden_labwarden-data:/data \
   -v "$PWD/backups:/backup:ro" \
-  alpine:3.25@sha256:69447917796609cfd4bc55d0e4989e311549510ca3c5ee4eb768e25dce5f78bc \
+  alpine:3.25@sha256:deacde40308b959536d03736c06b3d40e090189155a25fe244ec5c606cf9dc2e \
   sh -c 'rm -f /data/labwarden.db-wal /data/labwarden.db-shm && cat /backup/labwarden-2026-01-31.db > /data/labwarden.db'
 docker compose start labwarden
 ```
