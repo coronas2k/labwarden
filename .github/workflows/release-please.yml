@@ -43,7 +43,7 @@ jobs:
       GH_TOKEN: ${{ github.token }}
       GH_REPO: ${{ github.repository }}
     steps:
-      - name: Relabel a merged release PR that never got autorelease: pending
+      - name: "Relabel a merged release PR that never got autorelease: pending"
         env:
           SHA: ${{ github.sha }}
         run: |
@@ -83,7 +83,7 @@ jobs:
         continue-on-error: true
         uses: googleapis/release-please-action@45996ed1f6d02564a971a2fa1b5860e934307cf7 # v5.0.0
 
-      - name: Ensure the open release PR has autorelease: pending
+      - name: "Ensure the open release PR has autorelease: pending"
         if: ${{ !cancelled() }}
         run: |
           set -euo pipefail
