@@ -1443,7 +1443,7 @@ func (s *Store) PatchVulnInfo(ctx context.Context, vulnID string) (PatchVulnInfo
 		return info, err
 	}
 
-	apps := map[string]*patchRawFinding{} // one finding per app fix
+	hasApp := false
 	for _, f := range findings {
 		if !c.active(f) {
 			continue
@@ -1455,34 +1455,60 @@ func (s *Store) PatchVulnInfo(ctx context.Context, vulnID string) (PatchVulnInfo
 		}
 		for _, ref := range refs {
 			info.FixIDs = append(info.FixIDs, ref.id)
-			if ref.id == patchAppFix(f) {
-				apps[ref.id] = f
-			}
+			hasApp = hasApp || ref.id == patchAppFix(f)
 		}
 	}
+	tx.Rollback() // hold one read connection at a time
 
-	// Staying on the major version depends on every installed copy of the
-	// package, also those with other vulnerabilities only.
-	for id, app := range apps {
-		all, err := patchFindings(ctx, tx, " AND f.pkg_name = ? AND f.pkg_type = ? AND f.fix_state = 'fixed'", app.pkgName, app.pkgType)
+	if hasApp {
+		stays, _, err := s.appStayCache.get(ctx, s, "", 5*time.Minute, s.computeAppStays)
 		if err != nil {
 			return info, err
 		}
-		all = slices.DeleteFunc(all, func(f *patchRawFinding) bool {
-			if !c.active(f) {
-				return true
-			}
-			refs, _ := c.classify(f)
-			return len(refs) == 0 || refs[0].id != id
-		})
-		cleared, _ := patchStay(patchItems(all))
-		if slices.ContainsFunc(cleared, func(f *patchRawFinding) bool { return f.vulnID == vulnID }) {
-			info.StayFixIDs = append(info.StayFixIDs, id)
-		}
+		info.StayFixIDs = append(info.StayFixIDs, stays[vulnID]...)
 	}
 	for _, list := range []*[]string{&info.FixIDs, &info.StayFixIDs, &info.StuckPackages} {
 		slices.Sort(*list)
 		*list = slices.Compact(*list)
 	}
 	return info, nil
+}
+
+// computeAppStays returns, for each vulnerability, the app fixes that clear it
+// without a new major version. That depends on every installed copy of a
+// package, and thousands of vulnerabilities can share one (a kernel), so it is
+// worked out for all of them at once and cached.
+func (s *Store) computeAppStays(ctx context.Context) (map[string][]string, error) {
+	tx, err := s.r.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+	if err != nil {
+		return nil, err
+	}
+	defer tx.Rollback()
+	c, err := loadPatchContext(ctx, tx)
+	if err != nil {
+		return nil, err
+	}
+	findings, err := patchFindings(ctx, tx, " AND f.fix_state = 'fixed'")
+	if err != nil {
+		return nil, err
+	}
+	apps := map[string][]*patchRawFinding{}
+	for _, f := range findings {
+		if version.IsOSPackage(f.pkgType) || !c.active(f) {
+			continue
+		}
+		if refs, _ := c.classify(f); len(refs) == 1 && refs[0].id == patchAppFix(f) {
+			apps[refs[0].id] = append(apps[refs[0].id], f)
+		}
+	}
+	stays := map[string][]string{}
+	for id, fs := range apps {
+		cleared, _ := patchStay(patchItems(fs))
+		for _, f := range cleared {
+			if !slices.Contains(stays[f.vulnID], id) {
+				stays[f.vulnID] = append(stays[f.vulnID], id)
+			}
+		}
+	}
+	return stays, nil
 }

@@ -274,7 +274,7 @@ func (f benchFleet) open(tb testing.TB) (*Store, []benchScan) {
 
 // benchOps are the reads behind the dashboard's pages. Each returns how many
 // rows it got. "cold" reads drop the generation caches first, as every ingest
-// does; the rest are not cached at all, except for patch/cached.
+// does; the rest are not cached at all, except for the "cached" ones.
 var benchOps = []struct {
 	name string
 	run  func(ctx context.Context, s *Store) (int, error)
@@ -304,25 +304,11 @@ var benchOps = []struct {
 		_, err := s.FindingsFacets(ctx, "all")
 		return 1, err
 	}},
-	{"vulnerability/cold", func(ctx context.Context, s *Store) (int, error) { // as the API's getVuln reads it
+	{"vulnerability/cold", func(ctx context.Context, s *Store) (int, error) {
 		s.bumpGen()
-		v, err := s.GetVuln(ctx, benchKernelVuln)
-		if err != nil {
-			return 0, err
-		}
-		affected, err := s.ListFindings(ctx, FindingFilter{VulnID: v.ID, Status: "all"}, Page{Size: 500, Sort: "host", Order: "asc"})
-		if err != nil {
-			return 0, err
-		}
-		if _, err := s.VulnDetailMeta(ctx, v.ID, v.Status); err != nil {
-			return 0, err
-		}
-		if _, err := s.VulnTriageRules(ctx, v.ID); err != nil {
-			return 0, err
-		}
-		_, err = s.PatchVulnInfo(ctx, v.ID)
-		return len(affected.Items), err
+		return benchVulnDetail(ctx, s)
 	}},
+	{"vulnerability/cached", benchVulnDetail},
 	{"vulnerabilities", benchVulns(FindingFilter{}, "severity")},
 	{"vulnerabilities/risk", benchVulns(FindingFilter{}, "risk")},
 	{"vulnerabilities/critical", benchVulns(FindingFilter{Severity: []string{"Critical"}}, "severity")},
@@ -366,6 +352,26 @@ func benchVulns(f FindingFilter, sort string) func(context.Context, *Store) (int
 		}
 		return len(l.Items), nil
 	}
+}
+
+// benchVulnDetail reads one vulnerability as the API's getVuln does.
+func benchVulnDetail(ctx context.Context, s *Store) (int, error) {
+	v, err := s.GetVuln(ctx, benchKernelVuln)
+	if err != nil {
+		return 0, err
+	}
+	affected, err := s.ListFindings(ctx, FindingFilter{VulnID: v.ID, Status: "all"}, Page{Size: 500, Sort: "host", Order: "asc"})
+	if err != nil {
+		return 0, err
+	}
+	if _, err := s.VulnDetailMeta(ctx, v.ID, v.Status); err != nil {
+		return 0, err
+	}
+	if _, err := s.VulnTriageRules(ctx, v.ID); err != nil {
+		return 0, err
+	}
+	_, err = s.PatchVulnInfo(ctx, v.ID)
+	return len(affected.Items), err
 }
 
 // BenchmarkStore times the dashboard's reads, and one unchanged scan, on the

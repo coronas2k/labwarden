@@ -41,6 +41,7 @@ func TestPatchVulnInfoMatchesPatch(t *testing.T) {
 	kinds := map[string]int{}
 	for _, rules := range triageRuleSets {
 		setTriageRules(t, s, places, rules.name, rules.every)
+		s.bumpGen()
 		snap, err := s.computePatchSnapshot(ctx)
 		if err != nil {
 			t.Fatal(err)
@@ -116,6 +117,7 @@ func TestPatchVulnInfoStayNeedsEveryCopy(t *testing.T) {
 		if _, err := s.w.ExecContext(ctx, q, args...); err != nil {
 			t.Fatalf("%s: %v", q, err)
 		}
+		s.bumpGen()
 	}
 	exec(`INSERT INTO hosts(id,name,kind,grp,first_seen,last_seen) VALUES (1,'web-01','vm','',?,?),(2,'web-02','vm','',?,?)`, ts, ts, ts, ts)
 	exec(`INSERT INTO targets(id,host_id,name,type,first_seen,last_scanned,latest_scan_id) VALUES (1,1,'/','directory',?,?,1),(2,2,'/','directory',?,?,2)`, ts, ts, ts, ts)

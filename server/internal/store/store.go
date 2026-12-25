@@ -31,6 +31,7 @@ type Store struct {
 	nextDeadline  time.Time
 	summaryCache  cached[*Summary]
 	patchCache    cached[*patchSnapshot]
+	appStayCache  cached[map[string][]string]
 	facetsCache   cached[*facetsSnapshot]
 
 	onIngest func(IngestMeta, *IngestResult)
