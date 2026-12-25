@@ -43,13 +43,13 @@ func (s *Server) summary(w http.ResponseWriter, r *http.Request) {
 	if etag := s.st.SummaryETag(r.Context()); etag != "" && notModified(w, r, etag) {
 		return
 	}
-	out, err := s.st.Summary(r.Context())
+	out, etag, err := s.st.SummaryWithETag(r.Context())
 	if err != nil {
 		s.storeErr(w, r, err)
 		return
 	}
-	if etag := s.st.SummaryCurrentETag(); etag != "" {
-		w.Header().Set("ETag", etag)
+	if etag != "" && notModified(w, r, etag) {
+		return
 	}
 	writeJSON(w, http.StatusOK, out)
 }
@@ -58,13 +58,13 @@ func (s *Server) patchModel(w http.ResponseWriter, r *http.Request) {
 	if etag := s.st.PatchETag(r.Context()); etag != "" && notModified(w, r, etag) {
 		return
 	}
-	out, err := s.st.Patch(r.Context(), qInt64(r, "host_id"), r.URL.Query().Get("q"))
+	out, etag, err := s.st.PatchWithETag(r.Context(), qInt64(r, "host_id"), r.URL.Query().Get("q"))
 	if err != nil {
 		s.storeErr(w, r, err)
 		return
 	}
-	if etag := s.st.PatchCurrentETag(); etag != "" {
-		w.Header().Set("ETag", etag)
+	if etag != "" && notModified(w, r, etag) {
+		return
 	}
 	writeJSON(w, http.StatusOK, out)
 }
@@ -80,13 +80,13 @@ func (s *Server) patchAdvisories(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	stay := q.Get("stay") == "true" || q.Get("stay") == "1"
-	out, err := s.st.PatchAdvisories(r.Context(), id, stay, imageKey)
+	out, etag, err := s.st.PatchAdvisoriesWithETag(r.Context(), id, stay, imageKey)
 	if err != nil {
 		s.storeErr(w, r, err)
 		return
 	}
-	if etag := s.st.PatchCurrentETag(); etag != "" {
-		w.Header().Set("ETag", etag)
+	if etag != "" && notModified(w, r, etag) {
+		return
 	}
 	writeJSON(w, http.StatusOK, out)
 }
@@ -143,13 +143,13 @@ func (s *Server) findingsFacets(w http.ResponseWriter, r *http.Request) {
 	if etag := s.st.FacetsETag(r.Context()); etag != "" && notModified(w, r, etag) {
 		return
 	}
-	out, err := s.st.FindingsFacets(r.Context(), r.URL.Query().Get("status"))
+	out, etag, err := s.st.FindingsFacetsWithETag(r.Context(), r.URL.Query().Get("status"))
 	if err != nil {
 		s.storeErr(w, r, err)
 		return
 	}
-	if etag := s.st.FacetsCurrentETag(); etag != "" {
-		w.Header().Set("ETag", etag)
+	if etag != "" && notModified(w, r, etag) {
+		return
 	}
 	writeJSON(w, http.StatusOK, out)
 }

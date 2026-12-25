@@ -17,18 +17,22 @@ type cached[T any] struct {
 	val       T
 }
 
-func (c *cached[T]) get(ctx context.Context, s *Store, maxTTL time.Duration, build func(context.Context) (T, error)) (T, error) {
+func formatCacheETag(prefix string, gen, epoch uint64) string {
+	return fmt.Sprintf(`W/"%s%d-%d"`, prefix, gen, epoch)
+}
+
+func (c *cached[T]) get(ctx context.Context, s *Store, prefix string, maxTTL time.Duration, build func(context.Context) (T, error)) (T, string, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	curGen := s.SyncDataVersion(ctx)
 	nowTime := time.Now().UTC()
 	if c.valid && c.gen == curGen && nowTime.Before(c.expiresAt) {
-		return c.val, nil
+		return c.val, formatCacheETag(prefix, c.gen, c.epoch), nil
 	}
 	val, err := build(ctx)
 	if err != nil {
 		var zero T
-		return zero, err
+		return zero, "", err
 	}
 	exp := nowTime.Add(maxTTL)
 	if next, ok, err := s.nextTriageExpiry(ctx); err == nil && ok && next.Before(exp) {
@@ -39,7 +43,7 @@ func (c *cached[T]) get(ctx context.Context, s *Store, maxTTL time.Duration, bui
 	c.epoch++
 	c.expiresAt = exp
 	c.valid = true
-	return val, nil
+	return val, formatCacheETag(prefix, c.gen, c.epoch), nil
 }
 
 // etag returns a weak ETag if the cached entry is currently valid and unexpired,
@@ -49,19 +53,9 @@ func (c *cached[T]) etag(ctx context.Context, s *Store, prefix string) string {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if c.valid && c.gen == curGen && time.Now().UTC().Before(c.expiresAt) {
-		return fmt.Sprintf(`W/"%s%d-%d"`, prefix, curGen, c.epoch)
+		return formatCacheETag(prefix, curGen, c.epoch)
 	}
 	return ""
-}
-
-// currentETag returns the weak ETag for the most recently built entry.
-func (c *cached[T]) currentETag(prefix string) string {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	if !c.valid {
-		return ""
-	}
-	return fmt.Sprintf(`W/"%s%d-%d"`, prefix, c.gen, c.epoch)
 }
 
 // SummaryETag returns the weak ETag for a currently fresh Summary cache entry,
@@ -70,31 +64,16 @@ func (s *Store) SummaryETag(ctx context.Context) string {
 	return s.summaryCache.etag(ctx, s, "s")
 }
 
-// SummaryCurrentETag returns the weak ETag of the current Summary cache entry.
-func (s *Store) SummaryCurrentETag() string {
-	return s.summaryCache.currentETag("s")
-}
-
 // PatchETag returns the weak ETag for a currently fresh Patch cache entry,
 // or "" if the Patch cache is cold or expired.
 func (s *Store) PatchETag(ctx context.Context) string {
 	return s.patchCache.etag(ctx, s, "p")
 }
 
-// PatchCurrentETag returns the weak ETag of the current Patch cache entry.
-func (s *Store) PatchCurrentETag() string {
-	return s.patchCache.currentETag("p")
-}
-
 // FacetsETag returns the weak ETag for a currently fresh FindingsFacets cache
 // entry, or "" if the cache is cold or expired.
 func (s *Store) FacetsETag(ctx context.Context) string {
 	return s.facetsCache.etag(ctx, s, "f")
-}
-
-// FacetsCurrentETag returns the weak ETag of the current FindingsFacets cache entry.
-func (s *Store) FacetsCurrentETag() string {
-	return s.facetsCache.currentETag("f")
 }
 
 // SyncDataVersion returns the store's data version after advancing it whenever

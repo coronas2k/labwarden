@@ -352,15 +352,21 @@ func severalVersions(vs []string) string {
 	return fmt.Sprintf("%d versions", len(seen))
 }
 
-func (s *Store) patchSnapshot(ctx context.Context) (*patchSnapshot, error) {
-	return s.patchCache.get(ctx, s, 5*time.Minute, s.computePatchSnapshot)
+func (s *Store) patchSnapshot(ctx context.Context) (*patchSnapshot, string, error) {
+	return s.patchCache.get(ctx, s, "p", 5*time.Minute, s.computePatchSnapshot)
 }
 
 // Patch returns the server-computed Patch model, optionally filtered by hostID and q.
 func (s *Store) Patch(ctx context.Context, hostID int64, q string) (*PatchResponse, error) {
-	snap, err := s.patchSnapshot(ctx)
+	out, _, err := s.PatchWithETag(ctx, hostID, q)
+	return out, err
+}
+
+// PatchWithETag returns the Patch model paired atomically with the weak ETag of its cached snapshot.
+func (s *Store) PatchWithETag(ctx context.Context, hostID int64, q string) (*PatchResponse, string, error) {
+	snap, etag, err := s.patchSnapshot(ctx)
 	if err != nil {
-		return nil, err
+		return nil, "", err
 	}
 	ql := strings.ToLower(strings.TrimSpace(q))
 
@@ -375,7 +381,7 @@ func (s *Store) Patch(ctx context.Context, hostID int64, q string) (*PatchRespon
 	if hostID == 0 && ql == "" {
 		out.Fixes = snap.fixes
 		out.Blocks = snap.blocks
-		return out, nil
+		return out, etag, nil
 	}
 
 	for i, fx := range snap.fixes {
@@ -406,15 +412,21 @@ func (s *Store) Patch(ctx context.Context, hostID int64, q string) (*PatchRespon
 			out.WaitingVulns = []PatchWaitingVuln{}
 		}
 	}
-	return out, nil
+	return out, etag, nil
 }
 
 // PatchAdvisories returns the deduplicated advisories for a Fix ID, Block ID,
 // or image key (for ImagesPage detail).
 func (s *Store) PatchAdvisories(ctx context.Context, id string, stay bool, imageKey string) (*PatchAdvisoriesResponse, error) {
-	snap, err := s.patchSnapshot(ctx)
+	out, _, err := s.PatchAdvisoriesWithETag(ctx, id, stay, imageKey)
+	return out, err
+}
+
+// PatchAdvisoriesWithETag returns PatchAdvisories paired atomically with the weak ETag of its cached snapshot.
+func (s *Store) PatchAdvisoriesWithETag(ctx context.Context, id string, stay bool, imageKey string) (*PatchAdvisoriesResponse, string, error) {
+	snap, etag, err := s.patchSnapshot(ctx)
 	if err != nil {
-		return nil, err
+		return nil, "", err
 	}
 	if imageKey != "" {
 		fixID := "image:" + imageKey
@@ -426,10 +438,10 @@ func (s *Store) PatchAdvisories(ctx context.Context, id string, stay bool, image
 		if rem == nil {
 			rem = []PatchAdvisory{}
 		}
-		return &PatchAdvisoriesResponse{Advisories: advs, Remaining: rem}, nil
+		return &PatchAdvisoriesResponse{Advisories: advs, Remaining: rem}, etag, nil
 	}
 	if id == "" {
-		return nil, fmt.Errorf("%w: id or image_key required", ErrInvalid)
+		return nil, "", fmt.Errorf("%w: id or image_key required", ErrInvalid)
 	}
 	if advs, ok := snap.fixAdvs[id]; ok {
 		if stay {
@@ -441,12 +453,12 @@ func (s *Store) PatchAdvisories(ctx context.Context, id string, stay bool, image
 		if strings.HasPrefix(id, "image:") {
 			rem = snap.imageRemAdvs[strings.TrimPrefix(id, "image:")]
 		}
-		return &PatchAdvisoriesResponse{Advisories: advs, Remaining: rem}, nil
+		return &PatchAdvisoriesResponse{Advisories: advs, Remaining: rem}, etag, nil
 	}
 	if advs, ok := snap.blockAdvs[id]; ok {
-		return &PatchAdvisoriesResponse{Advisories: advs}, nil
+		return &PatchAdvisoriesResponse{Advisories: advs}, etag, nil
 	}
-	return nil, ErrNotFound
+	return nil, "", ErrNotFound
 }
 
 func (s *Store) computePatchSnapshot(ctx context.Context) (*patchSnapshot, error) {
@@ -1359,7 +1371,7 @@ func (s *Store) computePatchSnapshot(ctx context.Context) (*patchSnapshot, error
 
 // PatchVulnInfo returns the remediation fix IDs and stuck summary for one vulnerability.
 func (s *Store) PatchVulnInfo(ctx context.Context, vulnID string) (PatchVulnInfo, error) {
-	snap, err := s.patchSnapshot(ctx)
+	snap, _, err := s.patchSnapshot(ctx)
 	if err != nil {
 		return PatchVulnInfo{}, err
 	}

@@ -28,11 +28,12 @@ func TestDataVersionAndCoalescedCache(t *testing.T) {
 	gate := make(chan struct{})
 	var wg sync.WaitGroup
 	results := make([]int, 4)
+	etags := make([]string, 4)
 	for i := range results {
 		wg.Add(1)
 		go func(idx int) {
 			defer wg.Done()
-			v, err := c.get(ctx, st, time.Minute, func(context.Context) (int, error) {
+			v, tag, err := c.get(ctx, st, "t", time.Minute, func(context.Context) (int, error) {
 				n := int(calls.Add(1))
 				if n == 1 {
 					<-gate
@@ -44,6 +45,7 @@ func TestDataVersionAndCoalescedCache(t *testing.T) {
 				return
 			}
 			results[idx] = v
+			etags[idx] = tag
 		}(i)
 	}
 	time.Sleep(10 * time.Millisecond)
@@ -53,8 +55,8 @@ func TestDataVersionAndCoalescedCache(t *testing.T) {
 		t.Fatalf("concurrent cold cache builds = %d, want 1", got)
 	}
 	for i, r := range results {
-		if r != 1 {
-			t.Fatalf("results[%d] = %d, want 1", i, r)
+		if r != 1 || etags[i] == "" || etags[i] != etags[0] {
+			t.Fatalf("results[%d] = %d (etag=%q), want 1 (etag=%q)", i, r, etags[i], etags[0])
 		}
 	}
 
@@ -69,11 +71,11 @@ func TestDataVersionAndCoalescedCache(t *testing.T) {
 	}
 	vAfterIngest := st.DataVersion()
 
-	got, err := c.get(ctx, st, time.Minute, func(context.Context) (int, error) {
+	got, tag2, err := c.get(ctx, st, "t", time.Minute, func(context.Context) (int, error) {
 		return int(calls.Add(1)), nil
 	})
-	if err != nil || got != 2 {
-		t.Fatalf("after bumpGen: got=%d err=%v, want 2", got, err)
+	if err != nil || got != 2 || tag2 == "" || tag2 == etags[0] {
+		t.Fatalf("after bumpGen: got=%d tag=%q (old=%q) err=%v, want 2", got, tag2, etags[0], err)
 	}
 
 	// Verify other mutating methods bump DataVersion.
@@ -123,7 +125,7 @@ func TestDataVersionAndCoalescedCache(t *testing.T) {
 		t.Fatal(err)
 	}
 	var expCache cached[int]
-	if _, err := expCache.get(ctx, st, 5*time.Minute, func(context.Context) (int, error) { return 10, nil }); err != nil {
+	if _, _, err := expCache.get(ctx, st, "e", 5*time.Minute, func(context.Context) (int, error) { return 10, nil }); err != nil {
 		t.Fatal(err)
 	}
 	wantExp, _ := time.Parse(time.RFC3339, soon)

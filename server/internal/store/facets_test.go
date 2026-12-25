@@ -395,3 +395,57 @@ func TestSyncDataVersionAdvancesOnTimeTransitions(t *testing.T) {
 		t.Fatalf("nextDeadline after triage expiry = %v, want host staleness %v", gotStale, wantStale)
 	}
 }
+
+func TestCachedSnapshotsReturnAtomicETags(t *testing.T) {
+	ctx := context.Background()
+	st := openFacetsTestStore(t)
+	now := time.Now().UTC().Format(time.RFC3339)
+
+	exec := func(q string, args ...any) {
+		t.Helper()
+		if _, err := st.w.ExecContext(ctx, q, args...); err != nil {
+			t.Fatalf("%s: %v", q, err)
+		}
+	}
+	exec(`INSERT INTO hosts(id, name, grp, kind, os, first_seen, last_seen) VALUES (1, 'web-01', 'prod', 'vm', 'Debian 12', ?, ?)`, now, now)
+	exec(`INSERT INTO targets(id, host_id, name, type, distro, first_seen, last_scanned, latest_scan_id) VALUES (10, 1, '/', 'directory', 'debian 12', ?, ?, 100)`, now, now)
+	exec(`INSERT INTO scans(id, target_id, host_id, run_id, source, scanned_at, received_at) VALUES (100, 10, 1, 'r1', 'agent', ?, ?)`, now, now)
+	exec(`INSERT INTO vulns(id, severity, description, aliases, cvss_score, epss, epss_pct, kev, risk, first_seen, updated_at) VALUES ('CVE-2026-7777', 'High', 'Test flaw.', '[]', 7.5, 0.2, 0.5, 0, 50, ?, ?)`, now, now)
+	exec(`INSERT INTO findings(id, scan_id, vuln_id, severity, sev_rank, pkg_name, pkg_version, pkg_type, purl, location, fix_state, fix_versions, risk, epss, kev, cvss_score, first_seen, is_current) VALUES (1, 100, 'CVE-2026-7777', 'High', 4, 'openssl', '3.0', 'deb', '', '', 'fixed', '3.1', 50, 0.2, 0, 7.5, ?, 1)`, now)
+	st.bumpGen()
+
+	// Capture old values and their atomic ETags before a store write.
+	sum1, sumTag1, err := st.SummaryWithETag(ctx)
+	if err != nil || sumTag1 == "" || sum1.Findings.Total != 1 {
+		t.Fatalf("SummaryWithETag #1 = %+v, %q, %v", sum1, sumTag1, err)
+	}
+	patch1, patchTag1, err := st.PatchWithETag(ctx, 0, "")
+	if err != nil || patchTag1 == "" || patch1.Summary.Active != 1 {
+		t.Fatalf("PatchWithETag #1 = %+v, %q, %v", patch1, patchTag1, err)
+	}
+	advs1, advTag1, err := st.PatchAdvisoriesWithETag(ctx, patch1.Fixes[0].ID, false, "")
+	if err != nil || advTag1 != patchTag1 || len(advs1.Advisories) != 1 {
+		t.Fatalf("PatchAdvisoriesWithETag #1 = %+v, %q (want %q), %v", advs1, advTag1, patchTag1, err)
+	}
+	facets1, facetsTag1, err := st.FindingsFacetsWithETag(ctx, "active")
+	if err != nil || facetsTag1 == "" || facets1.Queues.Needs != 1 {
+		t.Fatalf("FindingsFacetsWithETag #1 = %+v, %q, %v", facets1, facetsTag1, err)
+	}
+
+	// Store write + rebuild produces new values paired with new ETags; old tags stay bound to old values.
+	if err := st.SetTriageRule(ctx, "CVE-2026-7777", TriageScope{Scope: "global"}, "ignored", "accepted", ""); err != nil {
+		t.Fatal(err)
+	}
+	sum2, sumTag2, err := st.SummaryWithETag(ctx)
+	if err != nil || sum2.Findings.Total != 0 || sumTag2 == "" || sumTag2 == sumTag1 {
+		t.Fatalf("SummaryWithETag #2 = %+v, %q (old %q), %v", sum2, sumTag2, sumTag1, err)
+	}
+	patch2, patchTag2, err := st.PatchWithETag(ctx, 0, "")
+	if err != nil || patch2.Summary.Active != 0 || patchTag2 == "" || patchTag2 == patchTag1 {
+		t.Fatalf("PatchWithETag #2 = %+v, %q (old %q), %v", patch2, patchTag2, patchTag1, err)
+	}
+	facets2, facetsTag2, err := st.FindingsFacetsWithETag(ctx, "active")
+	if err != nil || facets2.Queues.Needs != 0 || facetsTag2 == "" || facetsTag2 == facetsTag1 {
+		t.Fatalf("FindingsFacetsWithETag #2 = %+v, %q (old %q), %v", facets2, facetsTag2, facetsTag1, err)
+	}
+}

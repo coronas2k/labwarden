@@ -180,8 +180,8 @@ func resolveTriage(m *activeTriageMap, vulnID string, targetID, hostID int64, gr
 	return "open"
 }
 
-func (s *Store) getFacetsSnapshot(ctx context.Context) (*facetsSnapshot, error) {
-	return s.facetsCache.get(ctx, s, 5*time.Minute, s.computeFacetsSnapshot)
+func (s *Store) getFacetsSnapshot(ctx context.Context) (*facetsSnapshot, string, error) {
+	return s.facetsCache.get(ctx, s, "f", 5*time.Minute, s.computeFacetsSnapshot)
 }
 
 func (s *Store) computeFacetsSnapshot(ctx context.Context) (*facetsSnapshot, error) {
@@ -283,12 +283,18 @@ func buildFacetsSnapshot(ctx context.Context, tx *sql.Tx, gen uint64) (*facetsSn
 
 // FindingsFacets returns cached queue counts and status-scoped distinct-vulnerability facet counts.
 func (s *Store) FindingsFacets(ctx context.Context, status string) (*FindingsFacets, error) {
+	out, _, err := s.FindingsFacetsWithETag(ctx, status)
+	return out, err
+}
+
+// FindingsFacetsWithETag returns FindingsFacets paired atomically with the weak ETag of its cached snapshot.
+func (s *Store) FindingsFacetsWithETag(ctx context.Context, status string) (*FindingsFacets, string, error) {
 	if !validFacetStatuses[status] {
 		status = "active"
 	}
-	snap, err := s.getFacetsSnapshot(ctx)
+	snap, etag, err := s.getFacetsSnapshot(ctx)
 	if err != nil {
-		return nil, err
+		return nil, "", err
 	}
 	sl := snap.byStatus[status]
 	return &FindingsFacets{
@@ -299,5 +305,5 @@ func (s *Store) FindingsFacets(ctx context.Context, status string) (*FindingsFac
 		FixState:    sl.fixState,
 		PkgType:     sl.pkgType,
 		Group:       sl.group,
-	}, nil
+	}, etag, nil
 }
