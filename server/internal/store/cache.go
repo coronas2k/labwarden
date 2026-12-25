@@ -152,6 +152,9 @@ func (s *Store) computeNextDeadline(ctx context.Context, nowTime time.Time) (tim
 		}
 		consider(t.Add(thresh))
 	}
+	if err := rows.Err(); err != nil {
+		return time.Time{}, err
+	}
 	if err := rows.Close(); err != nil {
 		return time.Time{}, err
 	}

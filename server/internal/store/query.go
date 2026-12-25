@@ -590,6 +590,10 @@ func (s *Store) GetVuln(ctx context.Context, id string) (*VulnDetail, error) {
 			break
 		}
 	}
+	if err := rows.Err(); err != nil {
+		rows.Close()
+		return nil, err
+	}
 	rows.Close()
 	if canonical == "" {
 		return nil, ErrNotFound
@@ -668,6 +672,9 @@ func queryVulnScopesTx(ctx context.Context, tx *sql.Tx, vulnIDs []string) (*Vuln
 		}
 		out.Hosts = append(out.Hosts, h)
 	}
+	if err := hRows.Err(); err != nil {
+		return nil, err
+	}
 	if err := hRows.Close(); err != nil {
 		return nil, err
 	}
@@ -687,6 +694,9 @@ func queryVulnScopesTx(ctx context.Context, tx *sql.Tx, vulnIDs []string) (*Vuln
 			return nil, err
 		}
 		out.Targets = append(out.Targets, t)
+	}
+	if err := tRows.Err(); err != nil {
+		return nil, err
 	}
 	if err := tRows.Close(); err != nil {
 		return nil, err
