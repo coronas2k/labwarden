@@ -1,5 +1,26 @@
 # Changelog
 
+## [0.7.3](https://github.com/coronas2k/labwarden/compare/v0.7.2...v0.7.3) (2026-12-25)
+
+
+### Bug Fixes
+
+* **deps:** bump docker-socket-proxy in the agent Compose snippet ([#115](https://github.com/coronas2k/labwarden/issues/115)) ([16b30c9](https://github.com/coronas2k/labwarden/commit/16b30c952cd5620dfa653361e88eb699b49bf41c))
+* **deps:** bump the base-images group across 2 directories with 3 updates ([#138](https://github.com/coronas2k/labwarden/issues/138)) ([1b8da63](https://github.com/coronas2k/labwarden/commit/1b8da6363fc6a14830ba300524f4d1ceb110a3d2))
+* **deps:** bump the go-modules group across 1 directory with 4 updates ([#137](https://github.com/coronas2k/labwarden/issues/137)) ([4f477a7](https://github.com/coronas2k/labwarden/commit/4f477a7a8713bd6384d1eb90f9693698e6c888d4))
+
+
+### Performance
+
+* build the Patch page without re-parsing versions ([#153](https://github.com/coronas2k/labwarden/issues/153)) ([ef17c29](https://github.com/coronas2k/labwarden/commit/ef17c2901608146708cde2e648604a594804d8ed))
+* load each page's data in parallel ([#156](https://github.com/coronas2k/labwarden/issues/156)) ([7d970c3](https://github.com/coronas2k/labwarden/commit/7d970c336d0f8ab22541fb15317a88b1bf574d2b))
+* load the Hosts and Images pages faster ([#155](https://github.com/coronas2k/labwarden/issues/155)) ([f52db21](https://github.com/coronas2k/labwarden/commit/f52db214b6dde9aa0fba175c7318447e79c53930))
+* load the vulnerability list several times faster ([#154](https://github.com/coronas2k/labwarden/issues/154)) ([a82291f](https://github.com/coronas2k/labwarden/commit/a82291f490cba701a6d88b03c2290910949bd925))
+* open vulnerability details without building the Patch page ([#157](https://github.com/coronas2k/labwarden/issues/157)) ([5b7f6c1](https://github.com/coronas2k/labwarden/commit/5b7f6c1ab29097597243022ee33598c73072de27))
+* skip matching when the SBOM and vulnerability database are unchanged ([#151](https://github.com/coronas2k/labwarden/issues/151)) ([adf0c29](https://github.com/coronas2k/labwarden/commit/adf0c29d0be946aee918954db97a2cca1121e511))
+* speed up image/vuln queries, isolate web chunks, and trim dead code ([#158](https://github.com/coronas2k/labwarden/issues/158)) ([0c22656](https://github.com/coronas2k/labwarden/commit/0c22656b58290aceb457b4f149838b312d642293))
+* **store:** speed up packages, rollup, and metrics queries ([#159](https://github.com/coronas2k/labwarden/issues/159)) ([172137e](https://github.com/coronas2k/labwarden/commit/172137e0cf9443d70c976cbac9e628bdcace4b41))
+
 ## [0.7.2](https://github.com/coronas2k/labwarden/compare/v0.7.1...v0.7.2) (2026-12-25)
 
 
