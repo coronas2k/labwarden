@@ -506,6 +506,9 @@ func (s *Store) computePatchSnapshot(ctx context.Context) (*patchSnapshot, error
 			targetRules[scopeKey{vid, tid}] = status
 		}
 	}
+	if err := trRows.Err(); err != nil {
+		return nil, err
+	}
 	if err := trRows.Close(); err != nil {
 		return nil, err
 	}
@@ -546,6 +549,9 @@ func (s *Store) computePatchSnapshot(ctx context.Context) (*patchSnapshot, error
 		if info := eIdx.lookup(eol.NormalizeDistro(distro)); info != nil && info.State == "eol" {
 			ended[tid] = info
 		}
+	}
+	if err := tRows.Err(); err != nil {
+		return nil, err
 	}
 	if err := tRows.Close(); err != nil {
 		return nil, err
@@ -597,6 +603,9 @@ func (s *Store) computePatchSnapshot(ctx context.Context) (*patchSnapshot, error
 		}
 		allImages[im.key] = &im
 	}
+	if err := iRows.Err(); err != nil {
+		return nil, err
+	}
 	if err := iRows.Close(); err != nil {
 		return nil, err
 	}
@@ -641,6 +650,9 @@ func (s *Store) computePatchSnapshot(ctx context.Context) (*patchSnapshot, error
 			KEV:      kev,
 			Aliases:  aliases,
 		}
+	}
+	if err := vRows.Err(); err != nil {
+		return nil, err
 	}
 	if err := vRows.Close(); err != nil {
 		return nil, err
@@ -790,6 +802,9 @@ func (s *Store) computePatchSnapshot(ctx context.Context) (*patchSnapshot, error
 			blockOrder = append(blockOrder, bid)
 		}
 		blockGroups[bid] = append(blockGroups[bid], fp)
+	}
+	if err := fRows.Err(); err != nil {
+		return nil, err
 	}
 	if err := fRows.Close(); err != nil {
 		return nil, err
