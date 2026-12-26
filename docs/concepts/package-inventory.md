@@ -14,6 +14,10 @@ Each row aggregates by **package name, version, and ecosystem (`pkg_type`)**, sh
 
 Only installed packages count. Package files that are merely downloaded, such as `.deb` files left in `/var/cache/apt/archives` or `.rpm` files in a download folder, are left out of the inventory and of the findings. They stay in the raw SBOM.
 
+### Files that belong to a system package
+
+System packages often bring other software with them: a Go program carries its modules, and `python3-setuptools` carries Python libraries. Syft records which `deb`, `rpm` or `apk` package installed such files. When a vulnerability in one of them is fixed upstream, the **Patch** page lists it under **Comes with a system package** and names the package to update. It gives no `pip`, `npm` or replace-this-file command, because only the distribution's update can fix those files.
+
 ### Asynchronous indexing
 
 Packages are indexed in the background, so indexing never delays vulnerability matching:

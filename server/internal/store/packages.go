@@ -25,7 +25,8 @@ func (s *Store) ReplaceTargetPackages(ctx context.Context, targetID int64, expec
 	var current, alreadyIndexed bool
 	var oldSHA string
 	err = tx.QueryRowContext(ctx, `SELECT t.retired_at IS NULL AND ts.sha256=?,
-		  ts.pkgs_status='indexed' AND ts.pkgs_sha=?, ts.pkgs_sha
+		  ts.pkgs_status='indexed' AND ts.pkgs_sha=?
+		    AND NOT EXISTS(SELECT 1 FROM sbom_package_sets WHERE sha256=ts.pkgs_sha AND stale=1), ts.pkgs_sha
 		FROM targets t JOIN target_sboms ts ON ts.target_id=t.id WHERE t.id=?`,
 		expectedSHA, expectedSHA, targetID).Scan(&current, &alreadyIndexed, &oldSHA)
 	if errors.Is(err, sql.ErrNoRows) || (err == nil && (!current || alreadyIndexed)) {
@@ -35,24 +36,32 @@ func (s *Store) ReplaceTargetPackages(ctx context.Context, targetID int64, expec
 		return false, err
 	}
 	var cached bool
-	if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM sbom_package_sets WHERE sha256=?)`, expectedSHA).Scan(&cached); err != nil {
+	if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM sbom_package_sets WHERE sha256=? AND stale=0)`, expectedSHA).Scan(&cached); err != nil {
 		return false, err
 	}
 	if !cached {
+		// Replaces a stale set; deleting it deletes its packages.
+		if _, err := tx.ExecContext(ctx, `DELETE FROM sbom_package_sets WHERE sha256=?`, expectedSHA); err != nil {
+			return false, err
+		}
 		if _, err := tx.ExecContext(ctx, `INSERT INTO sbom_package_sets(sha256) VALUES(?)`, expectedSHA); err != nil {
 			return false, err
 		}
-		stmt, err := tx.PrepareContext(ctx, `INSERT INTO sbom_packages(sha256,seq,name,version,type,purl,location)
-			VALUES(?,?,?,?,?,?,?)`)
+		stmt, err := tx.PrepareContext(ctx, `INSERT INTO sbom_packages(sha256,seq,name,version,type,purl,location,owner,owner_version)
+			VALUES(?,?,?,?,?,?,?,?,?)`)
 		if err != nil {
 			return false, err
 		}
 		defer stmt.Close()
 		for i, p := range pkgs {
-			if _, err := stmt.ExecContext(ctx, expectedSHA, i+1, p.Name, p.Version, p.Type, p.PURL, p.Location); err != nil {
+			if _, err := stmt.ExecContext(ctx, expectedSHA, i+1, p.Name, p.Version, p.Type, p.PURL, p.Location, p.Owner, p.OwnerVersion); err != nil {
 				return false, err
 			}
 		}
+	}
+	owners, err := ownersInvolvedTx(ctx, tx, expectedSHA)
+	if err != nil {
+		return false, err
 	}
 	if _, err := tx.ExecContext(ctx, `UPDATE target_sboms SET pkgs_sha=?, pkgs_status='indexed', pkgs_error=''
 		WHERE sha256=? AND target_id IN (SELECT id FROM targets WHERE retired_at IS NULL)`,
@@ -71,7 +80,19 @@ func (s *Store) ReplaceTargetPackages(ctx context.Context, targetID int64, expec
 	if err := tx.Commit(); err != nil {
 		return false, err
 	}
+	if owners {
+		s.bumpGen()
+	}
 	return true, nil
+}
+
+// ownersInvolvedTx reports whether switching the SBOM's targets to its package
+// set changes the owners the Patch page goes by: the new set or one it replaces
+// has some. Call it before the switch.
+func ownersInvolvedTx(ctx context.Context, tx *sql.Tx, sha string) (yes bool, err error) {
+	err = tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM sbom_packages WHERE owner<>''
+		AND (sha256=?1 OR sha256 IN (SELECT pkgs_sha FROM target_sboms WHERE sha256=?1)))`, sha).Scan(&yes)
+	return yes, err
 }
 
 // MarkTargetPackagesIndexedIfCached marks targetID indexed without parsing the
@@ -83,18 +104,28 @@ func (s *Store) MarkTargetPackagesIndexedIfCached(ctx context.Context, targetID 
 	}
 	defer tx.Rollback()
 	var cached bool
-	if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM sbom_package_sets WHERE sha256=?)`, expectedSHA).Scan(&cached); err != nil {
+	if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM sbom_package_sets WHERE sha256=? AND stale=0)`, expectedSHA).Scan(&cached); err != nil {
 		return false, err
 	}
 	if !cached {
 		return false, nil
+	}
+	owners, err := ownersInvolvedTx(ctx, tx, expectedSHA)
+	if err != nil {
+		return false, err
 	}
 	if _, err := tx.ExecContext(ctx, `UPDATE target_sboms SET pkgs_sha=?, pkgs_status='indexed', pkgs_error=''
 		WHERE target_id=? AND sha256=? AND target_id IN (SELECT id FROM targets WHERE retired_at IS NULL)`,
 		expectedSHA, targetID, expectedSHA); err != nil {
 		return false, err
 	}
-	return true, tx.Commit()
+	if err := tx.Commit(); err != nil {
+		return false, err
+	}
+	if owners {
+		s.bumpGen()
+	}
+	return true, nil
 }
 
 // PruneOrphanSBOMPackages removes cached SBOM package sets no longer referenced
@@ -126,7 +157,12 @@ func pruneOrphanSBOMPackagesTx(ctx context.Context, tx *sql.Tx) (int64, error) {
 	return n, nil
 }
 
+// MarkTargetPackagesFailed ends the attempts to index an SBOM. A stale set of
+// it stays in use as it is.
 func (s *Store) MarkTargetPackagesFailed(ctx context.Context, targetID int64, expectedSHA, errMsg string) error {
+	if _, err := s.w.ExecContext(ctx, `UPDATE sbom_package_sets SET stale=0 WHERE sha256=? AND stale=1`, expectedSHA); err != nil {
+		return err
+	}
 	_, err := s.w.ExecContext(ctx, `UPDATE target_sboms SET pkgs_status='failed', pkgs_error=?
 		WHERE target_id=? AND sha256=? AND NOT (pkgs_status='indexed' AND pkgs_sha=sha256)`, errMsg, targetID, expectedSHA)
 	return err
@@ -142,7 +178,8 @@ const packagePending = `(ts.pkgs_status='pending' OR (ts.pkgs_sha<>ts.sha256 AND
 func (s *Store) PendingPackageTargets(ctx context.Context, limit int) ([]pendingPackageTarget, error) {
 	rows, err := s.r.QueryContext(ctx, `SELECT ts.target_id, ts.sha256
 		FROM target_sboms ts JOIN targets t ON t.id=ts.target_id
-		WHERE t.retired_at IS NULL AND `+packagePending+` ORDER BY ts.target_id LIMIT ?`, max(0, limit))
+		WHERE t.retired_at IS NULL AND (`+packagePending+`
+			OR (ts.pkgs_status<>'failed' AND ts.pkgs_sha IN (SELECT sha256 FROM sbom_package_sets WHERE stale=1))) ORDER BY ts.target_id LIMIT ?`, max(0, limit))
 	if err != nil {
 		return nil, err
 	}
