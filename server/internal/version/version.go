@@ -498,7 +498,9 @@ func ResolveUpgrade(installed string, fixes []string, pkgType string) *Upgrade {
 	if IsOSPackage(pkgType) || full.major() == inst.major() {
 		return up
 	}
-	if stay := best(func(v *parsed) bool { return v.major() == inst.major() }); stay != nil {
+	if stay := best(func(v *parsed) bool {
+		return v.major() == inst.major() && !Inexact(installed, v.raw, pkgType)
+	}); stay != nil {
 		up.Stay = stay.raw
 	}
 	return up

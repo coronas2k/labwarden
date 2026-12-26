@@ -1118,6 +1118,7 @@ describe("Main console pages and Shell", () => {
     ["pinned", true, /pinned to one build by digest/],
     ["unchecked", false, /LABWARDEN_IMAGE_CHECK=true/],
     ["error", true, /The registry could not be asked/],
+    [undefined, true, /under several references/],
   ] as const)("says why a %s image was not compared (checks on: %s)", async (status, enabled, text) => {
     const qc = seededClient()
     const system = { ...SYSTEM, image_check: { ...SYSTEM.image_check, enabled } }

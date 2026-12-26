@@ -403,7 +403,7 @@ export interface PatchBlock {
   counts: PatchCounts
   by_host: Record<number, PatchHostCell>
   eol?: EOLInfo
-  image_status?: ImageStatus // unchecked blocks only
+  image_status?: ImageStatus // unchecked blocks only; absent when the image's references differ
 }
 
 export interface PatchSummary {
