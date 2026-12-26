@@ -2,7 +2,7 @@ import { useState, type ReactNode } from "react"
 import { usePrefetchQuery } from "@tanstack/react-query"
 import { Link } from "react-router"
 import NumberFlow from "@number-flow/react"
-import { CircleHelp, CircleSlash, Hourglass, Layers, PartyPopper, PowerOff, ScanSearch, Unplug } from "lucide-react"
+import { CircleHelp, CircleSlash, Hourglass, Layers, Package, PartyPopper, PowerOff, ScanSearch, Unplug } from "lucide-react"
 import { toast } from "sonner"
 import { DecisionForm, type DecisionVuln } from "@/components/finding"
 import { fixView, HostLinks, type InspectorView } from "@/components/fix-inspector"
@@ -240,11 +240,12 @@ const REASON: Record<PatchBlockReason, { icon: typeof Hourglass; note: string; n
   image: { icon: Layers, note: "The fix exists, but no newer image carries it yet.", next: () => "The packages are fixed upstream, but this image has not been rebuilt with them. LabWarden watches its registry and moves it to “Can be fixed now” when a newer image appears." },
   unchecked: { icon: ScanSearch, note: "The packages are fixed upstream, but LabWarden cannot tell whether a newer image has them.", next: uncheckedNext },
   inexact: { icon: CircleHelp, note: "The reference names a release line, not one version, so it may already include the fix.", next: (b) => `“${b.detail}” follows the newest release of that line, so it may already include the fix. Nothing needs an upgrade if it does. Pin an exact version or commit to be sure.` },
+  owned: { icon: Package, note: "A system package installed these files, so only its update can fix them.", next: (b) => `These files are part of ${b.name}. Update ${b.name} when the distribution ships a newer one, and the next scan shows whether it carries the fixes. Do not replace the files yourself: that can break ${b.name}, and its next update overwrites them.` },
   waiting: { icon: Hourglass, note: "The distribution knows about them and has not shipped a fix.", next: () => "There is no fixed version so far. It moves to “Can be fixed now” when the distribution ships one. Until then you can record that you know about it, with an end date so it comes back." },
   wontfix: { icon: CircleSlash, note: "The distribution has not planned a fix for this release.", next: () => "The distribution rated this as minor, postponed it or declined it, so do not expect an update soon. Its advisory says which. If you agree, accept the risk and say why. If not, remove the package or move to a newer release." },
   unknown: { icon: CircleSlash, note: "The database does not say whether a fix exists.", next: () => "The vulnerability database does not say whether a fix exists. Check the advisory before you decide." },
 }
-const ORDER: PatchBlockReason[] = ["eol", "image", "unchecked", "inexact", "waiting", "wontfix", "unknown"]
+const ORDER: PatchBlockReason[] = ["eol", "image", "unchecked", "inexact", "owned", "waiting", "wontfix", "unknown"]
 
 function BlockInspector({ block, hostById, deciding, onDeciding }: { block: PatchBlock; hostById: Map<number, HostRow>; deciding: boolean; onDeciding: (v: boolean) => void }) {
   const R = REASON[block.reason]

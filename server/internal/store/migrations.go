@@ -637,4 +637,14 @@ FROM (
 WHERE scans.id = d.id;
 DROP TABLE recount_scans;
 `,
+	// 20: record which OS package installed an indexed package's files. Sets
+	// from before are stale: they stay in use until the package backfill has
+	// read their SBOM again.
+	`
+ALTER TABLE sbom_packages ADD COLUMN owner TEXT NOT NULL DEFAULT '';
+ALTER TABLE sbom_packages ADD COLUMN owner_version TEXT NOT NULL DEFAULT '';
+CREATE INDEX sbom_packages_owned ON sbom_packages(sha256) WHERE owner <> '';
+ALTER TABLE sbom_package_sets ADD COLUMN stale INTEGER NOT NULL DEFAULT 0;
+UPDATE sbom_package_sets SET stale = 1;
+`,
 }

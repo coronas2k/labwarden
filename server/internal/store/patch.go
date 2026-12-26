@@ -100,7 +100,7 @@ type PatchFix struct {
 // PatchBlock groups active findings that have no installable fix yet.
 type PatchBlock struct {
 	ID        string                  `json:"id"`
-	Reason    string                  `json:"reason"` // eol | image | unchecked | inexact | waiting | wontfix | unknown
+	Reason    string                  `json:"reason"` // eol | image | unchecked | inexact | owned | waiting | wontfix | unknown
 	Name      string                  `json:"name"`
 	Detail    string                  `json:"detail"`
 	HostIDs   []int64                 `json:"host_ids"`
@@ -515,6 +515,21 @@ type patchContext struct {
 	ended          map[int64]*eol.Info
 	images         map[string]*patchImageMeta
 	imagesByTarget map[int64][]*patchImageMeta
+	owners         map[patchPlace]patchOwner
+}
+
+// patchPlace is one installed copy of a package on a target.
+type patchPlace struct {
+	targetID                     int64
+	name, version, typ, location string
+}
+
+// patchOwner is the OS package that installed another package's files.
+type patchOwner struct{ name, version string }
+
+// owner returns the OS package the finding's files came with, if any.
+func (c *patchContext) owner(f *patchRawFinding) patchOwner {
+	return c.owners[patchPlace{f.targetID, f.pkgName, f.pkgVersion, f.pkgType, f.location}]
 }
 
 func loadPatchContext(ctx context.Context, q *sql.Tx) (*patchContext, error) {
@@ -525,6 +540,7 @@ func loadPatchContext(ctx context.Context, q *sql.Tx) (*patchContext, error) {
 	c := &patchContext{
 		triage: triage,
 		ended:  map[int64]*eol.Info{}, images: map[string]*patchImageMeta{}, imagesByTarget: map[int64][]*patchImageMeta{},
+		owners: map[patchPlace]patchOwner{},
 	}
 
 	// Live targets whose system gets no more updates.
@@ -604,7 +620,25 @@ func loadPatchContext(ctx context.Context, q *sql.Tx) (*patchContext, error) {
 	if err := iRows.Close(); err != nil {
 		return nil, err
 	}
-	return c, nil
+
+	// A new SBOM keeps the last indexed set until its own is ready.
+	oRows, err := q.QueryContext(ctx, `SELECT ts.target_id, p.name, p.version, p.type, p.location, p.owner, p.owner_version
+		FROM target_sboms ts JOIN targets t ON t.id = ts.target_id AND t.retired_at IS NULL
+		JOIN sbom_packages p ON p.sha256 = ts.pkgs_sha AND p.owner <> ''
+		WHERE ts.pkgs_sha <> ''`)
+	if err != nil {
+		return nil, err
+	}
+	defer oRows.Close()
+	for oRows.Next() {
+		var at patchPlace
+		var o patchOwner
+		if err := oRows.Scan(&at.targetID, &at.name, &at.version, &at.typ, &at.location, &o.name, &o.version); err != nil {
+			return nil, err
+		}
+		c.owners[at] = o
+	}
+	return c, oRows.Err()
 }
 
 // active reports whether the finding counts: the narrowest triage rule decides.
@@ -633,6 +667,13 @@ func (c *patchContext) classify(f *patchRawFinding) (fixes []patchFixRef, stuck 
 		return nil, "image"
 	case fixed && version.IsOSPackage(f.pkgType):
 		return []patchFixRef{{id: "os:" + f.pkgType + ":" + patchSourceName(f.purl, f.pkgName)}}, ""
+	case fixed && c.owner(f).name != "":
+		// Upstream's fix does not reach these files. Their OS package has to
+		// bring it, which no longer happens on an ended system.
+		if c.ended[f.targetID] != nil {
+			return nil, "eol"
+		}
+		return nil, "owned"
 	case fixed && f.pkgType == "go-module":
 		return []patchFixRef{{id: "binary:" + f.location}}, ""
 	case fixed && version.Inexact(f.pkgVersion, f.fixVersions, f.pkgType):
@@ -896,6 +937,8 @@ func (s *Store) computePatchSnapshot(ctx context.Context) (*patchSnapshot, error
 			bid = fmt.Sprintf("eol:%d", f.targetID)
 		case "image", "unchecked":
 			bid = fmt.Sprintf("%s:%d", f.stuck, f.targetID)
+		case "owned":
+			bid = "owned:" + c.owner(f).name
 		default:
 			bid = f.stuck + ":" + patchSourceName(f.purl, f.pkgName)
 		}
@@ -1253,6 +1296,8 @@ func (s *Store) computePatchSnapshot(ctx context.Context) (*patchSnapshot, error
 			} else {
 				name = first.targetName
 			}
+		} else if first.stuck == "owned" {
+			name = c.owner(first).name
 		}
 		var detail string
 		if eolInfo != nil {
@@ -1261,9 +1306,13 @@ func (s *Store) computePatchSnapshot(ctx context.Context) (*patchSnapshot, error
 			verSeen := map[string]struct{}{}
 			var vers []string
 			for _, f := range fs {
-				if _, ok := verSeen[f.pkgVersion]; !ok {
-					verSeen[f.pkgVersion] = struct{}{}
-					vers = append(vers, f.pkgVersion)
+				v := f.pkgVersion
+				if first.stuck == "owned" {
+					v = c.owner(f).version
+				}
+				if _, ok := verSeen[v]; !ok {
+					verSeen[v] = struct{}{}
+					vers = append(vers, v)
 				}
 			}
 			detail = strings.Join(vers, ", ")

@@ -362,7 +362,7 @@ export interface PatchItem {
 }
 
 export type PatchFixKind = "os" | "app" | "binary" | "image" | "rebuild"
-export type PatchBlockReason = "eol" | "image" | "unchecked" | "inexact" | "waiting" | "wontfix" | "unknown"
+export type PatchBlockReason = "eol" | "image" | "unchecked" | "inexact" | "owned" | "waiting" | "wontfix" | "unknown"
 
 export interface PatchFix {
   id: string
