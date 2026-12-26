@@ -55,3 +55,26 @@ func TestParseKeepsFirstRepresentativeLocation(t *testing.T) {
 		t.Fatalf("Parse = %+v, %v; want %+v", got, err, want)
 	}
 }
+
+func TestParseSkipsDownloadedPackageFiles(t *testing.T) {
+	const doc = `{"artifacts":[
+		{"name":"tar","version":"2","type":"deb","locations":[{"path":"/var/lib/dpkg/status"}]},
+		{"name":"tar","version":"1","type":"deb","locations":[{"path":"/var/cache/apt/archives/tar_1_amd64.deb"}]},
+		{"name":"base-files","version":"12","type":"deb","locations":[{"path":"/var/lib/dpkg/status.d/base"}]},
+		{"name":"bash","version":"5","type":"rpm","locations":[{"path":"/var/lib/rpm/rpmdb.sqlite"}]},
+		{"name":"zlib","version":"1","type":"rpm","locations":[{"path":"/var/cache/dnf/zlib-1.x86_64.rpm"}]},
+		{"name":"musl","version":"1","type":"apk","locations":[{"path":"/lib/apk/db/installed"}]},
+		{"name":"left-pad","version":"1","type":"npm","locations":[{"path":"/srv/odd.deb"}]}
+	]}`
+	got, err := Parse(strings.NewReader(doc))
+	want := []Package{
+		{"tar", "2", "deb", "", "/var/lib/dpkg/status"},
+		{"base-files", "12", "deb", "", "/var/lib/dpkg/status.d/base"},
+		{"bash", "5", "rpm", "", "/var/lib/rpm/rpmdb.sqlite"},
+		{"musl", "1", "apk", "", "/lib/apk/db/installed"},
+		{"left-pad", "1", "npm", "", "/srv/odd.deb"},
+	}
+	if err != nil || !slices.Equal(got, want) {
+		t.Fatalf("Parse = %+v, %v; want %+v", got, err, want)
+	}
+}

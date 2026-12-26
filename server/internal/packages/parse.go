@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"strings"
 )
 
 const MaxArtifacts = 50000
@@ -14,8 +15,16 @@ type Package struct {
 	Name, Version, Type, PURL, Location string
 }
 
+// Downloaded reports whether an OS package was read from a package file, such
+// as one left in /var/cache/apt/archives, and not from the package database.
+// Syft catalogs *.deb and *.rpm files too, but nothing in them is installed.
+func Downloaded(pkgType, path string) bool {
+	return (pkgType == "deb" || pkgType == "rpm") && strings.HasSuffix(path, "."+pkgType)
+}
+
 // Parse decodes one artifact at a time. Count even unnamed and duplicate
-// artifacts against the limit, before retaining any of their fields.
+// artifacts against the limit, before retaining any of their fields. Package
+// files that are only downloaded are left out.
 func Parse(r io.Reader) ([]Package, error) {
 	d := json.NewDecoder(r)
 	d.UseNumber()
@@ -56,7 +65,7 @@ func Parse(r io.Reader) ([]Package, error) {
 			}
 			path := a.Locations[0].Path
 			k := [4]string{a.Name, a.Version, a.Type, path}
-			if a.Name == "" || seen[k] {
+			if a.Name == "" || seen[k] || Downloaded(a.Type, path) {
 				continue
 			}
 			seen[k] = true

@@ -598,4 +598,43 @@ FROM (
 ) d
 WHERE scans.id = d.scan_id;
 `,
+	// 19: drop packages and findings read from downloaded package files
+	// (*.deb, *.rpm), which are not installed, and recount their scans.
+	// Doing it here keeps the next scan from reporting them all as fixed.
+	`
+CREATE TABLE recount_scans AS
+  SELECT DISTINCT scan_id AS id FROM findings
+  WHERE (pkg_type='deb' AND location GLOB '*.deb') OR (pkg_type='rpm' AND location GLOB '*.rpm');
+DELETE FROM findings
+  WHERE (pkg_type='deb' AND location GLOB '*.deb') OR (pkg_type='rpm' AND location GLOB '*.rpm');
+DELETE FROM sbom_packages
+  WHERE (type='deb' AND location GLOB '*.deb') OR (type='rpm' AND location GLOB '*.rpm');
+UPDATE scans SET
+  critical = d.c, high = d.h, medium = d.m, low = d.l, negligible = d.n, unknown = d.u,
+  total = d.t, fixable = d.f
+FROM (
+  SELECT r.id, COALESCE(SUM(f.sev_rank=5),0) c, COALESCE(SUM(f.sev_rank=4),0) h, COALESCE(SUM(f.sev_rank=3),0) m,
+    COALESCE(SUM(f.sev_rank=2),0) l, COALESCE(SUM(f.sev_rank=1),0) n, COALESCE(SUM(f.sev_rank=0),0) u,
+    COUNT(f.id) t, COALESCE(SUM(f.fix_state='fixed'),0) f
+  FROM recount_scans r LEFT JOIN findings f ON f.scan_id = r.id
+  GROUP BY r.id
+) d
+WHERE scans.id = d.id;
+UPDATE scans SET
+  dedup_critical = d.c, dedup_high = d.h, dedup_medium = d.m, dedup_low = d.l,
+  dedup_negligible = d.n, dedup_unknown = d.u, dedup_total = d.t, dedup_fixable = d.f, dedup_vulns = d.vulns
+FROM (
+  SELECT id, COALESCE(SUM(sev_rank=5),0) c, COALESCE(SUM(sev_rank=4),0) h, COALESCE(SUM(sev_rank=3),0) m,
+    COALESCE(SUM(sev_rank=2),0) l, COALESCE(SUM(sev_rank=1),0) n, COALESCE(SUM(sev_rank=0),0) u,
+    COUNT(vuln_id) t, COALESCE(SUM(fixable),0) f, COUNT(DISTINCT vuln_id) vulns
+  FROM (
+    SELECT r.id, f.vuln_id, MAX(f.sev_rank) sev_rank, MAX(f.fix_state='fixed') fixable
+    FROM recount_scans r LEFT JOIN findings f ON f.scan_id = r.id
+    GROUP BY r.id, f.vuln_id, f.pkg_name, f.pkg_type, f.location
+  )
+  GROUP BY id
+) d
+WHERE scans.id = d.id;
+DROP TABLE recount_scans;
+`,
 }

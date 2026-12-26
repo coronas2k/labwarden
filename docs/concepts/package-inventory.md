@@ -12,6 +12,8 @@ Each row aggregates by **package name, version, and ecosystem (`pkg_type`)**, sh
 - First representative installation path recorded by Syft
 - Distinct active vulnerability and CISA KEV counts for that exact package version
 
+Only installed packages count. Package files that are merely downloaded, such as `.deb` files left in `/var/cache/apt/archives` or `.rpm` files in a download folder, are left out of the inventory and of the findings. They stay in the raw SBOM.
+
 ### Asynchronous indexing
 
 Packages are indexed in the background, so indexing never delays vulnerability matching:
