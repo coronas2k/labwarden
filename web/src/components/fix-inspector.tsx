@@ -54,7 +54,7 @@ export function fixView({ fix: f, hostById, imageByKey, chosen, onTick, onStay, 
           ["Installed", f.from],
           ...(f.stay ? [] : [["Upgrade to", <span key="to" className="font-medium">{f.to}</span>] as [ReactNode, ReactNode]]),
           ["On", <HostLinks key="on" hosts={fixHosts} />],
-          ...(f.unconfirmed ? [["May clear", <>{plural(f.activeCount, "finding")}: {sevText(f.activeCounts)}<span className="block text-xs text-muted-foreground">Unconfirmed until the new image is scanned</span></>]] as [ReactNode, ReactNode][] : []),
+          ...(f.unconfirmed ? [["May clear", <>{plural(f.activeCount, "finding")}: {sevText(f.activeCounts)}<span className="block text-xs text-muted-foreground">{f.kind === "binary" ? "Unconfirmed until the new binary is scanned" : "Unconfirmed until the new image is scanned"}</span></>]] as [ReactNode, ReactNode][] : []),
         ]} />
         {f.stay && (
           <Section title="Upgrade to">

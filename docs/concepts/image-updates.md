@@ -21,6 +21,14 @@ Docker agents report the running containers of their host: name, image reference
 | `not_found` | Tag or repository was not found upstream (e.g. removed or private without credentials) |
 | `error` | Upstream check failed (network error, rate limit, auth failure) |
 
+### What this means on the Patch page
+
+A fixed package inside an image needs a newer image. The status decides what the **Patch** page says:
+
+- `outdated` or `local`: listed under **Can be fixed now**, as an image update or a rebuild.
+- `current`: **Waiting for a newer image**. The check ran, and no newer image exists.
+- `pinned`, `unchecked`, `not_found` or `error`: **Newer image not checked**. A newer image may exist, but LabWarden does not know. The page names the reason and what to do about it.
+
 ## Scheduling and rate-limit etiquette
 
 - New images reported by an agent are queued for checking within minutes.

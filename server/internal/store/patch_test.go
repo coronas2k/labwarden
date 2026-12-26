@@ -112,7 +112,7 @@ func TestPatchModelGroupingStayKEVAndAdvisories(t *testing.T) {
 		t.Fatalf("pyFix stay mismatch: %+v", pyFix)
 	}
 	binFix, ok := fixByID["binary:/usr/local/bin/caddy"]
-	if !ok || binFix.Name != "caddy" || binFix.From != "1 Go modules" || binFix.To != "A newer build" {
+	if !ok || binFix.Name != "caddy" || binFix.From != "1 Go modules" || binFix.To != "A newer build" || !binFix.Unconfirmed {
 		t.Fatalf("binFix mismatch: %+v", binFix)
 	}
 	nginxKey := "nginx|1.25||sha256:old"

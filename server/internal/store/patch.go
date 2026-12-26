@@ -100,7 +100,7 @@ type PatchFix struct {
 // PatchBlock groups active findings that have no installable fix yet.
 type PatchBlock struct {
 	ID        string                  `json:"id"`
-	Reason    string                  `json:"reason"` // eol | image | waiting | wontfix | unknown
+	Reason    string                  `json:"reason"` // eol | image | unchecked | inexact | waiting | wontfix | unknown
 	Name      string                  `json:"name"`
 	Detail    string                  `json:"detail"`
 	HostIDs   []int64                 `json:"host_ids"`
@@ -111,6 +111,8 @@ type PatchBlock struct {
 	Counts    PatchCounts             `json:"counts"`
 	ByHost    map[int64]PatchHostCell `json:"by_host"`
 	EOL       *eol.Info               `json:"eol,omitempty"`
+	// ImageStatus says why an unchecked block's image has no known update.
+	ImageStatus string `json:"image_status,omitempty"`
 }
 
 // PatchSummary holds exact fleet-wide and per-host active totals.
@@ -621,14 +623,20 @@ func (c *patchContext) classify(f *patchRawFinding) (fixes []patchFixRef, stuck 
 				fixes = append(fixes, patchFixRef{"image:" + im.key, im})
 			}
 		}
-		if len(fixes) == 0 {
-			return nil, "image"
+		if len(fixes) > 0 {
+			return fixes, ""
 		}
-		return fixes, ""
+		// Only a finished comparison can say that no newer image exists.
+		if len(linked) > 0 && !slices.ContainsFunc(linked, func(im *patchImageMeta) bool { return im.status == "current" }) {
+			return nil, "unchecked"
+		}
+		return nil, "image"
 	case fixed && version.IsOSPackage(f.pkgType):
 		return []patchFixRef{{id: "os:" + f.pkgType + ":" + patchSourceName(f.purl, f.pkgName)}}, ""
 	case fixed && f.pkgType == "go-module":
 		return []patchFixRef{{id: "binary:" + f.location}}, ""
+	case fixed && version.Inexact(f.pkgVersion, f.fixVersions, f.pkgType):
+		return nil, "inexact"
 	case fixed:
 		return []patchFixRef{{id: patchAppFix(f)}}, ""
 	case c.ended[f.targetID] != nil && version.IsOSPackage(f.pkgType):
@@ -886,8 +894,8 @@ func (s *Store) computePatchSnapshot(ctx context.Context) (*patchSnapshot, error
 		switch f.stuck {
 		case "eol":
 			bid = fmt.Sprintf("eol:%d", f.targetID)
-		case "image":
-			bid = fmt.Sprintf("image:%d", f.targetID)
+		case "image", "unchecked":
+			bid = fmt.Sprintf("%s:%d", f.stuck, f.targetID)
 		default:
 			bid = f.stuck + ":" + patchSourceName(f.purl, f.pkgName)
 		}
@@ -1164,7 +1172,7 @@ func (s *Store) computePatchSnapshot(ctx context.Context) (*patchSnapshot, error
 				From:          from,
 				To:            to,
 				Stay:          stayLabel,
-				Unconfirmed:   im != nil,
+				Unconfirmed:   im != nil || kind == "binary",
 				ImageKey:      imgKey,
 				HostIDs:       hostIDs,
 				Packages:      pkgs,
@@ -1233,7 +1241,11 @@ func (s *Store) computePatchSnapshot(ctx context.Context) (*patchSnapshot, error
 		if first.stuck == "eol" {
 			eolInfo = c.ended[first.targetID]
 		}
-		whole := first.stuck == "eol" || first.stuck == "image"
+		whole := first.stuck == "eol" || first.stuck == "image" || first.stuck == "unchecked"
+		var imageStatus string
+		if first.stuck == "unchecked" {
+			imageStatus = c.imagesByTarget[first.targetID][0].status
+		}
 		name := patchSourceName(first.purl, first.pkgName)
 		if whole {
 			if first.targetName == "/" {
@@ -1313,6 +1325,8 @@ func (s *Store) computePatchSnapshot(ctx context.Context) (*patchSnapshot, error
 				Counts:    counts,
 				ByHost:    byHost,
 				EOL:       eolInfo,
+
+				ImageStatus: imageStatus,
 			},
 			search: buildSearch(name, pkgs, fs, ""),
 		})

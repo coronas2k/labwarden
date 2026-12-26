@@ -2,7 +2,7 @@
 
 import { useEffect, useRef } from "react"
 import { queryOptions, useQuery, useQueryClient } from "@tanstack/react-query"
-import { api, type EOLInfo, type ImageRow, type ImageStatus, type SystemInfo } from "@/lib/api"
+import { api, type EOLInfo, type ImageRow, type ImageStatus, type PatchBlockReason, type SystemInfo } from "@/lib/api"
 
 export type Severity = "critical" | "high" | "medium" | "low" | "negligible" | "unknown"
 export type Counts = Record<Severity, number>
@@ -40,7 +40,16 @@ export interface Advisory {
   aliases: string[]
 }
 
-export type Stuck = "waiting" | "wontfix" | "unknown"
+// Why an open finding has no fix to install.
+export const NO_FIX_REASON: Record<PatchBlockReason, string> = {
+  eol: "System no longer supported",
+  image: "Waiting for a newer image",
+  unchecked: "Newer image not checked",
+  inexact: "Version not exact",
+  waiting: "No fix released yet",
+  wontfix: "No fix scheduled",
+  unknown: "No information",
+}
 
 // Advisory text, first sentence, cleaned up for a table row.
 export function titleOf(description: string, fallback: string) {
