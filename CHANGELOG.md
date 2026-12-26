@@ -1,5 +1,14 @@
 # Changelog
 
+## [0.7.4](https://github.com/coronas2k/labwarden/compare/v0.7.3...v0.7.4) (2026-12-26)
+
+
+### Bug Fixes
+
+* ignore package files that are not installed ([#161](https://github.com/coronas2k/labwarden/issues/161)) ([0ea1a3d](https://github.com/coronas2k/labwarden/commit/0ea1a3d15b54f98665215f7b6ad7a8e4e28b63b1))
+* say "not checked" and "no fix scheduled" ([#162](https://github.com/coronas2k/labwarden/issues/162)) ([2dc04a0](https://github.com/coronas2k/labwarden/commit/2dc04a0bb743c4d8d676094a4537da07caf45d12))
+* send owned files to the package that owns them ([#163](https://github.com/coronas2k/labwarden/issues/163)) ([4a050fd](https://github.com/coronas2k/labwarden/commit/4a050fd15c2a66d085976f5e7ca2f4774e930bad))
+
 ## [0.7.3](https://github.com/coronas2k/labwarden/compare/v0.7.2...v0.7.3) (2026-12-25)
 
 
