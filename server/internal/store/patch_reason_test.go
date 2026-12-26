@@ -117,6 +117,29 @@ func TestPatchOwnedFiles(t *testing.T) {
 	if err != nil || info.StuckCount != 2 || len(info.FixIDs) != 1 {
 		t.Errorf("details = %+v, %v; want them to agree with the Patch page", info, err)
 	}
+
+	// A new SBOM without owners must refresh the page too, read or cached.
+	unowned := []PackageEntry{{Name: "stdlib", Version: "go1.19", Type: "go-module", Location: "/usr/bin/skopeo"}}
+	exec(`UPDATE target_sboms SET sha256='s2'`)
+	if ok, err := s.ReplaceTargetPackages(ctx, 1, "s2", unowned); err != nil || !ok {
+		t.Fatalf("index s2: %v, %v", ok, err)
+	}
+	if p, err := s.Patch(ctx, 0, ""); err != nil || p.Summary.Fixable != 3 {
+		t.Errorf("after s2: %+v, %v; want 3 fixable", p.Summary, err)
+	}
+	exec(`INSERT INTO sbom_package_sets(sha256) VALUES ('s')`)
+	exec(`INSERT INTO sbom_packages(sha256,seq,name,version,type,location,owner) VALUES ('s',1,'stdlib','go1.19','go-module','/usr/bin/skopeo','skopeo')`)
+	exec(`UPDATE target_sboms SET pkgs_sha='s' WHERE target_id=1`)
+	s.bumpGen()
+	if p, err := s.Patch(ctx, 0, ""); err != nil || p.Summary.Fixable != 2 {
+		t.Errorf("owned again: %+v, %v; want 2 fixable", p.Summary, err)
+	}
+	if ok, err := s.MarkTargetPackagesIndexedIfCached(ctx, 1, "s2"); err != nil || !ok {
+		t.Fatalf("cached s2: %v, %v", ok, err)
+	}
+	if p, err := s.Patch(ctx, 0, ""); err != nil || p.Summary.Fixable != 3 {
+		t.Errorf("after cached s2: %+v, %v; want 3 fixable", p.Summary, err)
+	}
 }
 
 func TestMigrationV20ReindexesPackages(t *testing.T) {
@@ -179,6 +202,19 @@ func TestMigrationV20ReindexesPackages(t *testing.T) {
 	}
 	check(1, "skopeo")
 	if err := s.MarkTargetPackagesFailed(ctx, 1, "s", "cannot open stored SBOM"); err != nil {
+		t.Fatal(err)
+	}
+	check(0, "skopeo")
+
+	// Nor is a new SBOM that fails while the stale set of the old one is in use.
+	if _, err := s.w.ExecContext(ctx, `UPDATE sbom_package_sets SET stale = 1`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.w.ExecContext(ctx, `UPDATE target_sboms SET sha256 = 'new'`); err != nil {
+		t.Fatal(err)
+	}
+	check(1, "skopeo")
+	if err := s.MarkTargetPackagesFailed(ctx, 1, "new", "cannot open stored SBOM"); err != nil {
 		t.Fatal(err)
 	}
 	check(0, "skopeo")

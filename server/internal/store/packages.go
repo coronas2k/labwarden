@@ -5,7 +5,6 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
-	"slices"
 	"strings"
 
 	"github.com/coronas2k/labwarden/server/internal/packages"
@@ -60,6 +59,10 @@ func (s *Store) ReplaceTargetPackages(ctx context.Context, targetID int64, expec
 			}
 		}
 	}
+	owners, err := ownersInvolvedTx(ctx, tx, expectedSHA)
+	if err != nil {
+		return false, err
+	}
 	if _, err := tx.ExecContext(ctx, `UPDATE target_sboms SET pkgs_sha=?, pkgs_status='indexed', pkgs_error=''
 		WHERE sha256=? AND target_id IN (SELECT id FROM targets WHERE retired_at IS NULL)`,
 		expectedSHA, expectedSHA); err != nil {
@@ -77,11 +80,19 @@ func (s *Store) ReplaceTargetPackages(ctx context.Context, targetID int64, expec
 	if err := tx.Commit(); err != nil {
 		return false, err
 	}
-	// Owners decide the advice on the Patch page.
-	if slices.ContainsFunc(pkgs, func(p PackageEntry) bool { return p.Owner != "" }) {
+	if owners {
 		s.bumpGen()
 	}
 	return true, nil
+}
+
+// ownersInvolvedTx reports whether switching the SBOM's targets to its package
+// set changes the owners the Patch page goes by: the new set or one it replaces
+// has some. Call it before the switch.
+func ownersInvolvedTx(ctx context.Context, tx *sql.Tx, sha string) (yes bool, err error) {
+	err = tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM sbom_packages WHERE owner<>''
+		AND (sha256=?1 OR sha256 IN (SELECT pkgs_sha FROM target_sboms WHERE sha256=?1)))`, sha).Scan(&yes)
+	return yes, err
 }
 
 // MarkTargetPackagesIndexedIfCached marks targetID indexed without parsing the
@@ -99,19 +110,19 @@ func (s *Store) MarkTargetPackagesIndexedIfCached(ctx context.Context, targetID 
 	if !cached {
 		return false, nil
 	}
+	owners, err := ownersInvolvedTx(ctx, tx, expectedSHA)
+	if err != nil {
+		return false, err
+	}
 	if _, err := tx.ExecContext(ctx, `UPDATE target_sboms SET pkgs_sha=?, pkgs_status='indexed', pkgs_error=''
 		WHERE target_id=? AND sha256=? AND target_id IN (SELECT id FROM targets WHERE retired_at IS NULL)`,
 		expectedSHA, targetID, expectedSHA); err != nil {
 		return false, err
 	}
-	var owned bool
-	if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM sbom_packages WHERE sha256=? AND owner<>'')`, expectedSHA).Scan(&owned); err != nil {
-		return false, err
-	}
 	if err := tx.Commit(); err != nil {
 		return false, err
 	}
-	if owned {
+	if owners {
 		s.bumpGen()
 	}
 	return true, nil
@@ -168,7 +179,7 @@ func (s *Store) PendingPackageTargets(ctx context.Context, limit int) ([]pending
 	rows, err := s.r.QueryContext(ctx, `SELECT ts.target_id, ts.sha256
 		FROM target_sboms ts JOIN targets t ON t.id=ts.target_id
 		WHERE t.retired_at IS NULL AND (`+packagePending+`
-			OR ts.pkgs_sha IN (SELECT sha256 FROM sbom_package_sets WHERE stale=1)) ORDER BY ts.target_id LIMIT ?`, max(0, limit))
+			OR (ts.pkgs_status<>'failed' AND ts.pkgs_sha IN (SELECT sha256 FROM sbom_package_sets WHERE stale=1))) ORDER BY ts.target_id LIMIT ?`, max(0, limit))
 	if err != nil {
 		return nil, err
 	}
