@@ -1,0 +1,58 @@
+name: publish-main-image
+
+# One-off: publishes the dashboard image for one tested commit of main, without
+# a release. It pushes only the tag main-<commit>; `latest`, version tags, the
+# GitHub Release and the pins stay as they are. The agent image is unchanged
+# since v0.7.3, so the dashboard keeps showing that one.
+
+on:
+  push:
+    branches: [ci/publish-main-image]
+
+permissions: {}
+
+env:
+  COMMIT: 4a050fd1
+  IMAGE: ghcr.io/coronas2k/labwarden
+
+jobs:
+  publish:
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      packages: write
+      id-token: write # Sigstore signing certificate for the attestation
+      attestations: write
+      artifact-metadata: write # storage record for the attested image
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: 4a050fd15c2a66d085976f5e7ca2f4774e930bad
+      - uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1 # v4.4.0
+        with:
+          platforms: arm64
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - id: server
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: .
+          platforms: linux/amd64,linux/arm64
+          build-args: VERSION=main-${{ env.COMMIT }}
+          tags: ${{ env.IMAGE }}:main-${{ env.COMMIT }}
+          labels: |
+            org.opencontainers.image.source=https://github.com/coronas2k/labwarden
+            org.opencontainers.image.revision=4a050fd15c2a66d085976f5e7ca2f4774e930bad
+            org.opencontainers.image.version=main-${{ env.COMMIT }}
+          provenance: mode=max
+          sbom: true
+          push: true
+      - uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-name: ${{ env.IMAGE }}
+          subject-digest: ${{ steps.server.outputs.digest }}
+          push-to-registry: true
