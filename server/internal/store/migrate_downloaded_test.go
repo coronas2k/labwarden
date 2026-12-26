@@ -44,6 +44,22 @@ func TestMigrationV19DropsDownloadedPackages(t *testing.T) {
 	exec(`INSERT INTO sbom_packages(sha256, seq, name, version, type, purl, location) VALUES
 		('s', 0, 'tar', '2', 'deb', '', '/var/lib/dpkg/status'),
 		('s', 1, 'tar', '1', 'deb', '', '/var/cache/apt/archives/tar_1_amd64.deb')`)
+	// Target 200: scan 201 follows 200. Of its 3 new findings one is a downloaded
+	// file, and so is one of the 2 that went away.
+	const later = "2026-04-02T00:00:00Z"
+	exec(`INSERT INTO targets(id, host_id, name, type, latest_scan_id, first_seen, last_scanned) VALUES (200, 1, '/var', 'directory', 201, ?, ?)`, ts, later)
+	exec(`INSERT INTO scans(id, target_id, host_id, scanned_at, received_at, new_count, fixed_count) VALUES (200, 200, 1, ?1, ?1, 0, 0), (201, 200, 1, ?2, ?2, 3, 2)`, ts, later)
+	exec(`INSERT INTO findings(scan_id, vuln_id, severity, sev_rank, pkg_name, pkg_version, pkg_type, location, fix_state, first_seen, is_current) VALUES
+		(200, 'CVE-1', 'Critical', 5, 'gone', '1', 'deb', '/var/a/gone.deb', 'fixed', ?1, 0),
+		(200, 'CVE-1', 'Critical', 5, 'kept', '1', 'deb', '/var/a/kept.deb', 'fixed', ?1, 0),
+		(201, 'CVE-1', 'Critical', 5, 'kept', '1', 'deb', '/var/a/kept.deb', 'fixed', ?1, 1),
+		(201, 'CVE-1', 'Critical', 5, 'new', '1', 'deb', '/var/a/new.deb', 'fixed', ?2, 1),
+		(201, 'CVE-2', 'High', 4, 'both', '1', 'deb', '/var/a/both.deb', 'fixed', ?1, 1),
+		(201, 'CVE-2', 'High', 4, 'both', '1', 'deb', '/var/lib/dpkg/status', 'fixed', ?2, 1)`, ts, later)
+	for _, name := range []string{"new", "both", "other"} {
+		exec(`INSERT INTO notify_pending(host_id, host, target_id, target, kind, vuln_id, severity, pkg_name, pkg_version, created_at)
+			VALUES (1, 'web1', 200, '/var', 'scan', CASE ?1 WHEN 'both' THEN 'CVE-2' ELSE 'CVE-1' END, 'High', ?1, '1', ?2)`, name, later)
+	}
 	raw.Close()
 
 	s, err := Open(path)
@@ -71,5 +87,16 @@ func TestMigrationV19DropsDownloadedPackages(t *testing.T) {
 	var n int
 	if err := s.r.QueryRowContext(ctx, `SELECT COUNT(*) FROM sbom_packages`).Scan(&n); err != nil || n != 1 {
 		t.Errorf("packages left = %d, %v; want 1", n, err)
+	}
+	var added, fixed int
+	if err := s.r.QueryRowContext(ctx, `SELECT new_count, fixed_count FROM scans WHERE id = 201`).Scan(&added, &fixed); err != nil || added != 2 || fixed != 1 {
+		t.Errorf("scan 201: %d new, %d fixed, %v; want 2 and 1", added, fixed, err)
+	}
+	var queued string
+	if err := s.r.QueryRowContext(ctx, `SELECT group_concat(pkg_name) FROM (SELECT pkg_name FROM notify_pending ORDER BY id)`).Scan(&queued); err != nil || queued != "both,other" {
+		t.Errorf("queued alerts = %q, %v; want both,other", queued, err)
+	}
+	if err := s.r.QueryRowContext(ctx, `SELECT COUNT(*) FROM sqlite_master WHERE name IN ('downloaded', 'recount_scans')`).Scan(&n); err != nil || n != 0 {
+		t.Errorf("helper tables left = %d, %v", n, err)
 	}
 }
