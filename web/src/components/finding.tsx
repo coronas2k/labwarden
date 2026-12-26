@@ -35,7 +35,7 @@ const linkLabel = (u: string) => {
   return u.replace(/^https?:\/\/(www\.)?/, "")
 }
 
-export const FIX_STATE: Record<string, string> = { fixed: "Fix released", "not-fixed": "No fix released yet", "wont-fix": "Will not be fixed", unknown: "No fix information" }
+export const FIX_STATE: Record<string, string> = { fixed: "Fix released", "not-fixed": "No fix released yet", "wont-fix": "No fix scheduled", unknown: "No fix information" }
 
 export function FindingDetail({ id, preview }: { id: string; preview?: VulnRow }) {
   const { hosts: fleetHosts, hostById } = useHosts()

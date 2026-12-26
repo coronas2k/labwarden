@@ -178,6 +178,7 @@ const SYSTEM = {
   data_version: 1,
   scanner: { available: true, grype_version: "0.90.0", db_built: new Date().toISOString() },
   queue: { queued: 0, running: 0, failed_24h: 0, rematching: 0, next_db_update: "", image_checks: 0 },
+  image_check: { enabled: true, interval_hours: 24, registries: [], with_credentials: [], last_checked: "" },
 } as unknown as SystemInfo
 
 const zeroCounts = (): PatchCounts => ({ critical: 0, high: 0, medium: 0, low: 0, negligible: 0, unknown: 0 })
@@ -863,7 +864,7 @@ describe("Main console pages and Shell", () => {
 
     renderWithProviders(<PatchPage />, { queryClient: qc, initialEntries: ["/"] })
     await user.click(screen.getByRole("tab", { name: "2 ticked" }))
-    expect(await screen.findByText(/Plus up to 1 finding in updated images/i)).toBeInTheDocument()
+    expect(await screen.findByText(/Plus up to 1 finding if the new images and programs carry the fixes/i)).toBeInTheDocument()
   })
 
   it("filters FindingsPage by decision status from the rail and preserves literal commas in group names", async () => {
@@ -975,7 +976,7 @@ describe("Main console pages and Shell", () => {
     firstSeenTrigger.focus()
     await user.keyboard("{ArrowDown}")
     await user.click(await screen.findByRole("option", { name: "Any time" }))
-    await user.click(await within(rail).findByRole("checkbox", { name: /Filter fix state Will not be fixed/i }))
+    await user.click(await within(rail).findByRole("checkbox", { name: /Filter fix state No fix scheduled/i }))
     await vi.waitFor(() => expect(screen.queryByText(/CVE-2026-4102/)).not.toBeInTheDocument())
     expect(screen.getByText(/CVE-2026-4101/)).toBeInTheDocument()
     expect(exportLink.getAttribute("href")).toContain("fix=wont-fix")
@@ -1006,14 +1007,14 @@ describe("Main console pages and Shell", () => {
 
     const rail = screen.getByRole("complementary", { name: "Filters" })
     expect(await screen.findByText(/CVE-2026-0001/)).toBeInTheDocument()
-    expect(within(rail).queryByRole("checkbox", { name: /Filter fix state Will not be fixed/i })).not.toBeInTheDocument()
+    expect(within(rail).queryByRole("checkbox", { name: /Filter fix state No fix scheduled/i })).not.toBeInTheDocument()
 
     const statusTrigger = within(rail).getByRole("combobox", { name: "Status" })
     statusTrigger.focus()
     await user.keyboard("{ArrowDown}")
     await user.click(await screen.findByRole("option", { name: "Ignored" }))
 
-    const wontFixBox = await within(rail).findByRole("checkbox", { name: /Filter fix state Will not be fixed/i })
+    const wontFixBox = await within(rail).findByRole("checkbox", { name: /Filter fix state No fix scheduled/i })
     await user.click(wontFixBox)
     expect(await screen.findByText(/CVE-2026-4103/)).toBeInTheDocument()
   })
@@ -1111,6 +1112,31 @@ describe("Main console pages and Shell", () => {
     expect(await screen.findByText("1 ticked")).toBeInTheDocument()
     await user.click(screen.getByRole("tab", { name: "1 ticked" }))
     expect(await screen.findByText(/sudo apt-get install --only-upgrade libssl3/)).toBeInTheDocument()
+  })
+
+  it.each([
+    ["pinned", true, /pinned to one build by digest/],
+    ["unchecked", false, /LABWARDEN_IMAGE_CHECK=true/],
+    ["error", true, /The registry could not be asked/],
+  ] as const)("says why a %s image was not compared (checks on: %s)", async (status, enabled, text) => {
+    const qc = seededClient()
+    const system = { ...SYSTEM, image_check: { ...SYSTEM.image_check, enabled } }
+    qc.setQueryData(["system"], system)
+    const served = globalThis.fetch
+    vi.stubGlobal("fetch", (input: RequestInfo | URL, init?: RequestInit) =>
+      String(input).includes("/api/v1/system") ? Promise.resolve(new Response(JSON.stringify(system), { status: 200 })) : served(input, init))
+    const patch = buildTestPatch([IMAGE], FINDINGS)
+    patch.summary.waiting = 1
+    patch.blocks = [{
+      id: "unchecked:1", reason: "unchecked", image_status: status, name: "web:1.0", detail: "3.0", host_ids: [HOST.id], packages: ["openssl"],
+      count: 1, kev: 0, vuln_count: 1, counts: { ...zeroCounts(), high: 1 }, by_host: {},
+    }]
+    qc.setQueryData(["patch", 0, ""], patch)
+    renderWithProviders(<PatchPage />, { queryClient: qc, initialEntries: ["/?view=wait"] })
+
+    expect(await screen.findByRole("heading", { name: /Newer image not checked/ })).toBeInTheDocument()
+    expect((await screen.findAllByText(text)).length).toBeGreaterThan(0)
+    expect(screen.queryByText(/Waiting for a newer image/)).not.toBeInTheDocument()
   })
 
   it("shows retryable error instead of empty list when PatchPage advisory fetch fails", async () => {

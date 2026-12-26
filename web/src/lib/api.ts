@@ -362,7 +362,7 @@ export interface PatchItem {
 }
 
 export type PatchFixKind = "os" | "app" | "binary" | "image" | "rebuild"
-export type PatchBlockReason = "eol" | "image" | "waiting" | "wontfix" | "unknown"
+export type PatchBlockReason = "eol" | "image" | "unchecked" | "inexact" | "waiting" | "wontfix" | "unknown"
 
 export interface PatchFix {
   id: string
@@ -403,6 +403,7 @@ export interface PatchBlock {
   counts: PatchCounts
   by_host: Record<number, PatchHostCell>
   eol?: EOLInfo
+  image_status?: ImageStatus // unchecked blocks only
 }
 
 export interface PatchSummary {

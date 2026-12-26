@@ -197,3 +197,26 @@ func TestResolveUpgradeKernelSizedPackage(t *testing.T) {
 		t.Errorf("ResolveUpgrade = %+v", up)
 	}
 }
+
+func TestInexact(t *testing.T) {
+	cases := []struct {
+		installed, fixes, typ string
+		want                  bool
+	}{
+		{"v4", "4.1.3", "github-action", true},
+		{"v4", "3.1.0, 4.1.3", "github-action", true},
+		{"v4.1", "4.1.7", "github-action-workflow", true},
+		{"v4", "5.0.0", "github-action", false},
+		{"v4", "40.1.0", "github-action", false},
+		{"v4.1", "4.2.0", "github-action", false},
+		{"v4.1.2", "4.1.3", "github-action", false},
+		{"main", "4.1.3", "github-action", false},
+		{"", "4.1.3", "github-action", false},
+		{"4", "4.1.3", "python", false}, // a full version elsewhere
+	}
+	for _, tc := range cases {
+		if got := Inexact(tc.installed, tc.fixes, tc.typ); got != tc.want {
+			t.Errorf("Inexact(%q, %q, %s) = %v, want %v", tc.installed, tc.fixes, tc.typ, got, tc.want)
+		}
+	}
+}
