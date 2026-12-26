@@ -601,12 +601,35 @@ WHERE scans.id = d.scan_id;
 	// 19: drop packages and findings read from downloaded package files
 	// (*.deb, *.rpm), which are not installed, and recount their scans.
 	// Doing it here keeps the next scan from reporting them all as fixed.
+	// Alerts still queued only for them go too. Change counts are corrected as
+	// far as findings are kept: the latest two scans of a target.
 	`
-CREATE TABLE recount_scans AS
-  SELECT DISTINCT scan_id AS id FROM findings
-  WHERE (pkg_type='deb' AND location GLOB '*.deb') OR (pkg_type='rpm' AND location GLOB '*.rpm');
-DELETE FROM findings
-  WHERE (pkg_type='deb' AND location GLOB '*.deb') OR (pkg_type='rpm' AND location GLOB '*.rpm');
+CREATE TABLE downloaded AS
+  SELECT f.id, f.scan_id, s.target_id, f.vuln_id, f.pkg_name, f.pkg_version, f.pkg_type, f.location, f.first_seen
+  FROM findings f JOIN scans s ON s.id = f.scan_id
+  WHERE (f.pkg_type='deb' AND f.location GLOB '*.deb') OR (f.pkg_type='rpm' AND f.location GLOB '*.rpm');
+CREATE TABLE recount_scans AS SELECT DISTINCT scan_id AS id FROM downloaded;
+DELETE FROM notify_pending
+  WHERE EXISTS (
+    SELECT 1 FROM downloaded d WHERE d.target_id = notify_pending.target_id AND d.vuln_id = notify_pending.vuln_id
+      AND d.pkg_name = notify_pending.pkg_name AND d.pkg_version = notify_pending.pkg_version)
+  AND NOT EXISTS (
+    SELECT 1 FROM findings f JOIN scans s ON s.id = f.scan_id
+    WHERE s.target_id = notify_pending.target_id AND f.vuln_id = notify_pending.vuln_id
+      AND f.pkg_name = notify_pending.pkg_name AND f.pkg_version = notify_pending.pkg_version
+      AND f.id NOT IN (SELECT id FROM downloaded));
+UPDATE scans SET new_count = MAX(0, new_count - (
+    SELECT COUNT(*) FROM downloaded d WHERE d.scan_id = scans.id AND d.first_seen = scans.received_at))
+  WHERE id IN (SELECT id FROM recount_scans);
+UPDATE scans SET fixed_count = MAX(0, fixed_count - (
+    SELECT COUNT(*) FROM (
+      SELECT DISTINCT d.vuln_id, d.pkg_name, d.pkg_type, d.location FROM downloaded d
+      WHERE d.scan_id = (SELECT MAX(p.id) FROM scans p WHERE p.target_id = scans.target_id AND p.id < scans.id)
+        AND NOT EXISTS (
+          SELECT 1 FROM findings f WHERE f.scan_id = scans.id AND f.vuln_id = d.vuln_id
+            AND f.pkg_name = d.pkg_name AND f.pkg_type = d.pkg_type AND f.location = d.location))))
+  WHERE id IN (SELECT latest_scan_id FROM targets WHERE id IN (SELECT target_id FROM downloaded));
+DELETE FROM findings WHERE id IN (SELECT id FROM downloaded);
 DELETE FROM sbom_packages
   WHERE (type='deb' AND location GLOB '*.deb') OR (type='rpm' AND location GLOB '*.rpm');
 UPDATE scans SET
@@ -636,6 +659,7 @@ FROM (
 ) d
 WHERE scans.id = d.id;
 DROP TABLE recount_scans;
+DROP TABLE downloaded;
 `,
 	// 20: record which OS package installed an indexed package's files. Sets
 	// from before are stale: they stay in use until the package backfill has
