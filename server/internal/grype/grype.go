@@ -8,6 +8,8 @@ import (
 	"io"
 	"slices"
 	"strings"
+
+	"github.com/coronas2k/labwarden/server/internal/packages"
 )
 
 // Report is the subset of the Grype JSON document LabWarden consumes.
@@ -208,7 +210,8 @@ type Finding struct {
 
 // Normalize flattens a report into deduplicated catalog entries and findings.
 // Distro matches often carry no description; it is filled from related
-// (usually NVD) records, as are missing CVSS and EPSS values.
+// (usually NVD) records, as are missing CVSS and EPSS values. Matches in
+// package files that are only downloaded are dropped.
 func Normalize(rep *Report) (map[string]*Vuln, []Finding) {
 	vulns := make(map[string]*Vuln)
 	findings := make([]Finding, 0, len(rep.Matches))
@@ -217,6 +220,13 @@ func Normalize(rep *Report) (map[string]*Vuln, []Finding) {
 	for _, m := range rep.Matches {
 		v := m.Vulnerability
 		if v.ID == "" {
+			continue
+		}
+		loc := ""
+		if len(m.Artifact.Locations) > 0 {
+			loc = m.Artifact.Locations[0].Path
+		}
+		if packages.Downloaded(m.Artifact.Type, loc) {
 			continue
 		}
 		cat, ok := vulns[v.ID]
@@ -232,10 +242,6 @@ func Normalize(rep *Report) (map[string]*Vuln, []Finding) {
 			merge(cat, rel, false)
 		}
 
-		loc := ""
-		if len(m.Artifact.Locations) > 0 {
-			loc = m.Artifact.Locations[0].Path
-		}
 		key := v.ID + "|" + m.Artifact.Name + "|" + m.Artifact.Version + "|" + m.Artifact.Type + "|" + loc
 		if seen[key] {
 			continue

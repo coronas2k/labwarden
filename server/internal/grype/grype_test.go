@@ -121,3 +121,23 @@ func TestMergeKeepsOnlyWebLinks(t *testing.T) {
 		t.Errorf("URLs = %v, want %v", cat.URLs, want)
 	}
 }
+
+func TestNormalizeSkipsDownloadedPackageFiles(t *testing.T) {
+	match := func(id, typ, path string) string {
+		return `{"vulnerability":{"id":"` + id + `","severity":"High","fix":{"state":"fixed","versions":["2"]}},
+			"artifact":{"name":"tar","version":"1","type":"` + typ + `","locations":[{"path":"` + path + `"}]}}`
+	}
+	rep, err := Parse(strings.NewReader(`{"matches":[` + strings.Join([]string{
+		match("CVE-2026-0001", "deb", "/var/lib/dpkg/status"),
+		match("CVE-2026-0001", "deb", "/var/cache/apt/archives/tar_1_amd64.deb"),
+		match("CVE-2026-0002", "deb", "/var/cache/apt/archives/tar_1_amd64.deb"),
+		match("CVE-2026-0003", "rpm", "/var/cache/dnf/tar-1.x86_64.rpm"),
+	}, ",") + `]}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	vulns, findings := Normalize(rep)
+	if len(findings) != 1 || findings[0].Location != "/var/lib/dpkg/status" || len(vulns) != 1 {
+		t.Fatalf("Normalize = %+v, %+v; want only the installed package", vulns, findings)
+	}
+}
