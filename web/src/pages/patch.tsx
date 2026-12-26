@@ -2,7 +2,7 @@ import { useState, type ReactNode } from "react"
 import { usePrefetchQuery } from "@tanstack/react-query"
 import { Link } from "react-router"
 import NumberFlow from "@number-flow/react"
-import { CircleSlash, Hourglass, Layers, PartyPopper, PowerOff, Unplug } from "lucide-react"
+import { CircleHelp, CircleSlash, Hourglass, Layers, PartyPopper, PowerOff, ScanSearch, Unplug } from "lucide-react"
 import { toast } from "sonner"
 import { DecisionForm, type DecisionVuln } from "@/components/finding"
 import { fixView, HostLinks, type InspectorView } from "@/components/fix-inspector"
@@ -13,7 +13,7 @@ import { Checkbox } from "@/components/ui/checkbox"
 import { useFilters, useMedia } from "@/hooks"
 import { cn } from "@/lib/utils"
 import type { HostRow, ImageRow, PatchBlock, PatchBlockReason, PatchHostCell, PatchSummary } from "@/lib/api"
-import { useSystem } from "@/lib/model"
+import { IMAGE_STATUS, NO_FIX_REASON, useSystem } from "@/lib/model"
 import { imagesQuery, patchRunbook, toAdvisory, useChosenPatchFixes, useHosts, useImages, usePatch, usePatchAdvisories, usePatchFiltered, type ChosenPatchFix } from "@/lib/queries"
 import { ago, date, num, plural } from "@/lib/format"
 import { useStore } from "@/lib/store"
@@ -85,12 +85,14 @@ function Fixing() {
   const chosen = plan.flatMap((id) => allFixes.find((x) => x.id === id) ?? [])
   const clearedByHost: Record<number, number> = {}
   let clearedTotal = 0
-  const maybeByTarget = new Map<number, number>()
+  // Several image fixes can share a target's findings; two binaries cannot.
+  const maybeByTarget = new Map<string, number>()
   const clearedKev: Record<string, number> = {}
   for (const fx of chosen) {
     if (fx.unconfirmed) {
       for (const item of fx.items) {
-        maybeByTarget.set(item.target_id, Math.max(maybeByTarget.get(item.target_id) ?? 0, item.count))
+        const key = `${fx.kind === "binary" ? fx.id : ""}|${item.target_id}`
+        maybeByTarget.set(key, Math.max(maybeByTarget.get(key) ?? 0, item.count))
       }
       continue
     }
@@ -213,7 +215,7 @@ function chosenView({ fixes, hostById, imageByKey, left, maybe, total, still, on
     children: (
       <>
         <p className="text-base font-semibold"><NumberFlow value={left} /> of {num(total)} findings left</p>
-        {maybe > 0 && <p className="mt-1 text-xs text-muted-foreground">Plus up to {plural(maybe, "finding")} in updated images, confirmed at the next scan.</p>}
+        {maybe > 0 && <p className="mt-1 text-xs text-muted-foreground">Plus up to {plural(maybe, "finding")} if the new images and programs carry the fixes, confirmed at the next scan.</p>}
         <p className="mt-1.5 text-muted-foreground">{still ? `${plural(still, "exploited vulnerability", "exploited vulnerabilities")} still open.` : "No exploited vulnerability stays open."} A finding closes when the next scan of its host no longer sees the old version.</p>
         <div className="mt-4 flex flex-wrap items-center gap-2">
           <CopyButton text={text} label="Copy all commands" />
@@ -227,17 +229,27 @@ function chosenView({ fixes, hostById, imageByKey, left, maybe, total, still, on
   }
 }
 
-const REASON: Record<PatchBlockReason, { label: string; icon: typeof Hourglass; note: string; next: (b: PatchBlock) => string }> = {
-  eol: { label: "System no longer supported", icon: PowerOff, note: "Its packages get no more fixes. Moving to a supported release is the way out.", next: (b) => `${b.detail} has had no security updates since ${date(b.eol?.eol_from ?? 0, { month: "long", year: "numeric" })}. No package upgrade will close these findings. Rebuild on a supported release, and they go away together.` },
-  image: { label: "Waiting for a newer image", icon: Layers, note: "The fix exists, but no newer image carries it yet.", next: () => "The packages are fixed upstream, but this image has not been rebuilt with them. LabWarden watches its registry and moves it to “Can be fixed now” when a newer image appears." },
-  waiting: { label: "No fix released yet", icon: Hourglass, note: "The distribution knows about them and has not shipped a fix.", next: () => "There is no fixed version so far. It moves to “Can be fixed now” when the distribution ships one. Until then you can record that you know about it, with an end date so it comes back." },
-  wontfix: { label: "Will not be fixed", icon: CircleSlash, note: "The distribution decided against a fix, usually because the risk is small.", next: () => "The distribution does not plan a fix for this release. If you agree with that, accept the risk and say why. If not, remove the package or move to a newer release." },
-  unknown: { label: "No information", icon: CircleSlash, note: "The database does not say whether a fix exists.", next: () => "The vulnerability database does not say whether a fix exists. Check the advisory before you decide." },
+const uncheckedNext = (b: PatchBlock, checksOff: boolean) => {
+  if (b.image_status === "pinned") return "This container is pinned to one build by digest, so LabWarden does not look for a newer one. Look up a newer build yourself and change the digest."
+  if (checksOff) return "Image checks are off, so LabWarden does not know whether a newer image exists. Set LABWARDEN_IMAGE_CHECK=true on the server to turn them on, or look in the registry yourself."
+  if (!b.image_status) return "Containers use this image under several references, and none of them could be compared with a newer one, each for its own reason. The Images page shows the state of each."
+  return `LabWarden does not know whether a newer image exists. ${IMAGE_STATUS[b.image_status].help}. The Images page shows the state of each check.`
 }
-const ORDER: PatchBlockReason[] = ["eol", "image", "waiting", "wontfix", "unknown"]
+
+const REASON: Record<PatchBlockReason, { icon: typeof Hourglass; note: string; next: (b: PatchBlock, checksOff: boolean) => string }> = {
+  eol: { icon: PowerOff, note: "Its packages get no more fixes. Moving to a supported release is the way out.", next: (b) => `${b.detail} has had no security updates since ${date(b.eol?.eol_from ?? 0, { month: "long", year: "numeric" })}. No package upgrade will close these findings. Rebuild on a supported release, and they go away together.` },
+  image: { icon: Layers, note: "The fix exists, but no newer image carries it yet.", next: () => "The packages are fixed upstream, but this image has not been rebuilt with them. LabWarden watches its registry and moves it to “Can be fixed now” when a newer image appears." },
+  unchecked: { icon: ScanSearch, note: "The packages are fixed upstream, but LabWarden cannot tell whether a newer image has them.", next: uncheckedNext },
+  inexact: { icon: CircleHelp, note: "The reference names a release line, not one version, so it may already include the fix.", next: (b) => `“${b.detail}” follows the newest release of that line, so it may already include the fix. Nothing needs an upgrade if it does. Pin an exact version or commit to be sure.` },
+  waiting: { icon: Hourglass, note: "The distribution knows about them and has not shipped a fix.", next: () => "There is no fixed version so far. It moves to “Can be fixed now” when the distribution ships one. Until then you can record that you know about it, with an end date so it comes back." },
+  wontfix: { icon: CircleSlash, note: "The distribution has not planned a fix for this release.", next: () => "The distribution rated this as minor, postponed it or declined it, so do not expect an update soon. Its advisory says which. If you agree, accept the risk and say why. If not, remove the package or move to a newer release." },
+  unknown: { icon: CircleSlash, note: "The database does not say whether a fix exists.", next: () => "The vulnerability database does not say whether a fix exists. Check the advisory before you decide." },
+}
+const ORDER: PatchBlockReason[] = ["eol", "image", "unchecked", "inexact", "waiting", "wontfix", "unknown"]
 
 function BlockInspector({ block, hostById, deciding, onDeciding }: { block: PatchBlock; hostById: Map<number, HostRow>; deciding: boolean; onDeciding: (v: boolean) => void }) {
   const R = REASON[block.reason]
+  const system = useSystem()
   const q = usePatchAdvisories({ id: block.id })
   const rawAdvs = q.data?.advisories ?? []
   const vulns = rawAdvs.map(toAdvisory)
@@ -251,7 +263,7 @@ function BlockInspector({ block, hostById, deciding, onDeciding }: { block: Patc
     <Inspector
       key={`${block.id}${deciding}`}
       title={<span className="flex items-center gap-2"><R.icon className="size-4 shrink-0 text-muted-foreground" /><span className="min-w-0 [overflow-wrap:anywhere]">{block.name}</span></span>}
-      note={R.label}
+      note={NO_FIX_REASON[block.reason]}
       actions={deciding ? undefined : <Button variant={block.reason === "eol" ? "outline" : "default"} onClick={() => onDeciding(true)}>{block.reason === "waiting" ? "Acknowledge or accept" : "Accept the risk"}</Button>}
     >
       {deciding ? (
@@ -266,7 +278,7 @@ function BlockInspector({ block, hostById, deciding, onDeciding }: { block: Patc
         </Section>
       ) : (
         <>
-          <p className="mt-3">{R.next(block)}</p>
+          <p className="mt-3">{R.next(block, system.data?.image_check.enabled === false)}</p>
           <Facts className="mt-4" rows={[
             [block.reason === "eol" ? "System" : "Installed", block.detail],
             ...(block.packages.length > 1 || block.packages[0] !== block.name ? [["Packages", block.packages.length > 5 ? `${block.packages.slice(0, 5).join(", ")} and ${block.packages.length - 5} more` : block.packages.join(", ")] as [ReactNode, ReactNode]] : []),
@@ -317,7 +329,7 @@ function Waiting() {
       head={
         <PatchHead view="wait" summary={patch.summary} hosts={hosts}>
           <Search value={q} onChange={(v) => f.set({ q: v })} label="Package, host or CVE" />
-          <Pick label="Why there is no fix" value={reason || "any"} idle="any" onChange={(v) => f.set({ reason: v === "any" ? "" : v })} options={[["any", "Any reason"], ...present.map((r): [string, string] => [r, REASON[r].label])]} />
+          <Pick label="Why there is no fix" value={reason || "any"} idle="any" onChange={(v) => f.set({ reason: v === "any" ? "" : v })} options={[["any", "Any reason"], ...present.map((r): [string, string] => [r, NO_FIX_REASON[r]])]} />
           <GroupPick value={group} onChange={(v) => f.set({ group: v })} />
         </PatchHead>
       }
@@ -327,12 +339,12 @@ function Waiting() {
         if (!rows.length) return null
         const n = rows.reduce((s, b) => s + totalForHosts(b.by_host, cols), 0)
         return (
-          <section key={r} aria-label={REASON[r].label} className="border-b pb-3 last:border-0">
-            <div className="px-5 pt-5 pb-1"><h2 className="text-sm">{REASON[r].label} <span className="ml-1 font-normal text-muted-foreground">{num(n)}</span></h2><p className="text-muted-foreground">{REASON[r].note}</p></div>
+          <section key={r} aria-label={NO_FIX_REASON[r]} className="border-b pb-3 last:border-0">
+            <div className="px-5 pt-5 pb-1"><h2 className="text-sm">{NO_FIX_REASON[r]} <span className="ml-1 font-normal text-muted-foreground">{num(n)}</span></h2><p className="text-muted-foreground">{REASON[r].note}</p></div>
             {grid ? (
               <HostGrid
-                label={REASON[r].label}
-                heads={[r === "eol" ? "System" : r === "image" ? "Image" : "Package"]}
+                label={NO_FIX_REASON[r]}
+                heads={[r === "eol" ? "System" : r === "image" || r === "unchecked" ? "Image" : "Package"]}
                 rows={rows.map((b) => ({ id: b.id, name: b.name, from: b.detail, byHost: b.by_host, total: totalForHosts(b.by_host, cols) }))}
                 hosts={cols}
                 activeByHost={patch.summary.by_host}

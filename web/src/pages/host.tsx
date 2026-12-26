@@ -12,8 +12,8 @@ import { Input } from "@/components/ui/input"
 import { Label } from "@/components/ui/label"
 import { Textarea } from "@/components/ui/textarea"
 import { useAction, useFilters, useMedia, usePaged } from "@/hooks"
-import { api, ApiError, type EventRow, type HostRow, type ImageRow, type PatchBlockReason, type PatchWaitingVuln, type ScanRow } from "@/lib/api"
-import { agentOutdated, distroName, IMAGE_STATUS, imageKey, imageMajor, imageNewest, useSystem } from "@/lib/model"
+import { api, ApiError, type EventRow, type HostRow, type ImageRow, type PatchWaitingVuln, type ScanRow } from "@/lib/api"
+import { agentOutdated, distroName, IMAGE_STATUS, imageKey, imageMajor, imageNewest, NO_FIX_REASON, useSystem } from "@/lib/model"
 import { hostDetailQuery, hostImagesQuery, imagesQuery, patchQuery, patchRunbook, useChosenPatchFixes, useHosts, useImages, usePatch, type ChosenPatchFix } from "@/lib/queries"
 import { ago, date, plural, span } from "@/lib/format"
 import { useStore } from "@/lib/store"
@@ -121,7 +121,6 @@ function Fixes({ host: h, fixes }: { host: HostRow; fixes: ChosenPatchFix[] }) {
   )
 }
 
-const WHY: Record<PatchBlockReason, string> = { eol: "System no longer supported", image: "Waiting for a newer image", waiting: "No fix released yet", wontfix: "Will not be fixed", unknown: "No information" }
 function WaitingHere({ host: h, rows }: { host: HostRow; rows: PatchWaitingVuln[] }) {
   const [all, setAll] = useState(false)
   if (!rows.length) return <Empty icon={<CheckCheck />} title="Nothing is waiting">Every open finding on {h.name} has a fix you can install.</Empty>
@@ -134,7 +133,7 @@ function WaitingHere({ host: h, rows }: { host: HostRow; rows: PatchWaitingVuln[
             <td className="py-2!"><Link to={`/findings/${encodeURIComponent(x.id)}`} className="line-clamp-2 font-medium [overflow-wrap:anywhere] hover:underline">{x.title}{x.kev && <Exploited className="ml-1.5" />}</Link><span className="block text-xs text-muted-foreground">{x.label}</span></td>
             <td className="wide text-muted-foreground" title={x.packages.join(", ")}>{x.packages[0]}{x.packages.length > 1 && ` +${x.packages.length - 1}`}</td>
             <td><SevTag s={x.severity} /></td>
-            <td className="wide text-muted-foreground">{WHY[x.reason]}</td>
+            <td className="wide text-muted-foreground">{NO_FIX_REASON[x.reason]}</td>
           </tr>
         ))}</tbody>
       </table>

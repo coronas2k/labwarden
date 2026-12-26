@@ -3,6 +3,7 @@
 package version
 
 import (
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -345,6 +346,22 @@ func Clears(ver, fixVersions, pkgType string) bool {
 	return !sameBranch && newerThanAll
 }
 
+// Inexact reports whether installed is a moving reference that may already
+// include one of the fix versions. A workflow pins an action as "v4", which
+// stands for the newest 4.x, so nobody can tell from it whether 4.1.3 is in use.
+func Inexact(installed, fixVersions, pkgType string) bool {
+	if pkgType != "github-action" && pkgType != "github-action-workflow" {
+		return false
+	}
+	ref := strings.TrimPrefix(installed, "v")
+	if ref == "" || !isDigit(ref[0]) || strings.Count(ref, ".") > 1 {
+		return false
+	}
+	return slices.ContainsFunc(Alternatives(fixVersions), func(alt string) bool {
+		return strings.HasPrefix(strings.TrimPrefix(alt, "v"), ref+".")
+	})
+}
+
 // Upgrade describes the recommended full upgrade and optional same-major stay.
 type Upgrade struct {
 	Full string
@@ -481,7 +498,9 @@ func ResolveUpgrade(installed string, fixes []string, pkgType string) *Upgrade {
 	if IsOSPackage(pkgType) || full.major() == inst.major() {
 		return up
 	}
-	if stay := best(func(v *parsed) bool { return v.major() == inst.major() }); stay != nil {
+	if stay := best(func(v *parsed) bool {
+		return v.major() == inst.major() && !Inexact(installed, v.raw, pkgType)
+	}); stay != nil {
 		up.Stay = stay.raw
 	}
 	return up

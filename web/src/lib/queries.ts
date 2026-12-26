@@ -247,7 +247,7 @@ export function patchLinesFor(fix: ChosenPatchFix, item: PatchItem, image?: Imag
     case "npm":
       return item.pieces.map((p) => libraryLine(fix.type, p.name, version(p), p.path))
     case "go-module":
-      return [remark(`Update ${absolute(item.pieces[0].path)}. A newer release of it brings the fixed Go modules.`)]
+      return [remark(`Update ${absolute(item.pieces[0].path)}. A newer build of it may bring the fixed Go modules.`)]
     default:
       return item.pieces.map((p) => remark(`Replace ${absolute(p.path)} (${p.installed}) with version ${version(p)}, then restart what uses it.`))
   }
