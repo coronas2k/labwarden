@@ -198,6 +198,13 @@ func TestResolveUpgradeKernelSizedPackage(t *testing.T) {
 	}
 }
 
+func TestResolveUpgradeInexact(t *testing.T) {
+	up := ResolveUpgrade("v4", []string{"4.1.3", "5.0.0"}, "github-action")
+	if up == nil || up.Full != "5.0.0" || up.Stay != "" {
+		t.Errorf("v4 = %+v; want 5.0.0 and no 4.x, which v4 may already be", up)
+	}
+}
+
 func TestInexact(t *testing.T) {
 	cases := []struct {
 		installed, fixes, typ string

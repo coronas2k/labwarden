@@ -111,7 +111,8 @@ type PatchBlock struct {
 	Counts    PatchCounts             `json:"counts"`
 	ByHost    map[int64]PatchHostCell `json:"by_host"`
 	EOL       *eol.Info               `json:"eol,omitempty"`
-	// ImageStatus says why an unchecked block's image has no known update.
+	// ImageStatus says why an unchecked block's image has no known update. It is
+	// empty when the image's references differ in status.
 	ImageStatus string `json:"image_status,omitempty"`
 }
 
@@ -515,6 +516,51 @@ type patchContext struct {
 	ended          map[int64]*eol.Info
 	images         map[string]*patchImageMeta
 	imagesByTarget map[int64][]*patchImageMeta
+	upgrades       map[patchPlace]bool // see findUpgrades
+}
+
+// patchPlace is one installed copy of a package on a target.
+type patchPlace struct {
+	targetID                     int64
+	name, version, typ, location string
+}
+
+func (f *patchRawFinding) place() patchPlace {
+	return patchPlace{f.targetID, f.pkgName, f.pkgVersion, f.pkgType, f.location}
+}
+
+func (f *patchRawFinding) inexact() bool {
+	return f.fixState == "fixed" && version.Inexact(f.pkgVersion, f.fixVersions, f.pkgType)
+}
+
+// findUpgrades must run before findings are classified. If any is inexact, it
+// notes the copies that another finding gives a certain upgrade: moving "v4" to
+// 5.0.0 also clears what 4.1.3 fixed.
+func (c *patchContext) findUpgrades(ctx context.Context, tx *sql.Tx, findings []*patchRawFinding) error {
+	if !slices.ContainsFunc(findings, (*patchRawFinding).inexact) {
+		return nil
+	}
+	refs, err := patchFindings(ctx, tx, " AND f.fix_state = 'fixed' AND f.pkg_type IN ('github-action','github-action-workflow')")
+	if err != nil {
+		return err
+	}
+	c.upgrades = map[patchPlace]bool{}
+	for _, f := range refs {
+		if !f.inexact() && c.active(f) && version.ResolveUpgrade(f.pkgVersion, []string{f.fixVersions}, f.pkgType) != nil {
+			c.upgrades[f.place()] = true
+		}
+	}
+	return nil
+}
+
+// uncheckedStatus is the status the images share, or empty if they differ.
+func uncheckedStatus(images []*patchImageMeta) string {
+	for _, im := range images {
+		if im.status != images[0].status {
+			return ""
+		}
+	}
+	return images[0].status
 }
 
 func loadPatchContext(ctx context.Context, q *sql.Tx) (*patchContext, error) {
@@ -635,7 +681,7 @@ func (c *patchContext) classify(f *patchRawFinding) (fixes []patchFixRef, stuck 
 		return []patchFixRef{{id: "os:" + f.pkgType + ":" + patchSourceName(f.purl, f.pkgName)}}, ""
 	case fixed && f.pkgType == "go-module":
 		return []patchFixRef{{id: "binary:" + f.location}}, ""
-	case fixed && version.Inexact(f.pkgVersion, f.fixVersions, f.pkgType):
+	case f.inexact() && !c.upgrades[f.place()]:
 		return nil, "inexact"
 	case fixed:
 		return []patchFixRef{{id: patchAppFix(f)}}, ""
@@ -837,6 +883,9 @@ func (s *Store) computePatchSnapshot(ctx context.Context) (*patchSnapshot, error
 	// 3. Single sequential pass over live current findings (no triage LEFT JOIN, no ORDER BY).
 	findings, err := patchFindings(ctx, tx, "")
 	if err != nil {
+		return nil, err
+	}
+	if err := c.findUpgrades(ctx, tx, findings); err != nil {
 		return nil, err
 	}
 
@@ -1244,7 +1293,7 @@ func (s *Store) computePatchSnapshot(ctx context.Context) (*patchSnapshot, error
 		whole := first.stuck == "eol" || first.stuck == "image" || first.stuck == "unchecked"
 		var imageStatus string
 		if first.stuck == "unchecked" {
-			imageStatus = c.imagesByTarget[first.targetID][0].status
+			imageStatus = uncheckedStatus(c.imagesByTarget[first.targetID])
 		}
 		name := patchSourceName(first.purl, first.pkgName)
 		if whole {
@@ -1426,6 +1475,9 @@ func (s *Store) PatchVulnInfo(ctx context.Context, vulnID string) (PatchVulnInfo
 	if err != nil {
 		return info, err
 	}
+	if err := c.findUpgrades(ctx, tx, findings); err != nil {
+		return info, err
+	}
 
 	hasApp := false
 	for _, f := range findings {
@@ -1485,22 +1537,29 @@ func (s *Store) computeAppStays(ctx context.Context) (map[string][]string, error
 		return nil, err
 	}
 	defer rows.Close()
-	apps := map[string][]*patchRawFinding{}
+	var findings []*patchRawFinding
 	for rows.Next() {
 		f := &patchRawFinding{fixState: "fixed"}
 		if err := rows.Scan(&f.vulnID, &f.pkgName, &f.pkgVersion, &f.pkgType,
 			&f.location, &f.fixVersions, &f.targetID, &f.hostID, &f.hostGroup, &f.hostKind); err != nil {
 			return nil, err
 		}
-		if version.IsOSPackage(f.pkgType) || !c.active(f) {
-			continue
-		}
-		if refs, _ := c.classify(f); len(refs) == 1 && refs[0].id == patchAppFix(f) {
-			apps[refs[0].id] = append(apps[refs[0].id], f)
+		if !version.IsOSPackage(f.pkgType) && c.active(f) {
+			findings = append(findings, f)
 		}
 	}
 	if err := rows.Err(); err != nil {
 		return nil, err
+	}
+	rows.Close()
+	if err := c.findUpgrades(ctx, tx, findings); err != nil {
+		return nil, err
+	}
+	apps := map[string][]*patchRawFinding{}
+	for _, f := range findings {
+		if refs, _ := c.classify(f); len(refs) == 1 && refs[0].id == patchAppFix(f) {
+			apps[refs[0].id] = append(apps[refs[0].id], f)
+		}
 	}
 	stays := map[string][]string{}
 	for id, fs := range apps {

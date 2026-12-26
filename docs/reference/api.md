@@ -58,7 +58,7 @@ Accessible with either an **admin session** or a **read-only API token (`Authori
 | Method | Path | Query parameters | Description |
 |---|---|---|---|
 | `GET` | `/api/v1/summary` | — | Fleet-wide severity counts, KEV count, fixable count, host/target totals, and EOL summary (supports `ETag` / `If-None-Match` → `304`) |
-| `GET` | `/api/v1/patch` | `host_id`, `q` | Server-computed remediation plan (`fixes`, `blocks`, `summary`, `kev_totals`, and `waiting_vulns` when scoped to `host_id`), cached by store `data_version` (supports `ETag` / `If-None-Match` → `304`) |
+| `GET` | `/api/v1/patch` | `host_id`, `q` | Server-computed remediation plan (`fixes`, `blocks`, `summary`, `kev_totals`, and `waiting_vulns` when scoped to `host_id`). A block's `reason` is `eol`, `image`, `unchecked`, `inexact`, `waiting`, `wontfix` or `unknown`; `unchecked` blocks carry `image_status` unless the image's references differ in status. Cached by store `data_version` (supports `ETag` / `If-None-Match` → `304`) |
 | `GET` | `/api/v1/patch/advisories` | `id`, `stay` (`true`), `image_key` | Deduplicated advisories for a Fix ID, Block ID, or container `image_key` (including `remaining` advisories for images; supports `ETag` / `If-None-Match` → `304`) |
 | `GET` | `/api/v1/trends` | `days` (default `30`) | Daily historical exposure trend |
 | `GET` | `/api/v1/eol` | — | VMs and live scan targets at `eol` or `approaching` (within 90 days), plus dataset `fetched_at`, `refresh_enabled`, and `cycles` |
