@@ -41,11 +41,11 @@ All server settings are optional environment variables. Put them in a private `.
 
 | Variable | Default | Description |
 |---|---|---|
-| `LABWARDEN_NOTIFY_URL` | *(unset: off)* | Webhook destination URL. Never logged or shown in the UI. |
+| `LABWARDEN_NOTIFY_URL` | *(unset: off)* | Webhook destination URL. Never logged or shown in the UI. Redirects are not followed, so use the final URL. |
 | `LABWARDEN_NOTIFY_FORMAT` | `json` | `json` (Slack, Discord, Mattermost, Gotify, generic JSON) or `ntfy` (plain text with `ntfy` headers). |
 | `LABWARDEN_NOTIFY_MIN_SEVERITY` | `Critical` | Minimum severity for finding alerts: `Critical`, `High`, `Medium`, or `Low`. |
 | `LABWARDEN_NOTIFY_KEV` | `true` | Also alert on CISA KEV findings below `LABWARDEN_NOTIFY_MIN_SEVERITY`. |
-| `LABWARDEN_NOTIFY_GROUPS` | *(all)* | Comma-separated host groups allowed to trigger finding alerts. |
+| `LABWARDEN_NOTIFY_GROUPS` | *(all)* | Comma-separated host groups that finding alerts, host and image alerts, and digests cover. Grype DB update failures alert regardless. |
 | `LABWARDEN_NOTIFY_FIXABLE_ONLY` | `false` | `true` alerts only on findings with a released fix. |
 | `LABWARDEN_NOTIFY_WINDOW` | `60s` | Coalescing window before flushing queued finding alerts (Go duration, minimum `30s`). |
 | `LABWARDEN_NOTIFY_OP` | `false` | `true` enables state-change operational alerts (stale/failing hosts, outdated vulnerable images, repeated Grype DB update failures). |

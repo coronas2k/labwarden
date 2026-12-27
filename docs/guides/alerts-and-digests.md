@@ -15,7 +15,7 @@ After each stored scan or nightly Grype DB re-match, LabWarden compares the new 
    - A released fix exists when `LABWARDEN_NOTIFY_FIXABLE_ONLY=true`.
    - The vulnerability is **not** triaged as `ignored` or `false_positive` at flush time (globally, or for that group, host, or target).
 3. **Deduplication & cap:** Each vulnerability appears once per target, KEV findings first, up to 10 items per message. A target's first scan treats all findings as new.
-4. **Retries:** Failed webhook deliveries retry on the next flush and are dropped after five attempts, with a warning logged under **Activity → Log**.
+4. **Retries:** Failed webhook deliveries retry on the next flush, also after a server restart, and are dropped after five attempts, with a warning logged under **Activity → Log**. Filters, triage and the host's group are checked again at every attempt. If the server stops right after a delivery, that message can arrive twice.
 
 ## Configure a webhook
 
@@ -30,7 +30,7 @@ LABWARDEN_PUBLIC_URL=https://labwarden.example.lan
 # Filtering
 LABWARDEN_NOTIFY_MIN_SEVERITY=Critical # Critical | High | Medium | Low
 LABWARDEN_NOTIFY_KEV=true
-LABWARDEN_NOTIFY_GROUPS=prod,dmz       # optional comma-separated allowlist
+LABWARDEN_NOTIFY_GROUPS=prod,dmz       # optional comma-separated allowlist; also applies to operational alerts and digests
 LABWARDEN_NOTIFY_FIXABLE_ONLY=false
 LABWARDEN_NOTIFY_WINDOW=60s            # minimum 30s
 ```
@@ -40,6 +40,8 @@ LABWARDEN_NOTIFY_WINDOW=60s            # minimum 30s
 - **`json` (default):** Posts a JSON body containing `title`, `text`, `content`, `message`, `host`, `target`, `link`, and `findings`. Because it populates `text`, `content`, and `message`, it works directly with Slack, Discord, Mattermost, Gotify, and generic webhook receivers.
 - **`ntfy`:** Posts plain text with native `ntfy` headers (`Title`, `Priority`, `Click`, `Tags`).
 
+LabWarden does not follow HTTP redirects, so set `LABWARDEN_NOTIFY_URL` to the final address. For example, use `https://` if the receiver redirects `http://` there; otherwise the delivery fails with a `redirects are not followed` error.
+
 ## Operational alerts
 
 Set `LABWARDEN_NOTIFY_OP=true` to send state-change alerts to the same webhook for:
@@ -48,7 +50,7 @@ Set `LABWARDEN_NOTIFY_OP=true` to send state-change alerts to the same webhook f
 - A running container image that is **both outdated upstream and has Critical or KEV findings**
 - A Grype DB update that repeatedly fails
 
-Each condition alerts on state change rather than repeating on every check.
+Each condition alerts on state change rather than repeating on every check. With `LABWARDEN_NOTIFY_GROUPS` set, only hosts in those groups, and images running on them, raise these alerts. Grype DB update failures always do.
 
 ## Daily and weekly digests
 
@@ -59,6 +61,8 @@ LABWARDEN_NOTIFY_DIGEST=daily          # off | daily | weekly (Mondays)
 LABWARDEN_NOTIFY_DIGEST_AT=07:30       # HH:MM in TZ
 TZ=Europe/Amsterdam
 ```
+
+With `LABWARDEN_NOTIFY_GROUPS` set, the digest counts only the hosts in those groups.
 
 ## Verify delivery
 

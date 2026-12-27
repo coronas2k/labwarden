@@ -1,9 +1,9 @@
 package jobs
 
-// Notification jobs: notify_flush drains the alert outbox every coalescing
-// window, op_check alerts on stale/failing hosts, outdated vulnerable images
+// Notification jobs: notify_flush delivers queued alerts to every channel each
+// coalescing window, op_check alerts on stale/failing hosts, outdated vulnerable images
 // and DB update failures, and digest posts the daily/weekly summary. All
-// no-op when notifications are off.
+// are always scheduled and no-op when no channel wants them.
 
 import (
 	"context"
@@ -79,9 +79,10 @@ type digestWorker struct {
 
 func (w *digestWorker) Timeout(*river.Job[DigestArgs]) time.Duration { return 2 * time.Minute }
 
-func (w *digestWorker) Work(ctx context.Context, _ *river.Job[DigestArgs]) error {
+func (w *digestWorker) Work(ctx context.Context, job *river.Job[DigestArgs]) error {
 	if w.q.cfg.Notifier == nil {
 		return nil
 	}
-	return w.q.cfg.Notifier.SendDigest(ctx)
+	// Every attempt of a job has its CreatedAt, so a retry skips finished channels.
+	return w.q.cfg.Notifier.SendDigest(ctx, job.CreatedAt.UTC().Format(time.RFC3339Nano))
 }

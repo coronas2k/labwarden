@@ -35,7 +35,7 @@ func TestRecordUnchanged(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	alerts, err := s.ListPendingAlerts(ctx, 1000)
+	alerts, err := routed(t, s, 1000)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -75,7 +75,7 @@ func TestRecordUnchanged(t *testing.T) {
 	if err != nil || scans.Total != 2 {
 		t.Fatalf("scans = %+v, %v; want 2", scans, err)
 	}
-	if after, err := s.ListPendingAlerts(ctx, 1000); err != nil || len(after) != len(alerts) {
+	if after, err := routed(t, s, 1000); err != nil || len(after) != len(alerts) {
 		t.Errorf("pending alerts went from %d to %d, %v", len(alerts), len(after), err)
 	}
 	var scanned string

@@ -142,7 +142,7 @@ func TestEOLInventory(t *testing.T) {
 	if err != nil || sum.EOLHosts != 2 || sum.EOLTargets != 1 || sum.EOLApproachingHosts != 1 || sum.EOLApproachingTargets != 1 {
 		t.Fatalf("summary: %+v, %v", sum, err)
 	}
-	digest, err := s.DigestSummary(ctx, 7)
+	digest, err := s.DigestSummary(ctx, 7, nil)
 	if err != nil || digest.EOLHosts != 2 || digest.EOLTargets != 1 {
 		t.Fatalf("digest: %+v, %v", digest, err)
 	}
@@ -1733,7 +1733,7 @@ func TestMigrateV10ToCurrent(t *testing.T) {
 	if err := s.r.QueryRowContext(ctx, `SELECT MAX(version) FROM schema_migrations`).Scan(&ver); err != nil || ver != len(migrations) {
 		t.Fatalf("schema version = %d (err %v), want %d", ver, err, len(migrations))
 	}
-	for _, tbl := range []string{"sessions", "target_sboms", "triage_rules", "notify_pending", "notify_op_state"} {
+	for _, tbl := range []string{"sessions", "target_sboms", "triage_rules", "notify_pending", "notify_op_state", "notify_chan_op_state"} {
 		var n int
 		if err := s.r.QueryRowContext(ctx, `SELECT COUNT(*) FROM `+tbl).Scan(&n); err != nil || n != 1 {
 			t.Fatalf("%s count = %d (err %v), want 1: migration lost seeded data", tbl, n, err)
@@ -2272,7 +2272,7 @@ func TestDigestSummaryFallbackWhenEOLUnavailable(t *testing.T) {
 	if _, err := st.w.ExecContext(ctx, `DROP TABLE eol_cycles`); err != nil {
 		t.Fatal(err)
 	}
-	d, err := st.DigestSummary(ctx, 1)
+	d, err := st.DigestSummary(ctx, 1, nil)
 	if err != nil {
 		t.Fatalf("DigestSummary should degrade gracefully when EOL fails: %v", err)
 	}
@@ -2892,6 +2892,9 @@ func TestMigrateV13ToCurrent(t *testing.T) {
 		"target_sboms_pkgs_sha",
 		"notify_pending_host",
 		"notify_pending_target",
+		"notify_chan_pending_channel",
+		"notify_chan_pending_host",
+		"notify_chan_pending_target",
 		"sessions_last_seen",
 		"events_host",
 		"events_level",
@@ -3011,6 +3014,24 @@ func TestQueryPlansUseMigration14Indexes(t *testing.T) {
 			query:     `DELETE FROM notify_pending WHERE target_id = ?`,
 			args:      []any{res.TargetID},
 			wantIndex: "notify_pending_target",
+		},
+		{
+			name:      "notify_chan_pending host cascade",
+			query:     `DELETE FROM notify_chan_pending WHERE host_id = ?`,
+			args:      []any{res.HostID},
+			wantIndex: "notify_chan_pending_host",
+		},
+		{
+			name:      "notify_chan_pending target cascade",
+			query:     `DELETE FROM notify_chan_pending WHERE target_id = ?`,
+			args:      []any{res.TargetID},
+			wantIndex: "notify_chan_pending_target",
+		},
+		{
+			name:      "notify_chan_pending queue of one channel",
+			query:     `SELECT id FROM notify_chan_pending WHERE channel_id = ? ORDER BY id LIMIT 10`,
+			args:      []any{0},
+			wantIndex: "notify_chan_pending_channel",
 		},
 		{
 			name:      "sessions prune by last_seen",
