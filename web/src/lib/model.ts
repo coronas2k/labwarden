@@ -47,6 +47,8 @@ export const NO_FIX_REASON: Record<PatchBlockReason, string> = {
   unchecked: "Newer image not checked",
   inexact: "Version not exact",
   owned: "Comes with a system package",
+  unavailable: "Not in the host’s repositories",
+  vendor: "Built by another publisher",
   waiting: "No fix released yet",
   wontfix: "No fix scheduled",
   unknown: "No information",

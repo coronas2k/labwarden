@@ -685,7 +685,7 @@ func TestCompleteRunWithImagesAtomicSemantics(t *testing.T) {
 		Repository: "docker.io/library/nginx", Tag: "1.27", ImageID: "sha256:" + strings.Repeat("1", 64)}
 	imgOld := ContainerImage{Container: "legacy", Ref: "old:1", Registry: "docker.io",
 		Repository: "docker.io/library/old", Tag: "1", ImageID: "sha256:" + strings.Repeat("2", 64)}
-	retired, err := s.CompleteRunWithImages(ctx, meta, "ok", []string{"nginx:1.27"}, []ContainerImage{imgNginx, imgOld})
+	retired, err := s.CompleteRunWithImages(ctx, meta, "ok", []string{"nginx:1.27"}, []ContainerImage{imgNginx, imgOld}, nil)
 	if err != nil || retired != 1 {
 		t.Fatalf("CompleteRunWithImages = (%d, %v), want (1, nil)", retired, err)
 	}
@@ -698,7 +698,7 @@ func TestCompleteRunWithImagesAtomicSemantics(t *testing.T) {
 	}
 
 	// 2. images == nil leaves existing container_images untouched.
-	if _, err := s.CompleteRunWithImages(ctx, meta, "ok", nil, nil); err != nil {
+	if _, err := s.CompleteRunWithImages(ctx, meta, "ok", nil, nil, nil); err != nil {
 		t.Fatal(err)
 	}
 	var imgCount int
@@ -707,7 +707,7 @@ func TestCompleteRunWithImagesAtomicSemantics(t *testing.T) {
 	}
 
 	// 3. status == "error" (targets == nil) keeps live targets while recording status and replacing images.
-	if retired, err := s.CompleteRunWithImages(ctx, meta, "error", nil, []ContainerImage{imgNginx}); err != nil || retired != 0 {
+	if retired, err := s.CompleteRunWithImages(ctx, meta, "error", nil, []ContainerImage{imgNginx}, nil); err != nil || retired != 0 {
 		t.Fatalf("error run = (%d, %v), want (0, nil)", retired, err)
 	}
 	var status string
@@ -724,7 +724,7 @@ func TestCompleteRunWithImagesAtomicSemantics(t *testing.T) {
 	}
 	imgNew := ContainerImage{Container: "brand-new", Ref: "alpine:3.20", Registry: "docker.io",
 		Repository: "docker.io/library/alpine", Tag: "3.20", ImageID: "sha256:" + strings.Repeat("3", 64)}
-	if _, err := s.CompleteRunWithImages(ctx, meta, "ok", []string{}, []ContainerImage{imgNew}); err == nil {
+	if _, err := s.CompleteRunWithImages(ctx, meta, "ok", []string{}, []ContainerImage{imgNew}, nil); err == nil {
 		t.Fatal("expected CompleteRunWithImages to fail on trigger")
 	}
 	if _, err := s.w.ExecContext(ctx, `DROP TRIGGER fail_img_insert`); err != nil {
@@ -739,7 +739,7 @@ func TestCompleteRunWithImagesAtomicSemantics(t *testing.T) {
 	}
 
 	// 5. Non-nil empty images slice clears all host container_images.
-	if _, err := s.CompleteRunWithImages(ctx, meta, "ok", nil, []ContainerImage{}); err != nil {
+	if _, err := s.CompleteRunWithImages(ctx, meta, "ok", nil, []ContainerImage{}, nil); err != nil {
 		t.Fatal(err)
 	}
 	if err := s.r.QueryRowContext(ctx, `SELECT COUNT(*) FROM container_images`).Scan(&imgCount); err != nil || imgCount != 0 {

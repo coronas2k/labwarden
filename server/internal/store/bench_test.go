@@ -275,7 +275,7 @@ func (f benchFleet) open(tb testing.TB) (*Store, []benchScan) {
 	for h := range f.hosts {
 		m := scans[h].meta
 		m.Target = ""
-		if _, err := s.CompleteRunWithImages(ctx, m, "ok", names[h], images[h]); err != nil {
+		if _, err := s.CompleteRunWithImages(ctx, m, "ok", names[h], images[h], nil); err != nil {
 			tb.Fatal(err)
 		}
 	}

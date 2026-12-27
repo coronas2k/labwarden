@@ -351,6 +351,7 @@ export interface PatchPiece {
   to: string
   stay?: string
   path: string
+  held?: boolean
 }
 
 export interface PatchItem {
@@ -362,7 +363,7 @@ export interface PatchItem {
 }
 
 export type PatchFixKind = "os" | "app" | "binary" | "image" | "rebuild"
-export type PatchBlockReason = "eol" | "image" | "unchecked" | "inexact" | "owned" | "waiting" | "wontfix" | "unknown"
+export type PatchBlockReason = "eol" | "image" | "unchecked" | "inexact" | "owned" | "unavailable" | "vendor" | "waiting" | "wontfix" | "unknown"
 
 export interface PatchFix {
   id: string
@@ -403,6 +404,7 @@ export interface PatchBlock {
   counts: PatchCounts
   by_host: Record<number, PatchHostCell>
   eol?: EOLInfo
+  origin?: string // vendor blocks only
   image_status?: ImageStatus // unchecked blocks only; absent when the image's references differ
 }
 

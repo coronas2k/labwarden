@@ -59,6 +59,7 @@ type PatchPiece struct {
 	To        string `json:"to"`
 	Stay      string `json:"stay,omitempty"`
 	Path      string `json:"path"`
+	Held      bool   `json:"held,omitempty"` // the host's package manager holds it back
 }
 
 // PatchItem is one target's portion of a Fix (used to generate host runbooks).
@@ -100,7 +101,7 @@ type PatchFix struct {
 // PatchBlock groups active findings that have no installable fix yet.
 type PatchBlock struct {
 	ID        string                  `json:"id"`
-	Reason    string                  `json:"reason"` // eol | image | unchecked | inexact | owned | waiting | wontfix | unknown
+	Reason    string                  `json:"reason"` // eol | image | unchecked | inexact | owned | unavailable | vendor | waiting | wontfix | unknown
 	Name      string                  `json:"name"`
 	Detail    string                  `json:"detail"`
 	HostIDs   []int64                 `json:"host_ids"`
@@ -111,6 +112,7 @@ type PatchBlock struct {
 	Counts    PatchCounts             `json:"counts"`
 	ByHost    map[int64]PatchHostCell `json:"by_host"`
 	EOL       *eol.Info               `json:"eol,omitempty"`
+	Origin    string                  `json:"origin,omitempty"` // vendor blocks: who published the package
 	// ImageStatus says why an unchecked block's image has no known update. It is
 	// empty when the image's references differ in status.
 	ImageStatus string `json:"image_status,omitempty"`
@@ -518,6 +520,7 @@ type patchContext struct {
 	imagesByTarget map[int64][]*patchImageMeta
 	owners         map[patchPlace]patchOwner
 	upgrades       map[patchPlace]bool // see findUpgrades
+	offers         map[int64]*hostOffers
 }
 
 // patchPlace is one installed copy of a package on a target.
@@ -581,6 +584,10 @@ func loadPatchContext(ctx context.Context, q *sql.Tx) (*patchContext, error) {
 		triage: triage,
 		ended:  map[int64]*eol.Info{}, images: map[string]*patchImageMeta{}, imagesByTarget: map[int64][]*patchImageMeta{},
 		owners: map[patchPlace]patchOwner{},
+	}
+
+	if c.offers, err = loadHostOffers(ctx, q); err != nil {
+		return nil, err
 	}
 
 	// Live targets whose system gets no more updates.
@@ -705,7 +712,15 @@ func (c *patchContext) classify(f *patchRawFinding) (fixes []patchFixRef, stuck 
 			return nil, "unchecked"
 		}
 		return nil, "image"
+	case c.foreign(f):
+		return nil, "vendor"
 	case fixed && version.IsOSPackage(f.pkgType):
+		if c.offer(f).state == offerMissing {
+			if c.ended[f.targetID] != nil {
+				return nil, "eol"
+			}
+			return nil, "unavailable"
+		}
 		return []patchFixRef{{id: "os:" + f.pkgType + ":" + patchSourceName(f.purl, f.pkgName)}}, ""
 	case fixed && c.owner(f).name != "":
 		// Upstream's fix does not reach these files. Their OS package has to
@@ -729,6 +744,15 @@ func (c *patchContext) classify(f *patchRawFinding) (fixes []patchFixRef, stuck 
 	default:
 		return nil, "unknown"
 	}
+}
+
+// foreign reports whether the finding judges another publisher's build by the
+// distribution's data, and no newer build is on offer that might settle it.
+func (c *patchContext) foreign(f *patchRawFinding) bool {
+	if o := c.offer(f); o.origin == "" || f.fixState == "fixed" && o.to != "" {
+		return false
+	}
+	return f.fixState == "fixed" || f.fixState == "not-fixed" || f.fixState == "wont-fix"
 }
 
 // patchFixRef names a fix; image is set when the fix replaces an image.
@@ -817,6 +841,25 @@ func patchItems(fs []*patchRawFinding) []patchItemFindings {
 		}
 	}
 	return items
+}
+
+// applyOffers makes the pieces of an OS fix name the version their host would
+// really install. It reports whether any host left that open.
+func (c *patchContext) applyOffers(items []patchItemFindings) (unconfirmed bool) {
+	for i := range items {
+		for j := range items[i].pieces {
+			p := &items[i].pieces[j]
+			for _, f := range p.fs {
+				o := c.offer(f)
+				if o.to != "" {
+					p.piece.To = o.to
+				}
+				p.piece.Held = p.piece.Held || o.held
+				unconfirmed = unconfirmed || o.state != offerReady
+			}
+		}
+	}
+	return unconfirmed
 }
 
 // patchStay returns the findings an app fix clears without a new major version.
@@ -982,6 +1025,8 @@ func (s *Store) computePatchSnapshot(ctx context.Context) (*patchSnapshot, error
 			bid = fmt.Sprintf("%s:%d", f.stuck, f.targetID)
 		case "owned":
 			bid = "owned:" + c.owner(f).name
+		case "vendor":
+			bid = "vendor:" + c.offer(f).origin + ":" + patchSourceName(f.purl, f.pkgName)
 		default:
 			bid = f.stuck + ":" + patchSourceName(f.purl, f.pkgName)
 		}
@@ -1133,6 +1178,10 @@ func (s *Store) computePatchSnapshot(ctx context.Context) (*patchSnapshot, error
 		}
 
 		grouped := patchItems(fs)
+		unconfirmed := im != nil || kind == "binary"
+		if kind == "os" {
+			unconfirmed = c.applyOffers(grouped)
+		}
 		items := make([]PatchItem, 0, len(grouped))
 		var allPieces []PatchPiece
 		for _, it := range grouped {
@@ -1258,7 +1307,7 @@ func (s *Store) computePatchSnapshot(ctx context.Context) (*patchSnapshot, error
 				From:          from,
 				To:            to,
 				Stay:          stayLabel,
-				Unconfirmed:   im != nil || kind == "binary",
+				Unconfirmed:   unconfirmed,
 				ImageKey:      imgKey,
 				HostIDs:       hostIDs,
 				Packages:      pkgs,
@@ -1342,6 +1391,10 @@ func (s *Store) computePatchSnapshot(ctx context.Context) (*patchSnapshot, error
 		} else if first.stuck == "owned" {
 			name = c.owner(first).name
 		}
+		var origin string
+		if first.stuck == "vendor" {
+			origin = c.offer(first).origin
+		}
 		var detail string
 		if eolInfo != nil {
 			detail = distroLabel(eolInfo.Product) + " " + eolInfo.Cycle
@@ -1417,6 +1470,7 @@ func (s *Store) computePatchSnapshot(ctx context.Context) (*patchSnapshot, error
 				Counts:    counts,
 				ByHost:    byHost,
 				EOL:       eolInfo,
+				Origin:    origin,
 
 				ImageStatus: imageStatus,
 			},

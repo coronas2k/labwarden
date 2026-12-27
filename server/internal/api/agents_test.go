@@ -381,3 +381,42 @@ func TestRevokeTokenAndListCredentials(t *testing.T) {
 		t.Errorf("resetCredential missing host: status %d, want 404", code)
 	}
 }
+
+func TestRunHostRepos(t *testing.T) {
+	in := func(age int64, n int) *store.HostRepos {
+		r := &store.HostRepos{Age: age}
+		for range n {
+			r.Packages = append(r.Packages, store.RepoPackage{Name: "a", Version: "1"})
+		}
+		return r
+	}
+	if _, err := hostRepos(in(0, maxRepoPackages+1)); err == nil {
+		t.Error("too many packages accepted")
+	}
+	if _, err := hostRepos(in(-1, 1)); err == nil {
+		t.Error("negative age accepted")
+	}
+	if out, err := hostRepos(nil); out != nil || err != nil {
+		t.Errorf("no answer: %v, %v", out, err)
+	}
+	out, err := hostRepos(&store.HostRepos{Packages: []store.RepoPackage{
+		{Name: "", Version: "1"}, {Name: "x", Version: "\x01"},
+		{Name: "curl\x00", Version: "1", Candidate: "2", Origin: "Docker\n", Held: true},
+	}})
+	if err != nil || len(out.Packages) != 1 || out.Packages[0] != (store.RepoPackage{Name: "curl", Version: "1", Candidate: "2", Origin: "Docker", Held: true}) {
+		t.Errorf("cleaned = %+v, %v", out, err)
+	}
+
+	ts, st := newTestServer(t)
+	cred := enroll(t, st, "vm-1")
+	run := func(repos string) int {
+		code, _ := postAgent(t, ts, cred, "/api/v1/ingest/run", `{"host":"vm-1","run_id":"r","status":"ok","repos":`+repos+`}`)
+		return code
+	}
+	if code := run(`{"age":5,"packages":[{"name":"curl","version":"1","candidate":"2","origin":"Docker","held":true}]}`); code != http.StatusAccepted {
+		t.Errorf("run with repos: status %d", code)
+	}
+	if code := run(`{"age":-5,"packages":[]}`); code != http.StatusBadRequest {
+		t.Errorf("negative age: status %d, want 400", code)
+	}
+}
