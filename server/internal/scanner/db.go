@@ -49,7 +49,7 @@ type dbStatus struct {
 	Valid         bool   `json:"valid"`
 }
 
-// grype v0.121.2 keeps the v6 DB in <cache dir>/6: vulnerability.db, and
+// grype v0.124.0 keeps the v6 DB in <cache dir>/6: vulnerability.db, and
 // import.json with the DB's xxh64 digest (grype/db/v6/db.go, import_metadata.go).
 const (
 	dbModel        = 6

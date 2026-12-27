@@ -25,9 +25,9 @@ set -eu
 
 # Bump together with the server's GRYPE_VERSION, and update both checksums
 # from syft_<version>_checksums.txt of the release.
-SYFT_VERSION=v1.57.0
-SYFT_SHA256_amd64=9c077a7d43029b3b13e98a8db720661e700c4d58db6352153a06395ae4a2a704
-SYFT_SHA256_arm64=410cbfa0ae0f63246bc0057843760b1de2833cd23919e025e368fd7681308cdb
+SYFT_VERSION=v1.58.0
+SYFT_SHA256_amd64=8bf6b1b9f1cd0b9eaca595f8f4b45f5d2815850a5b0f78d31fac0023772d24e8
+SYFT_SHA256_arm64=3d9c44f7ce58599d3bd81461dfec1db79d0df5590485376831b079896448b1e2
 # The dashboard fills this in with the SHA-256 of the agent script it serves.
 AGENT_SHA256=@AGENT_SHA256@
 BIN=/usr/local/bin/labwarden-agent

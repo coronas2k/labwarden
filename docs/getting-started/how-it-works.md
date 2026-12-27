@@ -16,7 +16,7 @@ Docker host (agent container) ───────────┘              
 | Component | What it does | Requirements |
 |---|---|---|
 | **Server** | Serves the web UI and API, stores SBOMs and results, matches vulnerabilities, checks image updates and OS end of life, sends alerts | Runs as a container: non-root (`uid 10001`), read-only root filesystem, health-checked, with Grype and Syft included |
-| **Agent** | Lists packages with Syft and sends the list (a Syft JSON SBOM) to the server | `sh`, `curl`, `gzip` and Syft `v1.57.0` (the Linux installer and the agent image provide Syft) |
+| **Agent** | Lists packages with Syft and sends the list (a Syft JSON SBOM) to the server | `sh`, `curl`, `gzip` and Syft `v1.58.0` (the Linux installer and the agent image provide Syft) |
 
 ## Three ways to add something to scan
 
