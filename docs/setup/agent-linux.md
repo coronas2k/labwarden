@@ -1,6 +1,6 @@
 # Agent on a Linux host, without Docker
 
-This guide installs the LabWarden agent directly on a Linux machine: a VM, a bare-metal server or a Raspberry Pi. The agent lists the packages on the machine with Syft every 6 hours and sends the list to the dashboard, which looks up the vulnerabilities.
+This guide installs the LabWarden agent directly on a Linux machine: a VM, a bare-metal server or a Raspberry Pi. The agent lists the packages on the machine with Syft every 6 hours and sends the list to the dashboard, which looks up the vulnerabilities. It also reports [which versions the package manager can install](../concepts/package-inventory.md#what-a-host-can-install), from the package lists already on the machine.
 
 If Docker is installed on the machine, the same agent also scans the images of its running containers. If you only want container scanning and would rather install nothing on the host, use the [Docker agent](agent-docker.md) instead. Use one or the other on a host, not both.
 

@@ -864,7 +864,20 @@ describe("Main console pages and Shell", () => {
 
     renderWithProviders(<PatchPage />, { queryClient: qc, initialEntries: ["/"] })
     await user.click(screen.getByRole("tab", { name: "2 ticked" }))
-    expect(await screen.findByText(/Plus up to 1 finding if the new images and programs carry the fixes/i)).toBeInTheDocument()
+    expect(await screen.findByText(/Plus up to 1 finding if the new versions are available and carry the fixes/i)).toBeInTheDocument()
+  })
+
+  it("says why a host cannot install a fix in PatchPage", async () => {
+    const { qc, patch } = seedClientWith([HOST], [], FINDINGS, VULNS)
+    const block = { detail: "", host_ids: [1], count: 1, kev: 0, vuln_count: 1, counts: patch.fixes[0].counts, by_host: {} }
+    patch.blocks.push(
+      { ...block, id: "unavailable:grub2", reason: "unavailable", name: "grub2", packages: ["grub2-common"] },
+      { ...block, id: "vendor:Example:corosync", reason: "vendor", name: "corosync", packages: ["corosync"], origin: "Example" },
+    )
+    patch.summary.waiting = 2
+    renderWithProviders(<PatchPage />, { queryClient: qc, initialEntries: ["/?view=wait"] })
+    expect(await screen.findByRole("region", { name: "Not in the host’s repositories" })).toBeInTheDocument()
+    expect(screen.getByRole("region", { name: "Built by another publisher" })).toBeInTheDocument()
   })
 
   it("filters FindingsPage by decision status from the rail and preserves literal commas in group names", async () => {

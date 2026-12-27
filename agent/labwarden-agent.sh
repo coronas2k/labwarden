@@ -222,16 +222,149 @@ host_ip() {
 	(hostname -I 2>/dev/null || ip -4 -o addr show scope global 2>/dev/null | awk '{print $4}' | cut -d/ -f1) | awk '{print $1; exit}'
 }
 
-# run_status <started|ok|error> <message> [targets-json-array] [images-json-array]
+# host_repos: a JSON object with every installed OS package and the version the
+# package manager would install now, read from the lists already on this
+# machine (nothing is downloaded or refreshed, and nothing is written outside
+# $WORK). The dashboard uses it to advise only what this host can install.
+# Fails when there is no answer: no known package manager, or no lists.
+host_repos() {
+	mkdir -p "$WORK/repos" || return 1
+	_run=""
+	command -v timeout >/dev/null 2>&1 && _run="timeout 120"
+	if command -v apt-cache >/dev/null 2>&1; then
+		_age=$(newest_age /var/lib/apt/lists/*Release /var/lib/apt/periodic/update-success-stamp) || return 1
+		dpkg-query -W -f '${db:Status-Status} ${db:Status-Want} ${Package}\n' | awk '$1 == "installed"' >"$WORK/repos/dpkg" || return 1
+		_apt="$_run apt-cache -o Dir::Cache::pkgcache= -o Dir::Cache::srcpkgcache= policy"
+		{
+			awk '$2 == "hold" { print "hold " $3 }' "$WORK/repos/dpkg"
+			echo "== sources"
+			LC_ALL=C TMPDIR=$WORK $_apt || exit 1
+			echo "== packages"
+			awk '{ print $3 }' "$WORK/repos/dpkg" | sort -u | LC_ALL=C TMPDIR=$WORK xargs $_apt || exit 1
+		} >"$WORK/repos/raw" 2>/dev/null || return 1
+		apt_packages <"$WORK/repos/raw" >"$WORK/repos/tsv"
+	elif command -v dnf >/dev/null 2>&1; then
+		# dnf stamps the primary file of a repository at every refresh. It
+		# wants to write to its cache and log: give it links in $WORK.
+		if [ -d /var/cache/libdnf5 ]; then _c=/var/cache/libdnf5 _o=system_cachedir; else _c=/var/cache/dnf _o=cachedir; fi
+		_age=$(newest_age "$_c"/*/repodata/*primary.xml*) || return 1
+		cp -Rs "$_c" "$WORK/repos/cache" 2>/dev/null || return 1
+		_nl='
+'
+		$_run dnf -C -q "--setopt=$_o=$WORK/repos/cache" "--setopt=logdir=$WORK/repos" repoquery --upgrades --latest-limit=1 \
+			--qf "%{name}|%{epoch}:%{version}-%{release}$_nl" >"$WORK/repos/new" 2>/dev/null </dev/null || return 1
+		_vendor=$(rpm -qf --qf '%{VENDOR}\n' /etc/os-release 2>/dev/null | head -n1)
+		rpm -qa --qf '%{NAME}|%{EPOCHNUM}:%{VERSION}-%{RELEASE}|%{VENDOR}\n' >"$WORK/repos/rpm" || return 1
+		awk -F'|' -v OFS='\t' -v vendor="$_vendor" '
+			FILENAME == ARGV[1] { if (NF == 2) new[$1] = $2; next }
+			$1 != "gpg-pubkey" { print $1, $2, new[$1], ($3 == vendor || $3 == "(none)" ? "" : $3), "" }
+		' "$WORK/repos/new" "$WORK/repos/rpm" >"$WORK/repos/tsv"
+	elif command -v apk >/dev/null 2>&1; then
+		_age=$(newest_age /var/cache/apk/APKINDEX.*) || return 1
+		$_run apk --no-network version -v >"$WORK/repos/raw" 2>/dev/null || return 1
+		awk -v OFS='\t' 'match($1, /-[0-9][^-]*-r[0-9]+$/) {
+			print substr($1, 1, RSTART - 1), substr($1, RSTART + 1), ($2 == "<" ? $3 : ""), "", ""
+		}' "$WORK/repos/raw" >"$WORK/repos/tsv"
+	else
+		return 1
+	fi
+	[ -s "$WORK/repos/tsv" ] || return 1
+	repos_json "$_age" <"$WORK/repos/tsv"
+}
+
+# newest_age <file...>: seconds since the newest of them changed.
+newest_age() {
+	_t=$(stat -c %Y "$@" 2>/dev/null | sort -n | tail -n1)
+	[ -n "$_t" ] || return 1
+	_t=$(($(date +%s) - _t))
+	[ "$_t" -ge 0 ] || _t=0
+	echo "$_t"
+}
+
+# apt_packages: turn holds and "apt-cache policy" output into lines of
+# "name <tab> installed <tab> newer candidate <tab> publisher <tab> held". The
+# publisher is empty for the distribution's own builds: those from wherever
+# base-files comes from, and anything that calls itself Debian or Ubuntu.
+apt_packages() {
+	awk -v OFS='\t' '
+		function origin_of(v,   n, i, list, o, first) {
+			n = split(from[v], list, "\n")
+			first = ""
+			for (i = 1; i <= n; i++) {
+				o = org[list[i]]
+				if (o == "") continue
+				if (tolower(o) ~ /^(debian|ubuntu)/) return o
+				if (first == "") first = o
+			}
+			return first
+		}
+		function flush(   o) {
+			if (name != "" && inst != "" && inst != "(none)") {
+				o = origin_of(inst)
+				if (o == "" && cand != inst) o = origin_of(cand)
+				if (name == "base-files") distro = o
+				names[++count] = name; ver[count] = inst; new[count] = (cand == inst || cand == "(none)" ? "" : cand); pub[count] = o
+			}
+			name = inst = cand = at = ""
+			split("", from)
+		}
+		/^hold / { hold[$2] = 1; next }
+		$0 == "== sources" { part = 1; next }
+		$0 == "== packages" { part = 2; next }
+		part == 1 && /^ *-?[0-9]+ / { src = $0; sub(/^ *-?[0-9]+ /, "", src); next }
+		part == 1 && /^ +release / {
+			o = $0; sub(/^ +release /, "", o); o = "," o
+			if (match(o, /,o=[^,]*/)) org[src] = substr(o, RSTART + 3, RLENGTH - 3)
+			next
+		}
+		part == 1 && /^ +origin / { if (org[src] == "") org[src] = $2; next }
+		part == 2 && /^[^ ].*:$/ { flush(); name = substr($0, 1, length($0) - 1); next }
+		part == 2 && /^  Installed: / { inst = $2; next }
+		part == 2 && /^  Candidate: / { cand = $2; next }
+		part == 2 && /^ \*\*\* / { at = $2; next }
+		part == 2 && /^     [^ ]/ { at = $1; next }
+		part == 2 && /^        +-?[0-9]+ / { src = $0; sub(/^ *-?[0-9]+ /, "", src); from[at] = from[at] src "\n" }
+		END {
+			flush()
+			for (i = 1; i <= count; i++) {
+				o = pub[i]
+				if (o == distro || tolower(o) ~ /^(debian|ubuntu)/) o = ""
+				print names[i], ver[i], new[i], o, (names[i] in hold ? "held" : "")
+			}
+		}'
+}
+
+# repos_json <age-of-the-lists>: those lines as JSON, without empty fields.
+repos_json() {
+	tr -d '\000-\010\013-\037\177' | LC_ALL=C awk -F'\t' -v age="$1" '
+		function str(s) { gsub(/\\/, "\\\\", s); gsub(/"/, "\\\"", s); return "\"" s "\"" }
+		BEGIN { printf "{\"age\":%d,\"packages\":[", age }
+		{
+			printf "%s{\"name\":%s,\"version\":%s", (NR > 1 ? "," : ""), str($1), str($2)
+			if ($3 != "") printf ",\"candidate\":%s", str($3)
+			if ($4 != "") printf ",\"origin\":%s", str($4)
+			if ($5 != "") printf ",\"held\":true"
+			printf "}"
+		}
+		END { printf "]}" }'
+}
+
+# run_status <started|ok|error> <message> [targets-json-array] [images-json-array] [repos-json-object]
 run_status() {
-	_imgs=""
+	_imgs="" _repos=""
 	[ -n "${4:-}" ] && _imgs=",\"images\":$4"
-	printf '{"host":%s,"kind":%s,"group":%s,"os":%s,"arch":%s,"ip":%s,"agent_version":%s,"interval":%s,"run_id":%s,"status":%s,"message":%s,"targets":%s%s}' \
+	[ -n "${5:-}" ] && _repos=",\"repos\":$5"
+	printf '{"host":%s,"kind":%s,"group":%s,"os":%s,"arch":%s,"ip":%s,"agent_version":%s,"interval":%s,"run_id":%s,"status":%s,"message":%s,"targets":%s%s%s}' \
 		"$(json_str "$LABWARDEN_HOST")" "$(json_str "$KIND")" "$(json_str "$LABWARDEN_GROUP")" "$(json_str "$HOST_OS")" \
 		"$(json_str "$(uname -m)")" "$(json_str "$HOST_IP")" "$(json_str "$AGENT_VERSION")" "$LABWARDEN_INTERVAL" \
-		"$(json_str "$RUN_ID")" "$(json_str "$1")" "$(json_str "$2")" "${3:-[]}" "$_imgs" >"$WORK/run.json"
+		"$(json_str "$RUN_ID")" "$(json_str "$1")" "$(json_str "$2")" "${3:-[]}" "$_imgs" "$_repos" >"$WORK/run.json"
 	_code=$(api /api/v1/ingest/run application/json "$WORK/run.json" -o /dev/null -w '%{http_code}') && return 0
-	# A dashboard older than this agent refuses the unknown container list.
+	# A dashboard older than this agent refuses the fields it does not know.
+	if [ "$_code" = 400 ] && [ -n "$_repos" ]; then
+		log warn "the dashboard does not accept the package versions this host can install (upgrade it); reporting the run without them"
+		run_status "$1" "$2" "${3:-[]}" "${4:-}"
+		return
+	fi
 	if [ "$_code" = 400 ] && [ -n "$_imgs" ]; then
 		log warn "the dashboard does not accept the container list yet (upgrade it); reporting the run without it"
 		run_status "$1" "$2" "${3:-[]}"
@@ -605,14 +738,29 @@ main() {
 		done <"$WORK/images.txt"
 	fi
 
+	# What the package manager offers says nothing about a container's host.
+	repos=""
+	case " $LABWARDEN_SCAN_PATHS " in *" / "*)
+		if [ -z "$LABWARDEN_IN_CONTAINER" ]; then
+			# In a subshell: "exit" inside must not end the run.
+			if (host_repos) >"$WORK/repos.json" 2>/dev/null; then
+				repos=$(cat "$WORK/repos.json")
+			else
+				log warn "could not read which package versions this host can install; the dashboard shows its package updates as not confirmed"
+			fi
+			rm -rf "$WORK/repos"
+		fi
+		;;
+	esac
+
 	msg="scanned $scanned target(s) in $(($(date +%s) - _t0))s"
 	if [ "$failed" -gt 0 ]; then
 		msg="$msg, $failed failed"
-		run_status error "$msg" "[${targets%,}]" "$images" || log error "could not report run status"
+		run_status error "$msg" "[${targets%,}]" "$images" "$repos" || log error "could not report run status"
 		log error "$msg"
 		exit 1
 	fi
-	run_status ok "$msg" "[${targets%,}]" "$images" || log error "could not report run status"
+	run_status ok "$msg" "[${targets%,}]" "$images" "$repos" || log error "could not report run status"
 	log info "$msg"
 }
 

@@ -216,6 +216,8 @@ export function useChosenPatchFixes(fixes: PatchFix[]): ChosenPatchFix[] {
   )
 }
 
+const ON_HOLD = "On hold on this host, and this upgrades it anyway"
+
 export function patchLinesFor(fix: ChosenPatchFix, item: PatchItem, image?: ImageRow): string[] {
   const version = (p: PatchPiece) => (fix.staying && p.stay ? p.stay : p.to)
   if (fix.kind === "image" || fix.kind === "rebuild") {
@@ -238,9 +240,11 @@ export function patchLinesFor(fix: ChosenPatchFix, item: PatchItem, image?: Imag
     ]
   }
   const names = uniq(item.pieces.map((p) => p.name))
+  const onHold = uniq(item.pieces.filter((p) => p.held).map((p) => p.name))
+  const held = onHold.length ? [remark(`${ON_HOLD}: ${onHold.join(", ")}`)] : []
   switch (fix.type) {
     case "deb":
-      return [command(names, `sudo apt-get install --only-upgrade ${names.join(" ")}`)]
+      return [...held, command(names, `sudo apt-get install --only-upgrade ${names.join(" ")}`)]
     case "apk":
       return [command(names, `sudo apk upgrade ${names.join(" ")}`)]
     case "rpm":
@@ -260,24 +264,24 @@ export function patchRunbook(
   hostById: Map<number, HostRow>,
   imageByKey?: Map<string, ImageRow>,
 ): { host: HostRow; lines: string[] }[] {
-  const by = new Map<number, { host: HostRow; apt: string[]; rest: string[] }>()
+  const by = new Map<number, { host: HostRow; held: string[]; apt: string[]; rest: string[] }>()
   for (const f of fixes) {
     const img = f.image_key ? imageByKey?.get(f.image_key) : undefined
     for (const item of f.items) {
       const host = hostById.get(item.host_id)
       if (!host) continue
-      const e = by.get(host.id) ?? { host, apt: [], rest: [] }
+      const e = by.get(host.id) ?? { host, held: [], apt: [], rest: [] }
       for (const l of patchLinesFor(f, item, img)) {
-        ;(l.startsWith("sudo apt-get install --only-upgrade ") ? e.apt : e.rest).push(l)
+        ;(l.startsWith("sudo apt-get install --only-upgrade ") ? e.apt : l.startsWith(`# ${ON_HOLD}`) ? e.held : e.rest).push(l)
       }
       by.set(host.id, e)
     }
   }
   const head = "sudo apt-get install --only-upgrade "
-  return [...by.values()].map(({ host, apt, rest }) => ({
+  return [...by.values()].map(({ host, held, apt, rest }) => ({
     host,
     lines: [
-      ...(apt.length ? ["sudo apt-get update", head + apt.map((l) => l.slice(head.length)).join(" ")] : []),
+      ...(apt.length ? ["sudo apt-get update", ...uniq(held), head + apt.map((l) => l.slice(head.length)).join(" ")] : []),
       ...uniq(rest),
     ],
   }))

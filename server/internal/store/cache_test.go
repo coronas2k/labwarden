@@ -234,7 +234,7 @@ func TestIsCurrentPruneRetiredAndHostKEV(t *testing.T) {
 	}
 
 	// Retiring "nginx:1.25" prunes its findings rows.
-	retired, err := st.CompleteRunWithImages(ctx, IngestMeta{Host: "alpha", Kind: "vm", Group: "prod", RunID: "r2"}, "ok", []string{"/"}, nil)
+	retired, err := st.CompleteRunWithImages(ctx, IngestMeta{Host: "alpha", Kind: "vm", Group: "prod", RunID: "r2"}, "ok", []string{"/"}, nil, nil)
 	if err != nil || retired != 1 {
 		t.Fatalf("CompleteRunWithImages retired = %d (%v), want 1", retired, err)
 	}

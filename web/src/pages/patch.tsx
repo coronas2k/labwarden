@@ -2,7 +2,7 @@ import { useState, type ReactNode } from "react"
 import { usePrefetchQuery } from "@tanstack/react-query"
 import { Link } from "react-router"
 import NumberFlow from "@number-flow/react"
-import { CircleHelp, CircleSlash, Hourglass, Layers, Package, PartyPopper, PowerOff, ScanSearch, Unplug } from "lucide-react"
+import { CircleHelp, CircleSlash, Hourglass, Layers, Package, PackageX, PartyPopper, PowerOff, ScanSearch, Store, Unplug } from "lucide-react"
 import { toast } from "sonner"
 import { DecisionForm, type DecisionVuln } from "@/components/finding"
 import { fixView, HostLinks, type InspectorView } from "@/components/fix-inspector"
@@ -85,13 +85,13 @@ function Fixing() {
   const chosen = plan.flatMap((id) => allFixes.find((x) => x.id === id) ?? [])
   const clearedByHost: Record<number, number> = {}
   let clearedTotal = 0
-  // Several image fixes can share a target's findings; two binaries cannot.
+  // Several image fixes can share a target's findings; two binaries or packages cannot.
   const maybeByTarget = new Map<string, number>()
   const clearedKev: Record<string, number> = {}
   for (const fx of chosen) {
     if (fx.unconfirmed) {
       for (const item of fx.items) {
-        const key = `${fx.kind === "binary" ? fx.id : ""}|${item.target_id}`
+        const key = `${fx.kind === "binary" || fx.kind === "os" ? fx.id : ""}|${item.target_id}`
         maybeByTarget.set(key, Math.max(maybeByTarget.get(key) ?? 0, item.count))
       }
       continue
@@ -215,7 +215,7 @@ function chosenView({ fixes, hostById, imageByKey, left, maybe, total, still, on
     children: (
       <>
         <p className="text-base font-semibold"><NumberFlow value={left} /> of {num(total)} findings left</p>
-        {maybe > 0 && <p className="mt-1 text-xs text-muted-foreground">Plus up to {plural(maybe, "finding")} if the new images and programs carry the fixes, confirmed at the next scan.</p>}
+        {maybe > 0 && <p className="mt-1 text-xs text-muted-foreground">Plus up to {plural(maybe, "finding")} if the new versions are available and carry the fixes, confirmed at the next scan.</p>}
         <p className="mt-1.5 text-muted-foreground">{still ? `${plural(still, "exploited vulnerability", "exploited vulnerabilities")} still open.` : "No exploited vulnerability stays open."} A finding closes when the next scan of its host no longer sees the old version.</p>
         <div className="mt-4 flex flex-wrap items-center gap-2">
           <CopyButton text={text} label="Copy all commands" />
@@ -242,11 +242,13 @@ const REASON: Record<PatchBlockReason, { icon: typeof Hourglass; note: string; n
   unchecked: { icon: ScanSearch, note: "The packages are fixed upstream, but LabWarden cannot tell whether a newer image has them.", next: uncheckedNext },
   inexact: { icon: CircleHelp, note: "The reference names a release line, not one version, so it may already include the fix.", next: (b) => `“${b.detail}” follows the newest release of that line, so it may already include the fix. Nothing needs an upgrade if it does. Pin an exact version or commit to be sure.` },
   owned: { icon: Package, note: "A system package installed these files, so only its update can fix them.", next: (b) => `These files are part of ${b.name}. Update ${b.name} when the distribution ships a newer one, and the next scan shows whether it carries the fixes. Do not replace the files yourself: that can break ${b.name}, and its next update overwrites them.` },
+  unavailable: { icon: PackageX, note: "The distribution has a fix, but the host’s package manager does not offer it.", next: () => "The host’s package lists are recent and do not have the fixed version. It may need a repository or subscription the host does not use, or a version pin may keep it back. It moves to “Can be fixed now” when the host offers it." },
+  vendor: { icon: Store, note: "These packages do not come from the distribution, so its data may not fit them.", next: (b) => `${b.origin || "Another publisher"} built this package. The distribution’s data does not say which fixes this build has. Look in the publisher’s changelog or advisories, and take updates from there.` },
   waiting: { icon: Hourglass, note: "The distribution knows about them and has not shipped a fix.", next: () => "There is no fixed version so far. It moves to “Can be fixed now” when the distribution ships one. Until then you can record that you know about it, with an end date so it comes back." },
   wontfix: { icon: CircleSlash, note: "The distribution has not planned a fix for this release.", next: () => "The distribution rated this as minor, postponed it or declined it, so do not expect an update soon. Its advisory says which. If you agree, accept the risk and say why. If not, remove the package or move to a newer release." },
   unknown: { icon: CircleSlash, note: "The database does not say whether a fix exists.", next: () => "The vulnerability database does not say whether a fix exists. Check the advisory before you decide." },
 }
-const ORDER: PatchBlockReason[] = ["eol", "image", "unchecked", "inexact", "owned", "waiting", "wontfix", "unknown"]
+const ORDER: PatchBlockReason[] = ["eol", "image", "unchecked", "inexact", "owned", "unavailable", "vendor", "waiting", "wontfix", "unknown"]
 
 function BlockInspector({ block, hostById, deciding, onDeciding }: { block: PatchBlock; hostById: Map<number, HostRow>; deciding: boolean; onDeciding: (v: boolean) => void }) {
   const R = REASON[block.reason]

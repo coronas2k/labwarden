@@ -36,3 +36,22 @@ Any live target with a stored SBOM can be downloaded as raw Syft JSON from the h
 - **Admin only:** an SBOM holds more detail than the package table, so read-only API tokens (`vxr_…`) receive `401` on this endpoint.
 - **Size limit:** the file is decompressed as it downloads, up to a fixed limit. A corrupt or oversized file aborts the download.
 - **File names:** the download name is built from the host and target names with quotes, line breaks and `..` removed.
+
+## What a host can install
+
+A vulnerability database knows which version has a fix, not whether your host can get it. On every run, the agent also asks the host's package manager which version of each installed system package it would install now:
+
+- It reads the package lists already on the host. It downloads nothing and does not refresh the lists, so keep your regular `apt update` or `dnf` timer running.
+- It works with `apt`, `dnf` and `apk`. Other package managers give no answer.
+- It covers the host's own system (`/` in `LABWARDEN_SCAN_PATHS`), not container images or other directories. The Docker agent does not report it, because it cannot see the host's package manager.
+
+The **Patch** page uses the answer like this:
+
+| The host says | What you see |
+|---|---|
+| A version with the fix is on offer | An upgrade to exactly that version, marked **Clears** |
+| No version with the fix is on offer, and its lists are at most 7 days old | **Not in the host's repositories** |
+| The package comes from another publisher | **Built by another publisher**, or an upgrade marked **May clear** if the distribution has a fix and the publisher offers a newer version |
+| Nothing, or its lists are older than 7 days | The upgrade from the vulnerability data, marked **May clear** |
+
+A package on hold (`apt-mark hold`) is still listed, with a note in the commands.

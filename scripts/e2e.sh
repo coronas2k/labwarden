@@ -82,6 +82,22 @@ api "$URL/api/v1/hosts?q=testbed-docker" | jqr -e --arg os "$want" '.items[] | s
   fail "testbed-docker does not show the Docker host's system ($want) without a container address"
 pass "the Docker host shows its own system"
 
+echo "== only versions the host can install"
+# The testbed is fully patched, so dpkg claims an old openssl for one run.
+vm() { docker compose --profile testbed exec -T testbed-vm "$@"; }
+openssl_fix() { # openssl_fix <jq filter>: the Patch page's openssl upgrade on testbed-vm
+  api "$URL/api/v1/patch?host_id=$VM_ID" | jqr -e --arg to "$to" ".fixes[] | select(.id == \"os:deb:openssl\") | $1"
+}
+VM_ID=$(host_id testbed-vm)
+vm apt-get update -qq >/dev/null || fail "apt-get update on testbed-vm"
+vm sh -c 'cp -p /var/lib/dpkg/status /tmp/dpkg-status &&
+  awk "/^Package: /{p=\$2} p == \"openssl\" && /^Version: /{\$2=\"3.0.1-1\"} 1" /tmp/dpkg-status >/var/lib/dpkg/status' || fail "old openssl version"
+to=$(vm apt-cache policy openssl | awk '$1 == "Candidate:" { print $2 }')
+agent_matched_within 60 testbed-vm:testbed-vm
+wait_for 30 "the upgrade names the version apt offers" openssl_fix '(.unconfirmed | not) and .items[0].pieces[0].to == $to'
+vm cp -p /tmp/dpkg-status /var/lib/dpkg/status
+agent_matched_within 60 testbed-vm:testbed-vm
+
 echo "== agent credentials"
 # Tokens and credentials go to curl on stdin (-H @-), never on a command line.
 code=$(printf 'Authorization: Bearer %s\n' "$LABWARDEN_INGEST_TOKEN" |

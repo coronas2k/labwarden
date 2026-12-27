@@ -179,6 +179,35 @@ type runIn struct {
 	// Images lists the running containers (final call of a Docker run).
 	// nil = not sent (an older agent, or listing failed): keep what is stored.
 	Images []imageIn `json:"images"`
+	// Repos says which versions the host's package manager would install
+	// (final call). nil = not known.
+	Repos *store.HostRepos `json:"repos"`
+}
+
+// maxRepoPackages caps the packages in one answer.
+const maxRepoPackages = 10000
+
+// hostRepos checks and cleans a package manager's answer. A package it could
+// not name is dropped: the dashboard then calls its update not confirmed.
+func hostRepos(in *store.HostRepos) (*store.HostRepos, error) {
+	if in == nil {
+		return nil, nil
+	}
+	if len(in.Packages) > maxRepoPackages {
+		return nil, fmt.Errorf("at most %d packages per run", maxRepoPackages)
+	}
+	if in.Age < 0 {
+		return nil, fmt.Errorf("repos.age must not be negative")
+	}
+	out := &store.HostRepos{Age: in.Age, Packages: make([]store.RepoPackage, 0, len(in.Packages))}
+	for _, p := range in.Packages {
+		p.Name, p.Version = clean(p.Name, 256), clean(p.Version, 256)
+		p.Candidate, p.Origin = clean(p.Candidate, 256), clean(p.Origin, 128)
+		if p.Name != "" && p.Version != "" {
+			out.Packages = append(out.Packages, p)
+		}
+	}
+	return out, nil
 }
 
 // ingestRun records the start or end of an agent run. The final call
@@ -238,7 +267,12 @@ func (s *Server) ingestRun(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 		}
-		retired, err := s.st.CompleteRunWithImages(r.Context(), m, in.Status, targets, imgs)
+		repos, err := hostRepos(in.Repos)
+		if err != nil {
+			writeErr(w, http.StatusBadRequest, err.Error())
+			return
+		}
+		retired, err := s.st.CompleteRunWithImages(r.Context(), m, in.Status, targets, imgs, repos)
 		if err != nil {
 			s.storeErr(w, r, err)
 			return

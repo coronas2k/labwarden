@@ -278,9 +278,95 @@ check "run_status falls back to a run without images" 0 run_status ok finished '
 check "the first run carried the images" 0 grep -q '"images":\[{"container":"c"}\]}$' "$WORK/sent0.json"
 check "the second run left them out" 1 grep -q images "$WORK/sent1.json"
 check "the fallback was logged" 0 grep -q "^warn .*without it" "$WORK/log"
+rm -f "$WORK"/sent* "$WORK/log"
+api() { # a dashboard that knows images but not repos
+	_n=$(find "$WORK" -name 'sent*' | wc -l)
+	cp "$3" "$WORK/sent$_n.json"
+	if grep -q '"repos"' "$3"; then printf 400 && return 22; fi
+	printf 202
+}
+check "run_status falls back to a run without repos" 0 run_status ok finished '[]' '[{"container":"c"}]' '{"age":1,"packages":[]}'
+check "the first run carried the repos" 0 grep -q '"repos":{"age":1,"packages":\[\]}}$' "$WORK/sent0.json"
+check "the second run kept the images" 0 grep -q '"images":\[{"container":"c"}\]}$' "$WORK/sent1.json"
 HOST_OS='' HOST_IP=''
 run_status ok finished
 check "an unknown system and address are sent as empty strings" 0 grep -q '"os":"","arch":"[^"]*","ip":"",' "$WORK/run.json"
+rm -rf "$WORK"
+
+# host_repos: what apt, dnf and apk answer (stubs), as the JSON the dashboard gets.
+hr=$(sed -n '/^host_repos() {/,/^}/p;/^newest_age() {/,/^}/p;/^apt_packages() {/,/^}/p;/^repos_json() {/,/^}/p' agent/labwarden-agent.sh)
+WORK=$(mktemp -d)
+eval "$hr"
+apt_json() { apt_packages | repos_json 60; }
+apt_got=$(apt_json <<'EOT'
+hold tar
+== sources
+Package files:
+ 100 /var/lib/dpkg/status
+     release a=now
+ 500 http://deb.example.org/debian bookworm/main amd64 Packages
+     release v=12.5,o=Debian,a=stable,n=bookworm,l=Debian,c=main,b=amd64
+     origin deb.example.org
+ 500 http://pkg.example.org/vendor bookworm/main amd64 Packages
+     release o=Prox"mox,a=stable
+     origin pkg.example.org
+ 500 http://bare.example.org ./ Packages
+     release c=
+     origin bare.example.org
+Pinned packages:
+== packages
+base-files:
+  Installed: 12.4
+  Candidate: 12.4
+  Version table:
+ *** 12.4 500
+        500 http://deb.example.org/debian bookworm/main amd64 Packages
+        100 /var/lib/dpkg/status
+bash:
+  Installed: 5.2-1
+  Candidate: 5.2-2
+  Version table:
+     5.2-2 500
+        500 http://deb.example.org/debian bookworm/main amd64 Packages
+ *** 5.2-1 100
+        100 /var/lib/dpkg/status
+corosync:
+  Installed: 3.1-pve1
+  Candidate: 3.1-pve1
+  Version table:
+ *** 3.1-pve1 500
+        500 http://pkg.example.org/vendor bookworm/main amd64 Packages
+        100 /var/lib/dpkg/status
+     3.1-1 500
+        500 http://deb.example.org/debian bookworm/main amd64 Packages
+gone:
+  Installed: (none)
+  Candidate: 1
+  Version table:
+     1 500
+        500 http://deb.example.org/debian bookworm/main amd64 Packages
+local:
+  Installed: 1.0
+  Candidate: 1.0
+  Version table:
+ *** 1.0 100
+        100 /var/lib/dpkg/status
+tar:
+  Installed: 1.34
+  Candidate: 1.35
+  Version table:
+     1.35 500
+        500 http://bare.example.org ./ Packages
+ *** 1.34 100
+        100 /var/lib/dpkg/status
+EOT
+)
+apt_want='{"age":60,"packages":[{"name":"base-files","version":"12.4"},{"name":"bash","version":"5.2-1","candidate":"5.2-2"},{"name":"corosync","version":"3.1-pve1","origin":"Prox\"mox"},{"name":"local","version":"1.0"},{"name":"tar","version":"1.34","candidate":"1.35","origin":"bare.example.org","held":true}]}'
+check "apt: candidates, publishers and holds" 0 test "$apt_got" = "$apt_want"
+[ "$apt_got" = "$apt_want" ] || printf 'got  %s\nwant %s\n' "$apt_got" "$apt_want"
+check "newest_age needs a file" 1 newest_age "$WORK/none"*
+check "newest_age reads the newest file" 0 sh -c "$hr
+touch '$WORK/f'; [ \"\$(newest_age /etc/passwd '$WORK/f')\" -lt 60 ]"
 rm -rf "$WORK"
 
 # What reaches Syft in a whole agent run (stub syft, unreachable dashboard):

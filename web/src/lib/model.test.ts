@@ -195,6 +195,14 @@ describe("model helpers and runbook generation", () => {
     expect(plan[0].lines.some((l) => l.includes("sudo apt-get install --only-upgrade libssl3"))).toBe(true)
     expect(plan[0].lines).toContain("docker compose pull")
 
+    // A held package is upgraded by name all the same, so the plan says so first.
+    const held = { ...osFix, items: osFix.items.map((i) => ({ ...i, pieces: i.pieces.map((p) => ({ ...p, held: true })) })) }
+    const heldLines = patchRunbook([held], new Map([[1, HOST]]), new Map())[0].lines
+    const at = heldLines.findIndex((l) => l.includes("On hold on this host") && l.endsWith("libssl3"))
+    expect(at).toBeGreaterThanOrEqual(0)
+    expect(heldLines[at + 1]).toContain("--only-upgrade libssl3")
+    expect(plan[0].lines.join("\n")).not.toContain("On hold")
+
     // Rebuilt under the same tag: pull alone does nothing for a pinned image.
     const rebuilt = { ...IMAGE, newest_tag: "", newest_in_major: "", drift: true, upstream_digest: "sha256:new" }
     const lines = (image: typeof IMAGE) => patchRunbook([{ ...imgFix, image_key: imageKey(image), to: "Newer build" }], new Map([[1, HOST]]), new Map([[imageKey(image), image]]))[0].lines.join("\n")

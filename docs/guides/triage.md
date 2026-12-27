@@ -37,6 +37,9 @@ When you create a rule, you can set it to expire after a number of days or on a 
    - **Newer image not checked:** the fix exists, but LabWarden could not compare the image with its registry. See [Image Update Tracking](../concepts/image-updates.md#what-this-means-on-the-patch-page).
    - **Version not exact:** a workflow uses an action as `v4`, and the fix is `4.1.3`. `v4` follows the newest 4.x release, so it may already include the fix. Pin an exact version or commit to be sure. If another finding of the same action needs a newer major version, both are listed under that upgrade.
    - **Comes with a system package:** a `deb`, `rpm` or `apk` package installed these files, so only its update can fix them. See [Package Inventory](../concepts/package-inventory.md#files-that-belong-to-a-system-package).
+   - **Not in the host's repositories:** the distribution has a fix, but the host's package manager does not offer it. The fix may need a repository or subscription the host does not use (such as Ubuntu Pro), or a version pin keeps it back.
+   - **Built by another publisher:** the package comes from another repository (such as Proxmox, Docker or a PPA), and the vulnerability data is about the distribution's own build. Check the publisher's changelog or advisories.
    - **No fix scheduled:** the distribution declined the fix, postponed it or rated the issue as minor. Its advisory says which.
+   An upgrade of a system package says **May clear** instead of **Clears** when a host did not confirm that it can install the version. See [What a host can install](../concepts/package-inventory.md#what-a-host-can-install).
 3. **Bulk triage related CVEs.** Select multiple rows in **Findings** to apply one status, scope, note, and expiry date in a single action.
 4. **Review scan diffs.** Open **Activity → All scans** and inspect per-scan diffs to verify that newly patched packages actually cleared the expected findings.

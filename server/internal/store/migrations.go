@@ -676,4 +676,12 @@ UPDATE sbom_package_sets SET stale = 1;
 	`
 ALTER TABLE image_upstream_digests ADD COLUMN platforms TEXT NOT NULL DEFAULT '';
 `,
+	// 22: what each host's package manager would install (HostRepos as JSON).
+	`
+CREATE TABLE host_repos (
+  host_id INTEGER PRIMARY KEY REFERENCES hosts(id) ON DELETE CASCADE,
+  data    TEXT NOT NULL,
+  received_at INTEGER NOT NULL -- unix seconds; the lists age from here on
+);
+`,
 }
