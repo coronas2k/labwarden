@@ -1233,6 +1233,19 @@ describe("Main console pages and Shell", () => {
     expect(await screen.findByRole("option", { name: "Only nginx:1.25 on web-01" })).toBeInTheDocument()
   })
 
+  it.each([["docker", true], ["vm", false]] as const)("says how to show an unknown system and address on a %s host: %s", async (kind, hint) => {
+    const { qc } = seedClientWith([{ ...HOST, kind, os: "", ip: "", eol: undefined }], [IMAGE], FINDINGS, VULNS)
+    renderWithProviders(
+      <Routes>
+        <Route path="/hosts/:id" element={<HostPage />} />
+      </Routes>,
+      { queryClient: qc, initialEntries: [`/hosts/${HOST.id}`] },
+    )
+    expect((await screen.findAllByText(/^Not known/)).length).toBeGreaterThanOrEqual(2)
+    expect(screen.queryAllByText("LABWARDEN_IP").length > 0).toBe(hint)
+    expect(screen.queryAllByText('INFO: "1"').length > 0).toBe(hint)
+  })
+
   it("loads host-scoped container counts on HostPage Containers tab via /images?host=1", async () => {
     const host2: HostRow = { ...HOST, id: 2, name: "web-02" }
     const fleetImg: ImageRow = {

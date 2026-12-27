@@ -204,6 +204,9 @@ function Logs({ host: h }: { host: HostRow }) {
   return <Paged query={q} page={f.page} size={50} onPage={(p) => f.set({ page: String(p) })} empty={<Empty icon={<ScrollText />} title="Nothing logged">Runs, warnings and errors of this host's agent show up here.</Empty>}>{(rows) => <EventList rows={rows} host={false} onRun={(r) => navigate(`/activity/logs?run_id=${encodeURIComponent(r)}`)} />}</Paged>
 }
 
+// A Docker agent sees only its container, so some facts about the host need a setting.
+const Unknown = ({ docker, children }: { docker: boolean; children: ReactNode }) => <>Not known{docker && <span className="block text-muted-foreground">{children}</span>}</>
+
 function Side({ host: h, fixes, hostById, imageByKey }: { host: HostRow; fixes: ChosenPatchFix[]; hostById: Map<number, HostRow>; imageByKey: Map<string, ImageRow> }) {
   const system = useSystem()
   const [editing, setEditing] = useState(false)
@@ -212,9 +215,9 @@ function Side({ host: h, fixes, hostById, imageByKey }: { host: HostRow; fixes: 
   // Only this host's part of each fix.
   const lines = patchRunbook(fixes.flatMap((x) => { const items = x.items.filter((i) => i.host_id === h.id); return items.length ? [{ ...x, items }] : [] }), hostById, imageByKey)[0]?.lines ?? []
   const rows: [string, ReactNode][] = [
-    ["System", <>{h.os || "Not known"}{h.eol?.eol_from && <span className={h.eol.state === "eol" ? "block font-medium text-critical" : "block text-muted-foreground"}>{h.eol.state === "eol" ? "No updates since" : "Updates until"} {date(h.eol.eol_from)}</span>}</>],
+    ["System", <>{h.os || <Unknown docker={h.kind === "docker"}>With a socket proxy, set <code>INFO: "1"</code> on it</Unknown>}{h.eol?.eol_from && <span className={h.eol.state === "eol" ? "block font-medium text-critical" : "block text-muted-foreground"}>{h.eol.state === "eol" ? "No updates since" : "Updates until"} {date(h.eol.eol_from)}</span>}</>],
     ["Kind", KIND[h.kind] ?? h.kind],
-    ["Address", h.ip || "Not known"],
+    ["Address", h.ip || <Unknown key="ip" docker={h.kind === "docker"}>Set <code>LABWARDEN_IP</code> on the agent to show it</Unknown>],
     ["Architecture", h.arch || "Not known"],
     ["Scans", h.interval_sec ? `Every ${span(h.interval_sec).replace(/^1 /, "")}` : "Not known"],
     ["Last run", h.last_run_status === "ok" ? "Worked" : h.last_run_status === "error" ? <span className="font-medium text-critical">Failed. <Link className="link" to={`/hosts/${h.id}?tab=logs`}>See the log</Link></span> : "Not known"],

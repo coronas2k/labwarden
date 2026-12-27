@@ -45,7 +45,7 @@ Records the start or completion of a scan run.
 | `host` | `string` | Yes | Must match the credential's bound host |
 | `kind` | `string` | No | `vm` (default), `docker`, or `host` |
 | `group` | `string` | No | Host group (max 64 chars) |
-| `os`, `arch`, `ip` | `string` | No | Host facts reported by the agent |
+| `os`, `arch`, `ip` | `string` | No | Host facts reported by the agent. When both `os` and `ip` are sent, an empty one means "not known" and clears the stored value; an omitted one keeps it. An empty `arch` keeps the stored value. An empty query parameter of `POST /api/v1/ingest/sbom` always keeps it, because uploads are processed later. |
 | `agent_version` | `string` | No | Agent release version (used to flag outdated agents) |
 | `interval` | `int` | No | Configured scan interval in seconds (`0`–`2592000`) |
 | `run_id` | `string` | No | Identifier correlating run, SBOMs, and events |

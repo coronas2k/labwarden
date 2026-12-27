@@ -88,11 +88,15 @@ func (idx eolIndex) lookup(product, cycle string) *eol.Info {
 }
 
 func (idx eolIndex) host(kind, os string) *eol.Info {
-	// A Docker agent reports its own Alpine container, not the machine.
-	if kind != "vm" {
+	if kind == "central" {
 		return nil
 	}
-	return idx.lookup(eol.NormalizeHostOS(os))
+	product, cycle := eol.NormalizeHostOS(os)
+	// A Docker agent up to 0.7.3 reports the Alpine of its own container.
+	if kind == "docker" && product == "alpine-linux" {
+		return nil
+	}
+	return idx.lookup(product, cycle)
 }
 
 func matchesEOL(info *eol.Info, filter string) bool {
@@ -214,17 +218,18 @@ func eolOverviewQ(ctx context.Context, q sqler) (*EOLOverview, error) {
 	}
 	out := &EOLOverview{Hosts: []EOLHostRow{}, Targets: []EOLTargetRow{}, FetchedAt: fetched, Cycles: count}
 	idx := eolIndex{m, time.Now()}
-	hosts, err := q.QueryContext(ctx, `SELECT id, name, grp, os FROM hosts WHERE kind='vm' ORDER BY name`)
+	hosts, err := q.QueryContext(ctx, `SELECT id, name, grp, kind, os FROM hosts ORDER BY name`)
 	if err != nil {
 		return nil, err
 	}
 	for hosts.Next() {
 		var h EOLHostRow
-		if err := hosts.Scan(&h.ID, &h.Name, &h.Group, &h.OS); err != nil {
+		var kind string
+		if err := hosts.Scan(&h.ID, &h.Name, &h.Group, &kind, &h.OS); err != nil {
 			hosts.Close()
 			return nil, err
 		}
-		h.EOL = idx.lookup(eol.NormalizeHostOS(h.OS))
+		h.EOL = idx.host(kind, h.OS)
 		if matchesEOL(h.EOL, "any") {
 			out.Hosts = append(out.Hosts, h)
 		}

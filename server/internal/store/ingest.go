@@ -20,6 +20,7 @@ type IngestMeta struct {
 	OS           string
 	Arch         string
 	IP           string
+	HostFacts    bool // a run report sent OS and IP: an empty one is unknown, not left out
 	AgentVersion string
 	IntervalSec  int
 	Target       string // overrides the name derived from the report
@@ -373,14 +374,14 @@ func upsertHost(ctx context.Context, tx *sql.Tx, m IngestMeta, ts string) (int64
 		VALUES (?,?,?,?,?,?,?,?,?,?)
 		ON CONFLICT(name) DO UPDATE SET
 		  kind=excluded.kind,
-		  os=CASE WHEN excluded.os <> '' THEN excluded.os ELSE hosts.os END,
+		  os=CASE WHEN excluded.os <> '' OR ? THEN excluded.os ELSE hosts.os END,
 		  arch=CASE WHEN excluded.arch <> '' THEN excluded.arch ELSE hosts.arch END,
-		  ip=CASE WHEN excluded.ip <> '' THEN excluded.ip ELSE hosts.ip END,
+		  ip=CASE WHEN excluded.ip <> '' OR ? THEN excluded.ip ELSE hosts.ip END,
 		  agent_version=CASE WHEN excluded.agent_version <> '' THEN excluded.agent_version ELSE hosts.agent_version END,
 		  interval_sec=CASE WHEN excluded.interval_sec > 0 THEN excluded.interval_sec ELSE hosts.interval_sec END,
 		  last_seen=CASE WHEN ? THEN hosts.last_seen ELSE excluded.last_seen END
 		RETURNING id`,
-		m.Host, kind, grp, m.OS, m.Arch, m.IP, m.AgentVersion, m.IntervalSec, ts, ts, m.Rematch).Scan(&id)
+		m.Host, kind, grp, m.OS, m.Arch, m.IP, m.AgentVersion, m.IntervalSec, ts, ts, m.HostFacts, m.HostFacts, m.Rematch).Scan(&id)
 	return id, err
 }
 

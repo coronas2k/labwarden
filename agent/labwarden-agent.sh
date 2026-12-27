@@ -18,6 +18,8 @@
 #   LABWARDEN_DOCKER_URL   tcp://host:port of a read-only Docker socket proxy, used
 #                          instead of the socket
 #   LABWARDEN_DOCKER_LABEL only scan containers with this label, e.g. labwarden.scan=true
+#   LABWARDEN_IP           address shown in the dashboard (default: this machine's; the Docker
+#                          agent image cannot see its host's, so it reports none)
 #   LABWARDEN_EXCLUDES     space-separated syft --exclude globs for directory scans
 #   LABWARDEN_INTERVAL     seconds between runs, reported so the dashboard can flag silent hosts
 #   LABWARDEN_STATE        directory for the host credential (default: /var/lib/labwarden)
@@ -52,6 +54,9 @@ LABWARDEN_DOCKER_SOCK=${LABWARDEN_DOCKER_SOCK:-/var/run/docker.sock}
 LABWARDEN_DOCKER_URL=${LABWARDEN_DOCKER_URL:-}
 LABWARDEN_CA_FILE=${LABWARDEN_CA_FILE:-}
 LABWARDEN_DOCKER_LABEL=${LABWARDEN_DOCKER_LABEL:-}
+LABWARDEN_IP=${LABWARDEN_IP:-}
+# Set in the agent image: what this container sees of itself is not the host.
+LABWARDEN_IN_CONTAINER=${LABWARDEN_IN_CONTAINER:-}
 LABWARDEN_EXCLUDES=${LABWARDEN_EXCLUDES-./proc/** ./sys/** ./dev/** ./run/** ./tmp/** ./var/lib/docker/** ./var/lib/containerd/** ./var/lib/labwarden/** ./snap/** ./mnt/** ./media/**}
 LABWARDEN_INTERVAL=${LABWARDEN_INTERVAL:-21600}
 LABWARDEN_STATE=${LABWARDEN_STATE:-/var/lib/labwarden}
@@ -83,7 +88,8 @@ log() { printf '%s [%s] %s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$1" "$2"; }
 # JSON string escaping for the few values we embed by hand. Control
 # characters other than newline and tab are dropped, those two become spaces.
 json_str() {
-	printf '%s' "$1" | tr '\n\t' '  ' | tr -d '\000-\037\177' | sed -e 's/\\/\\\\/g' -e 's/"/\\"/g' -e 's/^/"/; s/$/"/'
+	# The quotes are added outside sed, which prints nothing for an empty value.
+	printf '"%s"' "$(printf '%s' "$1" | tr '\n\t' '  ' | tr -d '\000-\037\177' | sed -e 's/\\/\\\\/g' -e 's/"/\\"/g')"
 }
 
 # printable <file>: up to 300 bytes of a server answer, safe to log.
@@ -189,7 +195,13 @@ os_release() { # os_release <key>: its value in /etc/os-release, unquoted
 	sed -n "s/^$1=//p" /etc/os-release | head -n1 | sed 's/^["'"'"']//; s/["'"'"']$//'
 }
 
+# host_os: the system of the machine, or nothing when it is not known. In the
+# agent image /etc/os-release describes the image, so Docker is asked instead.
 host_os() {
+	if [ -n "$LABWARDEN_IN_CONTAINER" ]; then
+		docker_api /info --max-time 30 2>/dev/null | jq -r '.OperatingSystem // "" | select(. != "<unknown>")' 2>/dev/null
+		return 0
+	fi
 	# Read, never sourced: os-release is data, not a script.
 	if [ -r /etc/os-release ]; then
 		_os=$(os_release PRETTY_NAME)
@@ -199,7 +211,14 @@ host_os() {
 	fi
 }
 
+# host_ip: the address of the machine, or nothing when it is not known. The
+# container's own address leads nowhere, and Docker does not tell the host's.
 host_ip() {
+	if [ -n "$LABWARDEN_IP" ]; then
+		printf '%s' "$LABWARDEN_IP"
+		return
+	fi
+	[ -z "$LABWARDEN_IN_CONTAINER" ] || return 0
 	(hostname -I 2>/dev/null || ip -4 -o addr show scope global 2>/dev/null | awk '{print $4}' | cut -d/ -f1) | awk '{print $1; exit}'
 }
 
@@ -208,8 +227,8 @@ run_status() {
 	_imgs=""
 	[ -n "${4:-}" ] && _imgs=",\"images\":$4"
 	printf '{"host":%s,"kind":%s,"group":%s,"os":%s,"arch":%s,"ip":%s,"agent_version":%s,"interval":%s,"run_id":%s,"status":%s,"message":%s,"targets":%s%s}' \
-		"$(json_str "$LABWARDEN_HOST")" "$(json_str "$KIND")" "$(json_str "$LABWARDEN_GROUP")" "$(json_str "$(host_os)")" \
-		"$(json_str "$(uname -m)")" "$(json_str "$(host_ip)")" "$(json_str "$AGENT_VERSION")" "$LABWARDEN_INTERVAL" \
+		"$(json_str "$LABWARDEN_HOST")" "$(json_str "$KIND")" "$(json_str "$LABWARDEN_GROUP")" "$(json_str "$HOST_OS")" \
+		"$(json_str "$(uname -m)")" "$(json_str "$HOST_IP")" "$(json_str "$AGENT_VERSION")" "$LABWARDEN_INTERVAL" \
 		"$(json_str "$RUN_ID")" "$(json_str "$1")" "$(json_str "$2")" "${3:-[]}" "$_imgs" >"$WORK/run.json"
 	_code=$(api /api/v1/ingest/run application/json "$WORK/run.json" -o /dev/null -w '%{http_code}') && return 0
 	# A dashboard older than this agent refuses the unknown container list.
@@ -405,8 +424,8 @@ scan_image() {
 
 query_for() { # query_for <target-name> <duration-ms>
 	printf 'host=%s&kind=%s&group=%s&os=%s&arch=%s&ip=%s&agent_version=%s&interval=%s&run_id=%s&target=%s&duration_ms=%s' \
-		"$(urlenc "$LABWARDEN_HOST")" "$KIND" "$(urlenc "$LABWARDEN_GROUP")" "$(urlenc "$(host_os)")" "$(uname -m)" \
-		"$(urlenc "$(host_ip)")" "$AGENT_VERSION" "$LABWARDEN_INTERVAL" "$RUN_ID" "$(urlenc "$1")" "$2"
+		"$(urlenc "$LABWARDEN_HOST")" "$KIND" "$(urlenc "$LABWARDEN_GROUP")" "$(urlenc "$HOST_OS")" "$(uname -m)" \
+		"$(urlenc "$HOST_IP")" "$AGENT_VERSION" "$LABWARDEN_INTERVAL" "$RUN_ID" "$(urlenc "$1")" "$2"
 }
 
 # upload <gz-file> <query>: the server answers 202 and matches it in
@@ -524,6 +543,11 @@ main() {
 	KIND=${LABWARDEN_KIND:-}
 	if [ -z "$KIND" ]; then
 		if docker_enabled; then KIND=docker; else KIND=vm; fi
+	fi
+	HOST_OS=$(host_os)
+	HOST_IP=$(host_ip)
+	if [ -n "$LABWARDEN_IN_CONTAINER" ] && [ -z "$HOST_OS" ]; then
+		log warn "Docker did not say which system this host runs; if the agent uses a socket proxy, set INFO: \"1\" on the proxy"
 	fi
 	if plain_http_remote "$LABWARDEN_URL"; then
 		log warn "$LABWARDEN_URL is plain http: the host credential and the SBOMs cross the network unencrypted; serve the dashboard over https"

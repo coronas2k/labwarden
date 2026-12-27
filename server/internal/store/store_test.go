@@ -92,6 +92,7 @@ func TestEOLInventory(t *testing.T) {
 		return res
 	}
 	docker := ingest("docker", "docker", "Alpine Linux v3.12", "alpine", "3.12")
+	dockerHost := ingest("dock-old", "docker", "Debian GNU/Linux 10 (buster)", "", "")
 	central := ingest("central", "central", "Debian GNU/Linux 10", "ubuntu", "22.04")
 	vm := ingest("old", "vm", "Debian GNU/Linux 10 (buster)", "", "")
 	ingest("soon", "vm", "Ubuntu 22.04.1 LTS", "", "")
@@ -107,6 +108,9 @@ func TestEOLInventory(t *testing.T) {
 	if h, err := s.GetHost(ctx, vm.HostID); err != nil || h.EOL == nil || h.EOL.State != "eol" {
 		t.Fatalf("VM host: %+v, %v", h, err)
 	}
+	if h, err := s.GetHost(ctx, dockerHost.HostID); err != nil || h.EOL == nil || h.EOL.State != "eol" {
+		t.Fatalf("Docker host: %+v, %v", h, err)
+	}
 	targets, err := s.HostTargets(ctx, docker.HostID)
 	if err != nil || len(targets) != 1 || targets[0].EOL == nil || targets[0].EOL.State != "eol" {
 		t.Fatalf("Docker target: %+v, %v", targets, err)
@@ -116,9 +120,9 @@ func TestEOLInventory(t *testing.T) {
 		filter string
 		want   []string
 	}{
-		{"eol", []string{"docker", "old"}},
+		{"eol", []string{"dock-old", "docker", "old"}},
 		{"approaching", []string{"central", "soon"}},
-		{"any", []string{"central", "docker", "old", "soon"}},
+		{"any", []string{"central", "dock-old", "docker", "old", "soon"}},
 	} {
 		hosts, err := s.ListHosts(ctx, HostFilter{EOL: tc.filter}, Page{Page: 1, Size: 10, Sort: "name", Order: "asc"})
 		if err != nil || hosts.Total != len(tc.want) || len(hosts.Items) != len(tc.want) {
@@ -135,12 +139,39 @@ func TestEOLInventory(t *testing.T) {
 		t.Fatalf("docker EOL host row = %+v, %v", dockerHosts, err)
 	}
 	sum, err := s.Summary(ctx)
-	if err != nil || sum.EOLHosts != 1 || sum.EOLTargets != 1 || sum.EOLApproachingHosts != 1 || sum.EOLApproachingTargets != 1 {
+	if err != nil || sum.EOLHosts != 2 || sum.EOLTargets != 1 || sum.EOLApproachingHosts != 1 || sum.EOLApproachingTargets != 1 {
 		t.Fatalf("summary: %+v, %v", sum, err)
 	}
 	digest, err := s.DigestSummary(ctx, 7)
-	if err != nil || digest.EOLHosts != 1 || digest.EOLTargets != 1 {
+	if err != nil || digest.EOLHosts != 2 || digest.EOLTargets != 1 {
 		t.Fatalf("digest: %+v, %v", digest, err)
+	}
+}
+
+// A run report that does not know a fact clears it; anything else that lacks
+// one, such as an upload matched later, leaves the host as it is.
+func TestHostFacts(t *testing.T) {
+	ctx, s := t.Context(), openTest(t)
+	for _, c := range []struct {
+		name   string
+		m      IngestMeta
+		os, ip string
+	}{
+		{"old agent", IngestMeta{OS: "Alpine Linux v3.25", IP: "172.18.0.3", HostFacts: true}, "Alpine Linux v3.25", "172.18.0.3"},
+		{"facts left out", IngestMeta{}, "Alpine Linux v3.25", "172.18.0.3"},
+		{"address not known", IngestMeta{OS: "Debian GNU/Linux 13 (trixie)", HostFacts: true}, "Debian GNU/Linux 13 (trixie)", ""},
+		{"nothing known", IngestMeta{HostFacts: true}, "", ""},
+		{"address set", IngestMeta{IP: "192.0.2.10", HostFacts: true}, "", "192.0.2.10"},
+		{"late upload", IngestMeta{}, "", "192.0.2.10"},
+	} {
+		c.m.Host, c.m.Kind = "docker-1", "docker"
+		id, err := s.Heartbeat(ctx, c.m)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if h, err := s.GetHost(ctx, id); err != nil || h.OS != c.os || h.IP != c.ip {
+			t.Errorf("%s: got %q %q, %v; want %q %q", c.name, h.OS, h.IP, err, c.os, c.ip)
+		}
 	}
 }
 

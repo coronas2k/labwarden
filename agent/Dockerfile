@@ -11,7 +11,8 @@ COPY --from=syft /syft /usr/local/bin/syft
 COPY labwarden-agent.sh /usr/local/bin/labwarden-agent
 COPY docker/entrypoint.sh /usr/local/bin/entrypoint
 RUN chmod 755 /usr/local/bin/labwarden-agent /usr/local/bin/entrypoint
-ENV LABWARDEN_SCAN_PATHS="" \
+ENV LABWARDEN_IN_CONTAINER=1 \
+    LABWARDEN_SCAN_PATHS="" \
     LABWARDEN_SCAN_DOCKER=true \
     LABWARDEN_KIND=docker \
     LABWARDEN_INTERVAL=21600 \

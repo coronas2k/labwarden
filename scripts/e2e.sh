@@ -76,6 +76,11 @@ kept_since() { # kept_since <host> <time>: an SBOM recorded without a match afte
 wait_for 15 "an unchanged SBOM is not matched again" kept_since testbed-vm "$since"
 wait_for 60 "testbed-vm reported findings" host_id testbed-vm
 wait_for 60 "testbed-docker reported findings" host_id testbed-docker
+# The Docker host's own system, not the Alpine of the agent's container.
+want=$(docker info --format '{{.OperatingSystem}}')
+api "$URL/api/v1/hosts?q=testbed-docker" | jqr -e --arg os "$want" '.items[] | select(.name == "testbed-docker") | .os == $os and .ip == ""' >/dev/null ||
+  fail "testbed-docker does not show the Docker host's system ($want) without a container address"
+pass "the Docker host shows its own system"
 
 echo "== agent credentials"
 # Tokens and credentials go to curl on stdin (-H @-), never on a command line.

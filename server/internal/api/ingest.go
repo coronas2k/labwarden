@@ -61,6 +61,13 @@ func validateMeta(m *store.IngestMeta) error {
 	return nil
 }
 
+func deref(s *string) string {
+	if s == nil {
+		return ""
+	}
+	return *s
+}
+
 func clean(s string, max int) string {
 	s = strings.ToValidUTF8(s, "")
 	s = strings.TrimSpace(strings.Map(func(r rune) rune {
@@ -160,9 +167,9 @@ type runIn struct {
 	Host         string   `json:"host"`
 	Kind         string   `json:"kind"`
 	Group        string   `json:"group"`
-	OS           string   `json:"os"`
+	OS           *string  `json:"os"`
 	Arch         string   `json:"arch"`
-	IP           string   `json:"ip"`
+	IP           *string  `json:"ip"`
 	AgentVersion string   `json:"agent_version"`
 	IntervalSec  int      `json:"interval"`
 	RunID        string   `json:"run_id"`
@@ -186,8 +193,8 @@ func (s *Server) ingestRun(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	m := store.IngestMeta{Host: host, Kind: in.Kind, Group: clean(in.Group, 64), OS: clean(in.OS, 128),
-		Arch: clean(in.Arch, 32), IP: clean(in.IP, 64), AgentVersion: clean(in.AgentVersion, 32), IntervalSec: in.IntervalSec,
+	m := store.IngestMeta{Host: host, Kind: in.Kind, Group: clean(in.Group, 64), OS: clean(deref(in.OS), 128),
+		Arch: clean(in.Arch, 32), IP: clean(deref(in.IP), 64), HostFacts: in.OS != nil && in.IP != nil, AgentVersion: clean(in.AgentVersion, 32), IntervalSec: in.IntervalSec,
 		RunID: clean(in.RunID, 64)}
 	if err := validateMeta(&m); err != nil {
 		writeErr(w, http.StatusBadRequest, err.Error())
