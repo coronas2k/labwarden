@@ -54,4 +54,6 @@ The **Patch** page uses the answer like this:
 | The package comes from another publisher | **Built by another publisher**, or an upgrade marked **May clear** if the distribution has a fix and the publisher offers a newer version |
 | Nothing, or its lists are older than 7 days | The upgrade from the vulnerability data, marked **May clear** |
 
+Distributions publish a fix as a version of the *source* package, and some packages have a number of their own: Debian's `libldb2` 2.11.0 is built from `samba` 4.22.11. The agent therefore reports the source version of each newer version on offer, and LabWarden compares that one with the fix. An agent that does not report it yet leaves such an upgrade at **May clear**.
+
 A package on hold (`apt-mark hold`) is still listed, with a note in the commands.

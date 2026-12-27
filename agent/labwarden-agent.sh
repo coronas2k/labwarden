@@ -242,7 +242,15 @@ host_repos() {
 			echo "== packages"
 			awk '{ print $3 }' "$WORK/repos/dpkg" | sort -u | LC_ALL=C TMPDIR=$WORK xargs $_apt || exit 1
 		} >"$WORK/repos/raw" 2>/dev/null || return 1
-		apt_packages <"$WORK/repos/raw" >"$WORK/repos/tsv"
+		apt_packages <"$WORK/repos/raw" >"$WORK/repos/new" || return 1
+		awk -F'\t' '$3 != "" { print $1 }' "$WORK/repos/new" >"$WORK/repos/names"
+		: >"$WORK/repos/show"
+		if [ -s "$WORK/repos/names" ]; then
+			# Without an answer the dashboard only calls some fixes not confirmed.
+			LC_ALL=C TMPDIR=$WORK xargs $_run apt-cache -o Dir::Cache::pkgcache= -o Dir::Cache::srcpkgcache= \
+				show --no-all-versions <"$WORK/repos/names" >"$WORK/repos/show" 2>/dev/null || true
+		fi
+		apt_sources "$WORK/repos/show" "$WORK/repos/new" >"$WORK/repos/tsv"
 	elif command -v dnf >/dev/null 2>&1; then
 		# dnf stamps the primary file of a repository at every refresh. It
 		# wants to write to its cache and log: give it links in $WORK.
@@ -252,12 +260,18 @@ host_repos() {
 		_nl='
 '
 		$_run dnf -C -q "--setopt=$_o=$WORK/repos/cache" "--setopt=logdir=$WORK/repos" repoquery --upgrades --latest-limit=1 \
-			--qf "%{name}|%{epoch}:%{version}-%{release}$_nl" >"$WORK/repos/new" 2>/dev/null </dev/null || return 1
+			--qf "%{name}|%{epoch}:%{version}-%{release}|%{sourcerpm}$_nl" >"$WORK/repos/new" 2>/dev/null </dev/null || return 1
 		_vendor=$(rpm -qf --qf '%{VENDOR}\n' /etc/os-release 2>/dev/null | head -n1)
 		rpm -qa --qf '%{NAME}|%{EPOCHNUM}:%{VERSION}-%{RELEASE}|%{VENDOR}\n' >"$WORK/repos/rpm" || return 1
 		awk -F'|' -v OFS='\t' -v vendor="$_vendor" '
-			FILENAME == ARGV[1] { if (NF == 2) new[$1] = $2; next }
-			$1 != "gpg-pubkey" { print $1, $2, new[$1], ($3 == vendor || $3 == "(none)" ? "" : $3), "" }
+			FILENAME == ARGV[1] {
+				if (NF != 3) next
+				new[$1] = $2
+				# name-version-release.src.rpm, without an epoch
+				if (sub(/\.(no)?src\.rpm$/, "", $3) && match($3, /-[^-]+-[^-]+$/)) src[$1] = substr($3, RSTART + 1)
+				next
+			}
+			$1 != "gpg-pubkey" { print $1, $2, new[$1], ($3 == vendor || $3 == "(none)" ? "" : $3), "", src[$1] }
 		' "$WORK/repos/new" "$WORK/repos/rpm" >"$WORK/repos/tsv"
 	elif command -v apk >/dev/null 2>&1; then
 		_age=$(newest_age /var/cache/apk/APKINDEX.*) || return 1
@@ -334,6 +348,23 @@ apt_packages() {
 		}'
 }
 
+# apt_sources <apt-cache-show-output> <lines of apt_packages>: those lines, with
+# the version of the source package each candidate was built from. Fixes are
+# published for source versions, and a library can have a number of its own.
+apt_sources() {
+	awk -F'\t' -v OFS='\t' '
+		function flush() { if (name != "") src[name, ver] = (from != "" ? from : ver); name = ver = from = "" }
+		FILENAME == ARGV[1] {
+			if ($0 ~ /^Package: /) { flush(); name = substr($0, 10) }
+			else if ($0 ~ /^Version: /) ver = substr($0, 10)
+			else if ($0 ~ /^Source: .*\(.*\)/) { from = $0; sub(/^[^(]*\(/, "", from); sub(/\).*/, "", from) }
+			next
+		}
+		FNR == 1 { flush() }
+		{ print $1, $2, $3, $4, $5, ($3 != "" ? src[$1, $3] : "") }
+	' "$1" "$2"
+}
+
 # repos_json <age-of-the-lists>: those lines as JSON, without empty fields.
 repos_json() {
 	tr -d '\000-\010\013-\037\177' | LC_ALL=C awk -F'\t' -v age="$1" '
@@ -344,6 +375,7 @@ repos_json() {
 			if ($3 != "") printf ",\"candidate\":%s", str($3)
 			if ($4 != "") printf ",\"origin\":%s", str($4)
 			if ($5 != "") printf ",\"held\":true"
+			if ($6 != "") printf ",\"source\":%s", str($6)
 			printf "}"
 		}
 		END { printf "]}" }'

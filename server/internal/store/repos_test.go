@@ -169,3 +169,101 @@ func hasReason(p *PatchResponse, reason string) bool {
 	}
 	return false
 }
+
+// Fixes name versions of the source package. A binary package with a number of
+// its own must be judged by the source its candidate was built from.
+func TestOfferUsesSourceVersion(t *testing.T) {
+	const (
+		ldb    = "pkg:deb/debian/libldb2@2.11.0?arch=amd64&distro=debian-13&upstream=samba%402%3A4.22.11-0u1"
+		fcntl  = "pkg:rpm/rocky/perl-Fcntl@1.13-470.el9?arch=x86_64&upstream=perl-5.32.1-470.el9.src.rpm"
+		kernel = "pkg:rpm/rocky/kernel@5.14.0-1.el9?arch=x86_64&upstream=kernel-5.14.0-1.el9.src.rpm"
+	)
+	for _, tc := range []struct {
+		name, typ, purl, installed, fix string
+		candidate, source               string
+		want                            offerState
+	}{
+		{"own number, fixed source", "deb", ldb, "2:2.11.0-u1", "2:4.22.11-0u3", "2:2.11.0-u3", "2:4.22.11-0u3", offerReady},
+		{"own number, old source", "deb", ldb, "2:2.11.0-u1", "2:4.22.11-0u3", "2:2.11.0-u2", "2:4.22.11-0u2", offerMissing},
+		{"own number above the fix, old source", "deb", "pkg:deb/debian/x@9?upstream=y%401.0-1", "9.0-1", "1.0-3", "9.0-2", "1.0-2", offerMissing},
+		{"only the own number has an epoch", "deb", "pkg:deb/debian/x@1?upstream=y%401.0-1", "1:1.0-1", "1.0-3", "1:1.0-2", "1.0-2", offerMissing},
+		{"own number, older agent", "deb", ldb, "2:2.11.0-u1", "2:4.22.11-0u3", "2:2.11.0-u3", "", offerUnknown},
+		{"own number, nothing newer", "deb", ldb, "2:2.11.0-u1", "2:4.22.11-0u3", "", "", offerMissing},
+		{"same number, older agent", "deb", "pkg:deb/debian/libssl3@3.0.11-1?upstream=openssl", "3.0.11-1", "3.0.15-1", "3.0.15-1", "", offerReady},
+		{"rebuilt binary", "deb", "pkg:deb/debian/x@1?upstream=y%401.0-1", "1.0-1+b2", "1.0-1+deb13u1", "1.0-1+deb13u1", "1.0-1+deb13u1", offerReady},
+		{"rpm, own number", "rpm", fcntl, "0:1.13-470.el9", "4:5.32.1-484.el9_8", "0:1.13-484.el9_8", "5.32.1-484.el9_8", offerReady},
+		{"rpm, own number, old source", "rpm", fcntl, "0:1.13-470.el9", "4:5.32.1-484.el9_8", "0:1.13-481.el9", "5.32.1-481.el9", offerMissing},
+		{"rpm, own number, older agent", "rpm", fcntl, "0:1.13-470.el9", "4:5.32.1-484.el9_8", "0:1.13-484.el9_8", "", offerUnknown},
+		{"rpm, same number", "rpm", kernel, "5.14.0-1.el9", "0:5.14.0-3.el9", "0:5.14.0-3.el9", "5.14.0-3.el9", offerReady},
+	} {
+		c := &patchContext{offers: map[int64]*hostOffers{1: {recent: true, packages: map[string][]RepoPackage{
+			"p": {{Name: "p", Version: tc.installed, Candidate: tc.candidate, Source: tc.source}},
+		}}}}
+		f := &patchRawFinding{hostID: 1, targetName: "/", pkgName: "p", pkgType: tc.typ, purl: tc.purl,
+			pkgVersion: tc.installed, fixState: "fixed", fixVersions: tc.fix}
+		o := c.offer(f)
+		if o.state != tc.want {
+			t.Errorf("%s: state %d, want %d", tc.name, o.state, tc.want)
+		}
+		if want := map[bool]string{true: tc.candidate}[tc.want == offerReady]; o.to != want {
+			t.Errorf("%s: offers %q, want %q", tc.name, o.to, want)
+		}
+	}
+}
+
+// The samba upgrade includes its libraries, and is still called by samba's
+// version, also when a library is all there is to upgrade.
+func TestPatchKeepsSourceVersionInTitle(t *testing.T) {
+	ctx := t.Context()
+	st := openTest(t)
+	ts := time.Now().UTC().Format(time.RFC3339)
+	exec := func(q string, args ...any) {
+		t.Helper()
+		if _, err := st.w.ExecContext(ctx, q, args...); err != nil {
+			t.Fatalf("%s: %v", q, err)
+		}
+	}
+	exec(`INSERT INTO hosts(id,name,kind,grp,first_seen,last_seen) VALUES (1,'vm-1','vm','g',?,?)`, ts, ts)
+	exec(`INSERT INTO targets(id,host_id,name,type,distro,first_seen,last_scanned,latest_scan_id) VALUES (10,1,'/','directory','debian 13',?,?,100)`, ts, ts)
+	exec(`INSERT INTO scans(id,host_id,target_id,run_id,source,scanned_at,received_at) VALUES (100,1,10,'r','agent',?,?)`, ts, ts)
+	for _, p := range [][3]string{
+		{"libldb2", "2:2.11.0-u1", "pkg:deb/debian/libldb2@2.11.0-u1?upstream=samba%402%3A4.22.11-0u1"},
+		{"samba-libs", "2:4.22.11-0u1", "pkg:deb/debian/samba-libs@4.22.11-0u1?upstream=samba"},
+	} {
+		exec(`INSERT INTO findings(scan_id,vuln_id,severity,sev_rank,pkg_name,pkg_version,pkg_type,purl,location,fix_state,fix_versions,first_seen,is_current)
+			VALUES (100,'CVE-2026-1','High',4,?,?,'deb',?,'','fixed','2:4.22.11-0u3',?,1)`, p[0], p[1], p[2], ts)
+	}
+	if _, err := st.CompleteRunWithImages(ctx, IngestMeta{Host: "vm-1", Kind: "vm"}, "ok", nil, nil, &HostRepos{Packages: []RepoPackage{
+		{Name: "libldb2", Version: "2:2.11.0-u1", Candidate: "2:2.11.0-u3", Source: "2:4.22.11-0u3"},
+		{Name: "samba-libs", Version: "2:4.22.11-0u1", Candidate: "2:4.22.11-0u3", Source: "2:4.22.11-0u3"},
+	}}); err != nil {
+		t.Fatal(err)
+	}
+	p, err := st.Patch(ctx, 0, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(p.Fixes) != 1 || len(p.Blocks) != 0 {
+		t.Fatalf("%d fixes and %d blocks, want one fix", len(p.Fixes), len(p.Blocks))
+	}
+	x := p.Fixes[0]
+	if x.Name != "samba" || x.From != "4.22.11-0u1" || x.To != "4.22.11-0u3" || x.Unconfirmed {
+		t.Errorf("fix %s %s > %s, unconfirmed %v", x.Name, x.From, x.To, x.Unconfirmed)
+	}
+	to := map[string]string{}
+	for _, pc := range x.Items[0].Pieces {
+		to[pc.Name] = pc.To
+	}
+	if to["libldb2"] != "2:2.11.0-u3" || to["samba-libs"] != "2:4.22.11-0u3" {
+		t.Errorf("pieces upgrade to %v, want the versions apt installs", to)
+	}
+
+	exec(`DELETE FROM findings WHERE pkg_name = 'samba-libs'`)
+	st.bumpGen()
+	if p, err = st.Patch(ctx, 0, ""); err != nil || len(p.Fixes) != 1 {
+		t.Fatalf("only libldb2: %v, %v", p, err)
+	}
+	if x := p.Fixes[0]; x.From != "4.22.11-0u1" || x.To != "4.22.11-0u3" {
+		t.Errorf("only libldb2: %s > %s, want samba's versions", x.From, x.To)
+	}
+}

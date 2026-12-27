@@ -401,9 +401,9 @@ func TestRunHostRepos(t *testing.T) {
 	}
 	out, err := hostRepos(&store.HostRepos{Packages: []store.RepoPackage{
 		{Name: "", Version: "1"}, {Name: "x", Version: "\x01"},
-		{Name: "curl\x00", Version: "1", Candidate: "2", Origin: "Docker\n", Held: true},
+		{Name: "curl\x00", Version: "1", Candidate: "2", Origin: "Docker\n", Held: true, Source: "3\n"},
 	}})
-	if err != nil || len(out.Packages) != 1 || out.Packages[0] != (store.RepoPackage{Name: "curl", Version: "1", Candidate: "2", Origin: "Docker", Held: true}) {
+	if err != nil || len(out.Packages) != 1 || out.Packages[0] != (store.RepoPackage{Name: "curl", Version: "1", Candidate: "2", Origin: "Docker", Held: true, Source: "3"}) {
 		t.Errorf("cleaned = %+v, %v", out, err)
 	}
 
@@ -413,7 +413,7 @@ func TestRunHostRepos(t *testing.T) {
 		code, _ := postAgent(t, ts, cred, "/api/v1/ingest/run", `{"host":"vm-1","run_id":"r","status":"ok","repos":`+repos+`}`)
 		return code
 	}
-	if code := run(`{"age":5,"packages":[{"name":"curl","version":"1","candidate":"2","origin":"Docker","held":true}]}`); code != http.StatusAccepted {
+	if code := run(`{"age":5,"packages":[{"name":"curl","version":"1","candidate":"2","origin":"Docker","held":true,"source":"3"}]}`); code != http.StatusAccepted {
 		t.Errorf("run with repos: status %d", code)
 	}
 	if code := run(`{"age":-5,"packages":[]}`); code != http.StatusBadRequest {

@@ -202,7 +202,7 @@ func hostRepos(in *store.HostRepos) (*store.HostRepos, error) {
 	out := &store.HostRepos{Age: in.Age, Packages: make([]store.RepoPackage, 0, len(in.Packages))}
 	for _, p := range in.Packages {
 		p.Name, p.Version = clean(p.Name, 256), clean(p.Version, 256)
-		p.Candidate, p.Origin = clean(p.Candidate, 256), clean(p.Origin, 128)
+		p.Candidate, p.Origin, p.Source = clean(p.Candidate, 256), clean(p.Origin, 128), clean(p.Source, 256)
 		if p.Name != "" && p.Version != "" {
 			out.Packages = append(out.Packages, p)
 		}
