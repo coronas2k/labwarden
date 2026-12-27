@@ -35,7 +35,6 @@ func metaFromQuery(r *http.Request, host string) (store.IngestMeta, error) {
 		OS:           clean(q.Get("os"), 128),
 		Arch:         clean(q.Get("arch"), 32),
 		IP:           clean(q.Get("ip"), 64),
-		HostFacts:    q.Has("os") && q.Has("ip"),
 		AgentVersion: clean(q.Get("agent_version"), 32),
 		Target:       clean(q.Get("target"), 512),
 		RunID:        clean(q.Get("run_id"), 64),

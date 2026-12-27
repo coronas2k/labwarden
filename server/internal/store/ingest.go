@@ -20,7 +20,7 @@ type IngestMeta struct {
 	OS           string
 	Arch         string
 	IP           string
-	HostFacts    bool // OS and IP were sent: an empty one is unknown, not left out
+	HostFacts    bool // a run report sent OS and IP: an empty one is unknown, not left out
 	AgentVersion string
 	IntervalSec  int
 	Target       string // overrides the name derived from the report
@@ -366,7 +366,6 @@ func upsertHost(ctx context.Context, tx *sql.Tx, m IngestMeta, ts string) (int64
 	if grp == "" {
 		grp = "default"
 	}
-	facts := m.HostFacts && !m.Rematch
 	var id int64
 	// Group is taken from the agent only when the host is first created, so a
 	// regrouping done in the UI is not overwritten by the next report.
@@ -382,7 +381,7 @@ func upsertHost(ctx context.Context, tx *sql.Tx, m IngestMeta, ts string) (int64
 		  interval_sec=CASE WHEN excluded.interval_sec > 0 THEN excluded.interval_sec ELSE hosts.interval_sec END,
 		  last_seen=CASE WHEN ? THEN hosts.last_seen ELSE excluded.last_seen END
 		RETURNING id`,
-		m.Host, kind, grp, m.OS, m.Arch, m.IP, m.AgentVersion, m.IntervalSec, ts, ts, facts, facts, m.Rematch).Scan(&id)
+		m.Host, kind, grp, m.OS, m.Arch, m.IP, m.AgentVersion, m.IntervalSec, ts, ts, m.HostFacts, m.HostFacts, m.Rematch).Scan(&id)
 	return id, err
 }
 

@@ -148,8 +148,8 @@ func TestEOLInventory(t *testing.T) {
 	}
 }
 
-// An agent that does not know a fact clears it; a report without facts, or a
-// re-match of a stored SBOM, leaves the host as it is.
+// A run report that does not know a fact clears it; anything else that lacks
+// one, such as an upload matched later, leaves the host as it is.
 func TestHostFacts(t *testing.T) {
 	ctx, s := t.Context(), openTest(t)
 	for _, c := range []struct {
@@ -159,9 +159,10 @@ func TestHostFacts(t *testing.T) {
 	}{
 		{"old agent", IngestMeta{OS: "Alpine Linux v3.25", IP: "172.18.0.3", HostFacts: true}, "Alpine Linux v3.25", "172.18.0.3"},
 		{"facts left out", IngestMeta{}, "Alpine Linux v3.25", "172.18.0.3"},
-		{"re-match", IngestMeta{HostFacts: true, Rematch: true}, "Alpine Linux v3.25", "172.18.0.3"},
 		{"address not known", IngestMeta{OS: "Debian GNU/Linux 13 (trixie)", HostFacts: true}, "Debian GNU/Linux 13 (trixie)", ""},
 		{"nothing known", IngestMeta{HostFacts: true}, "", ""},
+		{"address set", IngestMeta{IP: "192.0.2.10", HostFacts: true}, "", "192.0.2.10"},
+		{"late upload", IngestMeta{}, "", "192.0.2.10"},
 	} {
 		c.m.Host, c.m.Kind = "docker-1", "docker"
 		id, err := s.Heartbeat(ctx, c.m)

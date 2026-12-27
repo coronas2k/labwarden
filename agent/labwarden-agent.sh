@@ -88,7 +88,8 @@ log() { printf '%s [%s] %s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$1" "$2"; }
 # JSON string escaping for the few values we embed by hand. Control
 # characters other than newline and tab are dropped, those two become spaces.
 json_str() {
-	printf '%s' "$1" | tr '\n\t' '  ' | tr -d '\000-\037\177' | sed -e 's/\\/\\\\/g' -e 's/"/\\"/g' -e 's/^/"/; s/$/"/'
+	# The quotes are added outside sed, which prints nothing for an empty value.
+	printf '"%s"' "$(printf '%s' "$1" | tr '\n\t' '  ' | tr -d '\000-\037\177' | sed -e 's/\\/\\\\/g' -e 's/"/\\"/g')"
 }
 
 # printable <file>: up to 300 bytes of a server answer, safe to log.

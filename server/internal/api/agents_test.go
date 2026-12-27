@@ -82,6 +82,15 @@ func TestRunHostFacts(t *testing.T) {
 	}
 }
 
+// Uploads wait in the queue, so a late one must not clear what a newer run
+// report said.
+func TestUploadNeverClearsHostFacts(t *testing.T) {
+	r := httptest.NewRequest(http.MethodPost, "/api/v1/ingest/sbom?host=dock-1&kind=docker&os=&ip=", nil)
+	if m, err := metaFromQuery(r, "dock-1"); err != nil || m.HostFacts {
+		t.Errorf("upload with empty facts: %+v, %v", m, err)
+	}
+}
+
 // A credential speaks only for its own host: it cannot retire another host's
 // targets, write its events or upload in its name.
 func TestCredentialIsBoundToItsHost(t *testing.T) {

@@ -136,6 +136,7 @@ check "agent: empty socket proxy host fails" 1 docker_url_ok tcp://
 check "agent: unix URL fails" 1 docker_url_ok unix:///var/run/docker.sock
 esc=$(printf '\033')
 check "json_str drops control characters" 0 test "$(json_str "a${esc}[31m\"b\\")" = '"a[31m\"b\\"'
+check "json_str quotes an empty value" 0 test "$(json_str "")" = '""'
 check "json_str turns newlines into spaces" 0 test "$(json_str "a${nl}b")" = '"a b"'
 tmp=$(mktemp -d)
 check "auth_header writes a header" 0 sh -c "$(sed -n '/^auth_header()/,/^}/p' agent/labwarden-agent.sh)
@@ -277,6 +278,9 @@ check "run_status falls back to a run without images" 0 run_status ok finished '
 check "the first run carried the images" 0 grep -q '"images":\[{"container":"c"}\]}$' "$WORK/sent0.json"
 check "the second run left them out" 1 grep -q images "$WORK/sent1.json"
 check "the fallback was logged" 0 grep -q "^warn .*without it" "$WORK/log"
+HOST_OS='' HOST_IP=''
+run_status ok finished
+check "an unknown system and address are sent as empty strings" 0 grep -q '"os":"","arch":"[^"]*","ip":"",' "$WORK/run.json"
 rm -rf "$WORK"
 
 # What reaches Syft in a whole agent run (stub syft, unreachable dashboard):
