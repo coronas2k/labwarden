@@ -48,7 +48,9 @@ FROM anchore/grype:${GRYPE_VERSION}@${GRYPE_DIGEST} AS grype
 FROM anchore/syft:${SYFT_VERSION}@${SYFT_DIGEST} AS syft
 
 FROM alpine:3.25@sha256:deacde40308b959536d03736c06b3d40e090189155a25fe244ec5c606cf9dc2e
-RUN apk add --no-cache ca-certificates tzdata \
+# The pinned base image can lag behind Alpine's security updates: install them.
+RUN apk upgrade --no-cache \
+ && apk add --no-cache ca-certificates tzdata \
  && addgroup -S -g 10001 labwarden && adduser -S -u 10001 -G labwarden -h /data labwarden \
  && mkdir -p /data && chown labwarden:labwarden /data
 COPY --from=grype /grype /usr/local/bin/grype

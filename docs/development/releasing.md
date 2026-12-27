@@ -56,5 +56,6 @@ Use this only if release-please is broken. The release workflow builds what the 
 ## Tooling pins & Dependabot
 
 - **Pinned by tag and multi-arch index digest:** Dockerfiles, `scripts/go.sh` (must match `Dockerfile`'s Go stage — CI enforces this), `docker-compose.yml`, `docker-compose.dev.yml`, `scripts/docs.sh`, and agent snippets.
+- **Not pinned:** Alpine packages. Both images run `apk upgrade` during the build, because the pinned base image can lag behind Alpine's security updates. The release and `main` image workflows build without a layer cache, so they always get the newest packages; a local or CI build can reuse a cached layer.
 - **Bumped together by hand:** `GRYPE_VERSION` and `SYFT_VERSION` (along with Syft's pinned SHA-256 checksums in `agent/install.sh`).
 - **Weekly Dependabot PRs (`.github/dependabot.yml`):** Grouped updates for GitHub Actions (`ci:`), Docker base images (`fix(deps):`), Docker Compose (`chore:`), Go modules (`fix(deps):`), `web/` npm (`fix(deps):` / `chore:`), and `docs/` npm (`docs:`). Never auto-merged; `testbed/` is excluded by design.
