@@ -39,6 +39,7 @@ type Result struct {
 	Newest        string // newest tag of the same shape, if newer
 	NewestInMajor string // newest tag in the running major version, if newer
 	Listed        bool   // the Newest fields are known (the tag list was read, or the tag is no version)
+	Unconfirmed   bool   // a tag has a higher number, but nothing shows that its build is newer: earlier Newest fields no longer hold
 	Outcome       Outcome
 	Error         string // short, for people; never holds credentials. Set on OK too when the tag list failed
 }
@@ -64,8 +65,9 @@ type Options struct {
 }
 
 // Checker asks registries what a running tag points at now and which newer
-// tags exist. It only sends HEAD requests for manifests (Docker Hub does not
-// count those as pulls) and one tag list per repository.
+// tags exist. It sends HEAD requests for manifests (Docker Hub does not count
+// those as pulls) and one tag list per repository. Only when a tag looks
+// newer by its suffix number alone does it read build dates (see settle).
 type Checker struct {
 	allow   map[string]bool
 	creds   []string
@@ -209,6 +211,13 @@ func (c *Checker) Check(ctx context.Context, repository string, tags []string) m
 			r.Error = listErr
 		}
 		r.Newest, r.NewestInMajor = Newer(tag, list)
+		if err := c.settle(ctx, repo, tag, list, &r); err != nil {
+			if ctx.Err() != nil {
+				break
+			}
+			o, msg := classify(err)
+			return all(Result{Outcome: o, Error: msg})
+		}
 		out[tag] = r
 	}
 	return out
@@ -271,8 +280,17 @@ func canonicalRegistry(s string) string {
 	return s
 }
 
-// guard sends requests only to allowed registries and to the token servers
-// they name. It sits under ggcr's client, so every redirect hop passes it.
+// downloadHosts are where Docker Hub and GitHub send a client that reads an
+// image config, over https. They are fixed public hosts, reached only by such
+// a redirect: they are not registries, so no image can name them.
+var downloadHosts = map[string]bool{
+	"pkg-containers.githubusercontent.com": true,
+	"production.cloudfront.docker.com":     true,
+	"production.cloudflare.docker.com":     true,
+}
+
+// guard sends requests only to allowed registries, to the token servers
+// they name and to downloadHosts. It sits under ggcr's client, so every redirect hop passes it.
 type guard struct {
 	inner   http.RoundTripper
 	allowed func(string) bool
@@ -287,13 +305,14 @@ func (g *guard) RoundTrip(req *http.Request) (*http.Response, error) {
 	g.mu.Lock()
 	realm := g.realms[host]
 	g.mu.Unlock()
-	if !realm && !g.allowed(host) {
+	download := downloadHosts[host] && req.URL.Scheme == "https" && req.Method == http.MethodGet
+	if !realm && !download && !g.allowed(host) {
 		return nil, fmt.Errorf("%w: %s", ErrNotAllowed, host)
 	}
 	resp, err := g.inner.RoundTrip(req)
 	// An allowed registry's challenge names its token server (auth.docker.io
 	// for Docker Hub): that host may be asked for a token.
-	if err == nil && resp.StatusCode == http.StatusUnauthorized && !realm {
+	if err == nil && resp.StatusCode == http.StatusUnauthorized && !realm && !download {
 		for _, h := range resp.Header.Values("WWW-Authenticate") {
 			if m := realmRe.FindStringSubmatch(h); m != nil {
 				if u, err := url.Parse(m[1]); err == nil && (u.Scheme == "https" || u.Scheme == "http") && u.Host != "" {

@@ -187,6 +187,17 @@ func TestImageCheckHistoryAndListing(t *testing.T) {
 		t.Errorf("rate limited after good: %+v", r)
 	}
 
+	// A newer tag that a later check cannot confirm is taken back.
+	save(app, "2.0.0", registry.Result{Outcome: registry.OK, Digest: id("c"), Newest: "2.0.0-r9", NewestInMajor: "2.0.0-r9", Listed: true})
+	if r := row(app); r.Status != "outdated" {
+		t.Errorf("newer tag: %+v", r)
+	}
+	unconfirmed := registry.Result{Outcome: registry.OK, Digest: id("c"), Unconfirmed: true, Error: "could not confirm that 2.0.0-r9 is newer"}
+	save(app, "2.0.0", unconfirmed)
+	if r := row(app); r.Status != "error" || r.NewestTag != "" || r.NewestInMajor != "" || r.UpdateSince != "" || r.CheckError != unconfirmed.Error {
+		t.Errorf("unconfirmed: %+v", r)
+	}
+
 	// The history goes with the last container that runs the tag.
 	if err := s.ReplaceHostImages(ctx, "docker-1", running[:1]); err != nil {
 		t.Fatal(err)

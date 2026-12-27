@@ -2,6 +2,7 @@ package registry
 
 import (
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 )
@@ -23,6 +24,7 @@ var (
 type version struct {
 	shape string
 	nums  []uint64 // the version numbers, then the suffix's numbers
+	main  int      // how many of nums are the version itself
 	major uint64
 }
 
@@ -41,7 +43,7 @@ func parseTag(tag string) (version, bool) {
 		nums = append(nums, n)
 	}
 	shape := m[1] + "|" + strconv.Itoa(len(main)) + "|" + digitsRe.ReplaceAllString(m[3], "#")
-	return version{shape: shape, nums: nums, major: nums[0]}, true
+	return version{shape: shape, nums: nums, main: len(main), major: nums[0]}, true
 }
 
 func (v version) less(o version) bool {
@@ -82,4 +84,31 @@ func Newer(current string, tags []string) (newest, newestInMajor string) {
 		}
 	}
 	return newest, newestInMajor
+}
+
+// sameVersion lists the tags that Newer ranks above current only because of
+// the numbers in their suffix (4.0.20-ls329 above 4.0.20-ls4), lowest first.
+// Those numbers can be a build counter that started again, so they do not
+// prove which build is newer.
+func sameVersion(current string, tags []string) []string {
+	cur, ok := parseTag(current)
+	if !ok {
+		return nil
+	}
+	type tagged struct {
+		tag string
+		v   version
+	}
+	var found []tagged
+	for _, t := range tags {
+		if v, ok := parseTag(t); ok && v.shape == cur.shape && slices.Equal(v.nums[:v.main], cur.nums[:cur.main]) && cur.less(v) {
+			found = append(found, tagged{t, v})
+		}
+	}
+	slices.SortStableFunc(found, func(a, b tagged) int { return slices.Compare(a.v.nums, b.v.nums) })
+	out := make([]string, len(found))
+	for i, f := range found {
+		out[i] = f.tag
+	}
+	return out
 }

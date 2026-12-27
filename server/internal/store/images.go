@@ -574,7 +574,8 @@ func (s *Store) DueImageRepositories(ctx context.Context, before string) ([]stri
 // the tag points at is kept with its first-seen time; a newer tag keeps its
 // time while one stays available. A failed check updates only the outcome,
 // so the last good result stays on the page; an OK check whose tag list
-// failed keeps the last newer tags and says why in error.
+// failed keeps the last newer tags and says why in error. An unconfirmed
+// newer tag clears them: what they claimed is what could not be confirmed.
 func (s *Store) SaveImageCheck(ctx context.Context, repository, tag string, r registry.Result) error {
 	ts := now()
 	if r.Outcome != registry.OK {
@@ -602,14 +603,14 @@ func (s *Store) SaveImageCheck(ctx context.Context, repository, tag string, r re
 		ON CONFLICT(repository, tag) DO UPDATE SET
 		  digest_since = CASE WHEN image_upstream.digest = excluded.digest THEN image_upstream.digest_since ELSE excluded.digest_since END,
 		  digest = excluded.digest,
-		  newest_since = CASE WHEN NOT ?7 THEN image_upstream.newest_since
+		  newest_since = CASE WHEN ?9 THEN NULL WHEN NOT ?7 THEN image_upstream.newest_since
 		                      WHEN excluded.newest_tag = '' THEN NULL
 		                      ELSE COALESCE(image_upstream.newest_since, excluded.newest_since) END,
-		  newest_tag = CASE WHEN ?7 THEN excluded.newest_tag ELSE image_upstream.newest_tag END,
-		  newest_in_major = CASE WHEN ?7 THEN excluded.newest_in_major ELSE image_upstream.newest_in_major END,
-		  listed_at = CASE WHEN ?7 THEN excluded.checked_at ELSE image_upstream.listed_at END,
+		  newest_tag = CASE WHEN ?7 OR ?9 THEN excluded.newest_tag ELSE image_upstream.newest_tag END,
+		  newest_in_major = CASE WHEN ?7 OR ?9 THEN excluded.newest_in_major ELSE image_upstream.newest_in_major END,
+		  listed_at = CASE WHEN ?9 THEN NULL WHEN ?7 THEN excluded.checked_at ELSE image_upstream.listed_at END,
 		  outcome = 'ok', error = excluded.error, checked_at = excluded.checked_at`,
-		repository, tag, r.Digest, ts, r.Newest, r.NewestInMajor, r.Listed, r.Error); err != nil {
+		repository, tag, r.Digest, ts, r.Newest, r.NewestInMajor, r.Listed, r.Error, r.Unconfirmed); err != nil {
 		return err
 	}
 	if err := tx.Commit(); err != nil {

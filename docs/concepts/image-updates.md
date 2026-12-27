@@ -8,18 +8,19 @@ Docker agents report the running containers of their host: name, image reference
 
 1. **Newer build on the same tag:** Sends a lightweight `HEAD` request to compare the registry's current digest for the running tag against the running image's digest. Docker Hub does not count `HEAD` requests against pull rate limits.
 2. **Newer version tag:** Fetches the repository's tag list once to detect newer semantic versions both within the same major release and across major releases.
+3. **Build date, when the version is the same:** Tags such as `4.0.20-ls4` and `4.0.20-ls329` differ only in a build counter, and some projects start that counter again. When a tag looks newer only because of such a number, LabWarden reads the build dates of the running tag and of a few of the others. A build more than a day older is not offered. Docker Hub counts these reads as pulls, so LabWarden makes them only in this case.
 
 ### Image statuses
 
 | Status | Meaning |
 |---|---|
-| `current` | Running digest matches upstream and no newer version tag was detected |
+| `current` | Running digest matches upstream and no newer version tag was detected. After a project starts its build counter again, an image from the old count can show this until the next version |
 | `outdated` | Upstream tag points to a newer build or a newer version tag is available |
 | `pinned` | Container is pinned by explicit `@sha256:…` digest |
 | `local` | Image has no registry digest (for example, built locally on the classic image store) |
 | `unchecked` | Registry checks are off, not yet run, or the registry is not on the allowlist |
 | `not_found` | Tag or repository was not found upstream (e.g. removed or private without credentials) |
-| `error` | Upstream check failed (network error, rate limit, auth failure) |
+| `error` | Upstream check failed (network error, rate limit, auth failure), or a tag looks newer but its build date could not confirm it |
 
 ### What this means on the Patch page
 
@@ -44,4 +45,5 @@ Image names are reported by agents, so LabWarden only contacts allowed registrie
 
 - Default public registries: `docker.io`, `ghcr.io`, `quay.io`, `lscr.io`, `gcr.io`, `registry.k8s.io`, `mcr.microsoft.com`, `public.ecr.aws`.
 - Additional registries you list in `LABWARDEN_IMAGE_REGISTRIES` or provide credentials for via `DOCKER_CONFIG` / `SYFT_REGISTRY_AUTH_*`.
-- Any redirect to a host outside the allowlist is refused. Set `LABWARDEN_IMAGE_CHECK=false` to disable all registry calls completely.
+- The fixed download servers of Docker Hub and GitHub (`production.cloudfront.docker.com`, `production.cloudflare.docker.com`, `pkg-containers.githubusercontent.com`), only to read a build date. If a firewall blocks them, such an image shows `error` with the reason.
+- Any redirect to another host is refused. Set `LABWARDEN_IMAGE_CHECK=false` to disable all registry calls completely.
