@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"strings"
+	"time"
 
 	"github.com/coronas2k/labwarden/server/internal/version"
 )
@@ -41,8 +42,8 @@ func replaceHostReposTx(ctx context.Context, tx *sql.Tx, hostID int64, r *HostRe
 	if err != nil {
 		return err
 	}
-	_, err = tx.ExecContext(ctx, `INSERT INTO host_repos(host_id, data) VALUES (?, ?)
-		ON CONFLICT(host_id) DO UPDATE SET data = excluded.data`, hostID, string(raw))
+	_, err = tx.ExecContext(ctx, `INSERT INTO host_repos(host_id, data, received_at) VALUES (?, ?, ?)
+		ON CONFLICT(host_id) DO UPDATE SET data = excluded.data, received_at = excluded.received_at`, hostID, string(raw), time.Now().Unix())
 	return err
 }
 
@@ -54,23 +55,25 @@ type hostOffers struct {
 }
 
 func loadHostOffers(ctx context.Context, q *sql.Tx) (map[int64]*hostOffers, error) {
-	rows, err := q.QueryContext(ctx, `SELECT host_id, data FROM host_repos`)
+	rows, err := q.QueryContext(ctx, `SELECT host_id, data, received_at FROM host_repos`)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
 	out := map[int64]*hostOffers{}
 	for rows.Next() {
-		var hostID int64
+		var hostID, received int64
 		var raw []byte
-		if err := rows.Scan(&hostID, &raw); err != nil {
+		if err := rows.Scan(&hostID, &raw, &received); err != nil {
 			return nil, err
 		}
 		var r HostRepos
 		if err := json.Unmarshal(raw, &r); err != nil {
 			return nil, fmt.Errorf("package offers of host %d: %w", hostID, err)
 		}
-		o := &hostOffers{recent: r.Age <= maxListAge, packages: make(map[string][]RepoPackage, len(r.Packages))}
+		// The lists kept aging after the host reported them.
+		recent := time.Now().Unix()-received <= maxListAge-r.Age
+		o := &hostOffers{recent: recent, packages: make(map[string][]RepoPackage, len(r.Packages))}
 		for _, p := range r.Packages {
 			o.packages[p.Name] = append(o.packages[p.Name], p)
 		}
@@ -105,11 +108,14 @@ func (c *patchContext) offer(f *patchRawFinding) patchOffer {
 	// rpm reports an epoch of 0 that the SBOM leaves out.
 	epochless := func(v string) string { return strings.TrimPrefix(v, "0:") }
 	var o patchOffer
-	known := false
+	known, update := false, "" // update is a newer build of another publisher
 	for _, p := range h.packages[f.pkgName] {
 		if epochless(p.Version) == epochless(f.pkgVersion) {
 			known = true
 			o.origin, o.held = p.Origin, p.Held
+			if p.Origin != "" && p.Candidate != "" {
+				update = p.Candidate
+			}
 		}
 		to := p.Candidate
 		if to == "" {
@@ -123,10 +129,10 @@ func (c *patchContext) offer(f *patchRawFinding) patchOffer {
 	switch {
 	case !known: // installed or updated after the host answered
 		return patchOffer{}
-	case o.origin != "" && o.state == offerReady:
+	case o.origin != "":
 		// Comparing another publisher's version with the distribution's fix
-		// proves nothing, but the update is there.
-		o.state = offerUnknown
+		// proves nothing either way, but the update is there.
+		o.state, o.to = offerUnknown, update
 	case o.state == offerUnknown && h.recent:
 		o.state = offerMissing
 	}

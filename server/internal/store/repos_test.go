@@ -32,6 +32,7 @@ func TestPatchFollowsHostRepos(t *testing.T) {
 		{100, "corosync", "3.1.9-pve1", "deb", "not-fixed", ""},
 		{100, "frr", "8.4.4-pve1", "deb", "fixed", "8.4.4-1.1"},
 		{100, "ceph", "17.2.7-pve1", "deb", "fixed", "17.2.7-pve2"},
+		{100, "docker", "1.0-1", "deb", "fixed", "2.0-1"},
 		{100, "late", "2.0", "deb", "fixed", "2.1"},
 		{100, "kernel", "5.14.0-1.el9", "rpm", "fixed", "0:5.14.0-3.el9"},
 		{100, "bash", "5.2-1", "deb", "not-fixed", ""},
@@ -89,6 +90,8 @@ func TestPatchFollowsHostRepos(t *testing.T) {
 		{Name: "corosync", Version: "3.1.9-pve1", Origin: "Proxmox"},
 		{Name: "frr", Version: "8.4.4-pve1", Origin: "Proxmox"},
 		{Name: "ceph", Version: "17.2.7-pve1", Candidate: "17.2.8-pve1", Origin: "Proxmox"},
+		// Below the distribution's fix, by a number that means nothing here.
+		{Name: "docker", Version: "1.0-1", Candidate: "1.1-1", Origin: "Docker"},
 		{Name: "late", Version: "1.9"},
 		// Two kernels installed: the newer one has the fix.
 		{Name: "kernel", Version: "0:5.14.0-1.el9"},
@@ -101,6 +104,7 @@ func TestPatchFollowsHostRepos(t *testing.T) {
 		"corosync": "vendor",
 		"frr":      "vendor",
 		"ceph":     "fix 17.2.8-pve1?",
+		"docker":   "fix 1.1-1?",
 		"late":     "fix 2.1?", // the answer is about another version
 		"kernel":   "fix 0:5.14.0-3.el9",
 		"bash":     "waiting",
@@ -133,6 +137,14 @@ func TestPatchFollowsHostRepos(t *testing.T) {
 	repos.Age = maxListAge + 1
 	report(repos)
 	check("old lists", map[string]string{"openssl": "fix 3.0.17-1", "curl": "fix 7.88.1-12?", "corosync": "vendor"})
+
+	// So do lists that were recent when the host last reported.
+	repos.Age = maxListAge - 3600
+	report(repos)
+	check("almost old lists", map[string]string{"curl": "unavailable"})
+	exec(`UPDATE host_repos SET received_at = received_at - 7200`)
+	st.bumpGen()
+	check("a host gone silent", map[string]string{"curl": "fix 7.88.1-12?"})
 
 	isEOL := true
 	if err := st.UpsertEOLCycles(ctx, []eol.Cycle{{Product: "debian", Cycle: "12", IsEOL: &isEOL, EOLFrom: "2024-06-30", FetchedAt: ts}}); err != nil {

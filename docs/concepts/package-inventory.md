@@ -51,7 +51,7 @@ The **Patch** page uses the answer like this:
 |---|---|
 | A version with the fix is on offer | An upgrade to exactly that version, marked **Clears** |
 | No version with the fix is on offer, and its lists are at most 7 days old | **Not in the host's repositories** |
-| The package comes from another publisher | **Built by another publisher**, or an unconfirmed upgrade if a newer version is on offer |
+| The package comes from another publisher | **Built by another publisher**, or an upgrade marked **May clear** if the distribution has a fix and the publisher offers a newer version |
 | Nothing, or its lists are older than 7 days | The upgrade from the vulnerability data, marked **May clear** |
 
 A package on hold (`apt-mark hold`) is still listed, with a note in the commands.
