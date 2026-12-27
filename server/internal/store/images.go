@@ -180,11 +180,14 @@ var ImageStatuses = []string{"local", "pinned", "unchecked", "current", "outdate
 
 // A container pinned to a digest stays on that build when its tag moves on.
 // The pin can also name one platform of the build the tag points at, so it
-// is old only when it is not among u.platforms (empty = not read, so not known).
+// is old only when it is not among the platforms of that build (empty = not
+// read, so not known).
 const (
+	upstreamPlatformsSQL = `COALESCE((SELECT p.platforms FROM image_upstream_digests p
+	  WHERE p.repository = g.repository AND p.tag = g.tag AND p.digest = u.digest), '')`
 	imageDriftSQL = `(u.digest <> '' AND CASE WHEN g.pinned_digest = '' THEN u.digest <> g.digest
-	  ELSE u.digest <> g.pinned_digest AND u.platforms <> '' AND instr(u.platforms, g.pinned_digest) = 0 END)`
-	pinUnknownSQL = `(g.pinned_digest <> '' AND u.digest <> g.pinned_digest AND u.platforms = '')`
+	  ELSE u.digest <> g.pinned_digest AND ` + upstreamPlatformsSQL + ` <> '' AND instr(` + upstreamPlatformsSQL + `, g.pinned_digest) = 0 END)`
+	pinUnknownSQL = `(g.pinned_digest <> '' AND u.digest <> g.pinned_digest AND ` + upstreamPlatformsSQL + ` = '')`
 )
 
 // imageStatusSQL works on the grouped columns of imageGroupSQL (g) joined
@@ -206,8 +209,10 @@ const imageStatusSQL = `CASE
 // check when upstream never pointed at the running one.
 const driftSinceSQL = `(SELECT MIN(d.first_seen) FROM image_upstream_digests d
 	WHERE d.repository = g.repository AND d.tag = g.tag AND d.digest <> COALESCE(NULLIF(g.pinned_digest, ''), g.digest)
-	  AND d.first_seen >= COALESCE((SELECT r.first_seen FROM image_upstream_digests r
-	    WHERE r.repository = g.repository AND r.tag = g.tag AND r.digest = COALESCE(NULLIF(g.pinned_digest, ''), g.digest)), ''))`
+	  AND instr(d.platforms, COALESCE(NULLIF(g.pinned_digest, ''), g.digest)) = 0
+	  AND d.first_seen >= COALESCE((SELECT MAX(r.first_seen) FROM image_upstream_digests r
+	    WHERE r.repository = g.repository AND r.tag = g.tag AND (r.digest = COALESCE(NULLIF(g.pinned_digest, ''), g.digest)
+	        OR instr(r.platforms, COALESCE(NULLIF(g.pinned_digest, ''), g.digest)) > 0)), ''))`
 
 // checkableImageSQL picks the containers (ci) whose image can be checked:
 // pulled (or pinned) from a repository under a tag.
@@ -623,16 +628,16 @@ func (s *Store) SaveImageCheck(ctx context.Context, repository, tag string, r re
 		return err
 	}
 	defer tx.Rollback()
-	if _, err := tx.ExecContext(ctx, `INSERT OR IGNORE INTO image_upstream_digests(repository, tag, digest, first_seen) VALUES (?,?,?,?)`,
-		repository, tag, r.Digest, ts); err != nil {
+	if _, err := tx.ExecContext(ctx, `INSERT INTO image_upstream_digests(repository, tag, digest, first_seen, platforms) VALUES (?,?,?,?,?)
+		ON CONFLICT(repository, tag, digest) DO UPDATE SET platforms=excluded.platforms WHERE excluded.platforms <> ''`,
+		repository, tag, r.Digest, ts, r.Platforms); err != nil {
 		return err
 	}
 	if _, err := tx.ExecContext(ctx, `
-		INSERT INTO image_upstream(repository, tag, digest, digest_since, newest_tag, newest_in_major, newest_since, outcome, error, checked_at, listed_at, platforms)
-		VALUES (?1, ?2, ?3, ?4, ?5, ?6, CASE WHEN ?5 = '' THEN NULL ELSE ?4 END, 'ok', ?8, ?4, CASE WHEN ?7 THEN ?4 END, ?10)
+		INSERT INTO image_upstream(repository, tag, digest, digest_since, newest_tag, newest_in_major, newest_since, outcome, error, checked_at, listed_at)
+		VALUES (?1, ?2, ?3, ?4, ?5, ?6, CASE WHEN ?5 = '' THEN NULL ELSE ?4 END, 'ok', ?8, ?4, CASE WHEN ?7 THEN ?4 END)
 		ON CONFLICT(repository, tag) DO UPDATE SET
 		  digest_since = CASE WHEN image_upstream.digest = excluded.digest THEN image_upstream.digest_since ELSE excluded.digest_since END,
-		  platforms = CASE WHEN excluded.platforms = '' AND image_upstream.digest = excluded.digest THEN image_upstream.platforms ELSE excluded.platforms END,
 		  digest = excluded.digest,
 		  newest_since = CASE WHEN ?9 THEN NULL WHEN NOT ?7 THEN image_upstream.newest_since
 		                      WHEN excluded.newest_tag = '' THEN NULL
@@ -641,7 +646,7 @@ func (s *Store) SaveImageCheck(ctx context.Context, repository, tag string, r re
 		  newest_in_major = CASE WHEN ?7 OR ?9 THEN excluded.newest_in_major ELSE image_upstream.newest_in_major END,
 		  listed_at = CASE WHEN ?9 THEN NULL WHEN ?7 THEN excluded.checked_at ELSE image_upstream.listed_at END,
 		  outcome = 'ok', error = excluded.error, checked_at = excluded.checked_at`,
-		repository, tag, r.Digest, ts, r.Newest, r.NewestInMajor, r.Listed, r.Error, r.Unconfirmed, r.Platforms); err != nil {
+		repository, tag, r.Digest, ts, r.Newest, r.NewestInMajor, r.Listed, r.Error, r.Unconfirmed); err != nil {
 		return err
 	}
 	if err := tx.Commit(); err != nil {

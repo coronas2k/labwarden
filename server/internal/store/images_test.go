@@ -602,6 +602,15 @@ func TestImageChecks(t *testing.T) {
 	if r := row(app); r.Status != "current" || r.Drift || r.UpdateSince != "" {
 		t.Errorf("pinned to one platform: %+v", r)
 	}
+	// Then the tag moves on: the update counts from there, not from the first
+	// digest ever seen.
+	save(app, "2.0.0", registry.Result{Outcome: registry.OK, Digest: id("7"), Platforms: id("7") + "," + id("6"), Listed: true})
+	if _, err := s.w.ExecContext(ctx, `UPDATE image_upstream_digests SET first_seen = CASE digest WHEN ? THEN '2026-01-01T00:00:00Z' WHEN ? THEN '2026-01-10T00:00:00Z' ELSE '2026-02-10T00:00:00Z' END WHERE repository = ?`, id("f"), id("8"), app); err != nil {
+		t.Fatal(err)
+	}
+	if r := row(app); r.Status != "outdated" || !r.Drift || r.UpdateSince != "2026-02-10T00:00:00Z" {
+		t.Errorf("platform pin, tag moved: %+v", r)
+	}
 	save(app, "2.0.0", registry.Result{Outcome: registry.OK, Digest: id("f"), Newest: "3.0.0", NewestInMajor: "2.1.0", Listed: true})
 	if _, err := s.w.ExecContext(ctx, `UPDATE image_upstream SET newest_since='2026-02-01T00:00:00Z' WHERE repository=?`, app); err != nil {
 		t.Fatal(err)
