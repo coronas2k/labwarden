@@ -63,8 +63,8 @@ All settings go in `.env`. Apply changes with `docker compose up -d`.
 | `LABWARDEN_TLS_CERT`, `LABWARDEN_TLS_KEY` | Let the dashboard serve HTTPS itself (see below). |
 | `LABWARDEN_INGEST_TOKEN` | Optional bootstrap enrollment token that never expires. Short-lived tokens created in Settings are safer. |
 | `LABWARDEN_NOTIFY_URL` | Webhook for alerts about new critical or known-exploited findings (Slack, Discord, ntfy, …). Webhook URLs often contain a secret, so keep them only in `.env`. |
-| `LABWARDEN_DB_UPDATE_AT`, `TZ` | When the nightly vulnerability database check runs (default `03:00` UTC). |
-| `LABWARDEN_SCAN_WORKERS` | How many matching jobs run at once (default `2`). |
+| `LABWARDEN_DB_UPDATE_AT`, `TZ` | When the nightly vulnerability database check runs (default `03:00` UTC). On a small or shared host, see [below](#small-or-shared-hosts). |
+| `LABWARDEN_SCAN_WORKERS` | How many matching jobs run at once (default `2`). Use `1` on a [small or shared host](#small-or-shared-hosts). |
 | `LABWARDEN_IMAGE_CHECK_INTERVAL` | How often the Images page compares running images with their registries (default `24h`). `LABWARDEN_IMAGE_CHECK=false` turns the checks off. |
 | `LABWARDEN_IMAGE_REGISTRIES` | Your own registries the image checks may ask, such as `registry.example.com:5000`. Well-known public registries are allowed already. |
 | `LABWARDEN_METRICS`, `LABWARDEN_METRICS_TOKEN` | Set `LABWARDEN_METRICS=bearer` to expose Prometheus metrics on `GET /metrics` behind `Authorization: Bearer` (using a `vxr_` API token from Settings or an optional dedicated `LABWARDEN_METRICS_TOKEN`). |
@@ -104,6 +104,57 @@ If you already have a certificate and key, for example from your own CA or from 
 4. Run `docker compose up -d`. The dashboard is now at `https://labwarden.example.lan:8443`. When you renew the certificate, replace the files: the server picks them up within a minute.
 
 If the certificate comes from your own CA, agents need that CA's certificate. See `LABWARDEN_CA_FILE` in the agent guides.
+
+## Small or shared hosts
+
+Updating the vulnerability database is the heaviest thing the server does. If the host is small, or shares one disk with other services, those services can slow down for a few minutes on first start and on most nights.
+
+Measured with Grype `v0.121.2` and a 3.4 GB database. "Read" includes data already in memory, so the disk often does less:
+
+| Step | Read | Written |
+|---|---|---|
+| Database update (about 200 MB downloaded) | 10.5 GB | 4.4 GB |
+| Matching one SBOM | 6.8 GB | 0 |
+
+Every SBOM is matched again after an update. This is fast while the database stays in memory, and slow when the host has to read it from disk each time.
+
+What helps, best first:
+
+1. **Put the data volume on an SSD.**
+2. **Update when the host is quiet.** The default is `03:00` UTC. Pick a time away from your backups, and set your time zone.
+3. **Match one SBOM at a time.** Matching everything again takes up to twice as long, but leaves more CPU and disk for other services.
+
+For steps 2 and 3, add to `.env`:
+
+```bash
+TZ=Europe/Amsterdam
+LABWARDEN_DB_UPDATE_AT=04:30
+LABWARDEN_SCAN_WORKERS=1
+```
+
+### Limit the disk speed
+
+If other services still slow down, limit how fast LabWarden may use the disk. Add this to `docker-compose.override.yml`:
+
+```yaml
+services:
+  labwarden:
+    blkio_config:
+      device_read_bps:
+        - path: /dev/sda
+          rate: 100mb
+      device_write_bps:
+        - path: /dev/sda
+          rate: 50mb
+```
+
+Replace `/dev/sda` with the whole disk that holds Docker's data, not a partition; `lsblk` lists the disks. The container does not start if the path does not exist.
+
+Don't set the limits much lower. A database update is stopped after 30 minutes, and matches that read the database from disk take longer too.
+
+### Why there is no memory limit
+
+Most of the memory LabWarden appears to use during an update is the system's file cache, which Linux gives back when other programs need it. A memory limit (`mem_limit`) below the size of the database keeps it out of that cache, so every match reads it from disk again: a short burst becomes steady disk load. If you need a limit, leave room for the whole database, for example `6g`.
 
 ## Private registries
 

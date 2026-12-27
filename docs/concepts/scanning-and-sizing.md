@@ -28,6 +28,7 @@ Measured on a 6-CPU, 8 GB RAM host:
 - **Cold-cache matches:** The first matches after a server restart or fresh DB download take longer (up to ~25 s for a full VM SBOM) while the DB warms into OS page cache.
 - **Fleet re-match:** With `LABWARDEN_SCAN_WORKERS=2`, re-matching 500 targets after a nightly DB update completes in ~10 minutes.
 - **Recommended minimum:** 2 GB RAM and 10 GB free disk (the server refuses new SBOM uploads with `503` if free disk drops below 1 GB).
+- **Database updates are the heaviest step:** they can slow down other services on a small or shared host. See [Small or shared hosts](../setup/server-docker-compose.md#small-or-shared-hosts) for what helps.
 
 ### Storage limits
 
