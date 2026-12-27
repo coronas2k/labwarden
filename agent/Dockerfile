@@ -6,7 +6,9 @@ ARG SYFT_DIGEST=sha256:3c70e6d5979364cefdc22b51617a78fd264574d3bd6b4f84a35120414
 FROM anchore/syft:${SYFT_VERSION}@${SYFT_DIGEST} AS syft
 
 FROM alpine:3.25@sha256:deacde40308b959536d03736c06b3d40e090189155a25fe244ec5c606cf9dc2e
-RUN apk add --no-cache ca-certificates curl jq gzip tzdata
+# The pinned base image can lag behind Alpine's security updates: install them.
+RUN apk upgrade --no-cache \
+ && apk add --no-cache ca-certificates curl jq gzip tzdata
 COPY --from=syft /syft /usr/local/bin/syft
 COPY labwarden-agent.sh /usr/local/bin/labwarden-agent
 COPY docker/entrypoint.sh /usr/local/bin/entrypoint

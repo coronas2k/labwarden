@@ -176,6 +176,7 @@ The dashboard runs as an unprivileged user (uid 10001).
 ## Keeping dependencies honest
 
 - **Pinned images.** The dashboard image comes from GitHub's container registry (`ghcr.io/coronas2k/labwarden`), and `docker-compose.yml` pins it by tag *and* by digest. Every other image LabWarden ships or runs (the agent image, base and tool images, and the socket proxy) is pinned the same way, so a tag that is later changed upstream cannot sneak in different code.
+- **Current Alpine packages.** The dashboard and agent images install Alpine's newest package updates when they are built, because the base image can lag behind Alpine's security fixes.
 - **Signed builds.** From v0.2.1, each release signs a build provenance attestation for the dashboard and agent images, tying each image digest to this repository's release workflow. The release page lists the digests. With the GitHub CLI, `gh attestation verify oci://ghcr.io/coronas2k/labwarden@sha256:<digest> --repo coronas2k/labwarden` confirms an image was built here (the same works for `labwarden-agent`).
 - **Pinned tools.** Grype and Syft versions are pinned and updated together on purpose, along with Syft's checksums in the installer.
 - **Automatic checks.** `govulncheck` and `npm audit` check the dependencies on every change, and the published images are scanned weekly. Fixable findings are listed in the repository's Security tab.
