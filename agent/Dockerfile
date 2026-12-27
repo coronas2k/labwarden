@@ -1,8 +1,8 @@
 # LabWarden Docker agent: catalogs the images of running containers through the
 # Docker socket every LABWARDEN_INTERVAL seconds and pushes the SBOMs.
 # Bump SYFT_VERSION (and its digest) together with the server's GRYPE_VERSION.
-ARG SYFT_VERSION=v1.57.0
-ARG SYFT_DIGEST=sha256:3c70e6d5979364cefdc22b51617a78fd264574d3bd6b4f84a351204147025e2a
+ARG SYFT_VERSION=v1.58.0
+ARG SYFT_DIGEST=sha256:1be4f32a53fdf0e20751603b88a26853044648089a017cc5cad7f5778a9fda03
 FROM anchore/syft:${SYFT_VERSION}@${SYFT_DIGEST} AS syft
 
 FROM alpine:3.25@sha256:deacde40308b959536d03736c06b3d40e090189155a25fe244ec5c606cf9dc2e

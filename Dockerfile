@@ -5,10 +5,10 @@
 # Multi-arch: the web and server stages run on the build platform (the UI does
 # not depend on the architecture, Go cross-compiles); grype, syft and alpine
 # are pulled per target platform.
-ARG GRYPE_VERSION=v0.121.2
-ARG GRYPE_DIGEST=sha256:6a36234da13f9faa327306ac0b3dab3405cfa2b4eb20c8f904125a8707863913
-ARG SYFT_VERSION=v1.57.0
-ARG SYFT_DIGEST=sha256:3c70e6d5979364cefdc22b51617a78fd264574d3bd6b4f84a351204147025e2a
+ARG GRYPE_VERSION=v0.124.0
+ARG GRYPE_DIGEST=sha256:4a04a5aa499cf7b31034a7a64adc098d642ab35b76535db878503dfacf8e9a77
+ARG SYFT_VERSION=v1.58.0
+ARG SYFT_DIGEST=sha256:1be4f32a53fdf0e20751603b88a26853044648089a017cc5cad7f5778a9fda03
 
 FROM --platform=$BUILDPLATFORM node:24-alpine@sha256:deb5d6677935319519001805859a80efb24b45a7e9e291f574809f3b938eba6f AS web
 WORKDIR /web

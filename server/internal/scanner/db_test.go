@@ -38,7 +38,7 @@ func builtAgo(d time.Duration) string {
 }
 
 // writeDB writes a small v6 DB into dir as grype lays it out: db_metadata
-// with the column types and timestamp text grype v0.121.2 writes, and
+// with the column types and timestamp text grype v0.124.0 writes, and
 // import.json. built is RFC3339; model 0 leaves db_metadata empty.
 func writeDB(t *testing.T, dir, built string, model int) {
 	t.Helper()
