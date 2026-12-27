@@ -178,6 +178,18 @@ type ImageRow struct {
 // ImageStatuses are the values of ImageRow.Status.
 var ImageStatuses = []string{"local", "pinned", "unchecked", "current", "outdated", "not_found", "error"}
 
+// A container pinned to a digest stays on that build when its tag moves on.
+// The pin can also name one platform of the build the tag points at, so it
+// is old only when it is not among the platforms of that build (empty = not
+// read, so not known).
+const (
+	upstreamPlatformsSQL = `COALESCE((SELECT p.platforms FROM image_upstream_digests p
+	  WHERE p.repository = g.repository AND p.tag = g.tag AND p.digest = u.digest), '')`
+	imageDriftSQL = `(u.digest <> '' AND CASE WHEN g.pinned_digest = '' THEN u.digest <> g.digest
+	  ELSE u.digest <> g.pinned_digest AND ` + upstreamPlatformsSQL + ` <> '' AND instr(` + upstreamPlatformsSQL + `, g.pinned_digest) = 0 END)`
+	pinUnknownSQL = `(g.pinned_digest <> '' AND u.digest <> g.pinned_digest AND ` + upstreamPlatformsSQL + ` = '')`
+)
+
 // imageStatusSQL works on the grouped columns of imageGroupSQL (g) joined
 // with image_upstream (u). A check that failed after an earlier good one
 // keeps the earlier result; check_error says why it is old.
@@ -187,7 +199,8 @@ const imageStatusSQL = `CASE
 	WHEN u.outcome IS NULL OR u.outcome = 'not_allowed' THEN 'unchecked'
 	WHEN u.outcome = 'not_found' THEN 'not_found'
 	WHEN u.digest = '' THEN 'error'
-	WHEN u.newest_tag <> '' OR (g.pinned_digest = '' AND u.digest <> g.digest) THEN 'outdated'
+	WHEN u.newest_tag <> '' OR ` + imageDriftSQL + ` THEN 'outdated'
+	WHEN ` + pinUnknownSQL + ` THEN CASE WHEN u.error <> '' THEN 'error' ELSE 'unchecked' END
 	WHEN u.listed_at IS NULL THEN 'error'
 	ELSE 'current' END`
 
@@ -195,9 +208,11 @@ const imageStatusSQL = `CASE
 // running build: the first digest seen after the running one, or the first
 // check when upstream never pointed at the running one.
 const driftSinceSQL = `(SELECT MIN(d.first_seen) FROM image_upstream_digests d
-	WHERE d.repository = g.repository AND d.tag = g.tag AND d.digest <> g.digest
-	  AND d.first_seen >= COALESCE((SELECT r.first_seen FROM image_upstream_digests r
-	    WHERE r.repository = g.repository AND r.tag = g.tag AND r.digest = g.digest), ''))`
+	WHERE d.repository = g.repository AND d.tag = g.tag AND d.digest <> COALESCE(NULLIF(g.pinned_digest, ''), g.digest)
+	  AND instr(d.platforms, COALESCE(NULLIF(g.pinned_digest, ''), g.digest)) = 0
+	  AND d.first_seen >= COALESCE((SELECT MAX(r.first_seen) FROM image_upstream_digests r
+	    WHERE r.repository = g.repository AND r.tag = g.tag AND (r.digest = COALESCE(NULLIF(g.pinned_digest, ''), g.digest)
+	        OR instr(r.platforms, COALESCE(NULLIF(g.pinned_digest, ''), g.digest)) > 0)), ''))`
 
 // checkableImageSQL picks the containers (ci) whose image can be checked:
 // pulled (or pinned) from a repository under a tag.
@@ -406,7 +421,7 @@ func (s *Store) ListImages(ctx context.Context, f ImageFilter, p Page) (*List[Im
 		COALESCE(v.c,0) critical, COALESCE(v.h,0) high, COALESCE(v.m,0) medium, COALESCE(v.l,0) low,
 		COALESCE(v.n,0) negligible, COALESCE(v.u,0) unknown, COALESCE(v.t,0) total, COALESCE(v.f,0) fixable,
 		COALESCE(v.vulns,0) vulns, COALESCE(v.kev,0) kev, ` + imageScoreSQL + ` score,
-		COALESCE(u.digest, ''), COALESCE(` + driftSinceSQL + `, ''), COALESCE(u.newest_tag, ''), COALESCE(u.newest_in_major, ''),
+		COALESCE(u.digest, ''), COALESCE(` + imageDriftSQL + `, 0), COALESCE(` + driftSinceSQL + `, ''), COALESCE(u.newest_tag, ''), COALESCE(u.newest_in_major, ''),
 		COALESCE(u.newest_since, ''), COALESCE(u.checked_at, ''), COALESCE(u.error, '')` +
 		from + p.orderBy(imageSorts, "name", "g.repository, g.tag, g.digest")
 	rows, err := tx.QueryContext(ctx, q+p.limit(), args...)
@@ -421,7 +436,7 @@ func (s *Store) ListImages(ctx context.Context, f ImageFilter, p Page) (*List[Im
 			&r.Status, &r.Containers, &r.FirstSeen, &r.LastSeen, &members, &r.TargetID,
 			&r.Critical, &r.High, &r.Medium, &r.Low, &r.Negligible, &r.Unknown, &r.Total, &r.Fixable,
 			&r.Vulns, &r.KEV, &r.Score,
-			&r.UpstreamDigest, &driftSince, &r.NewestTag, &r.NewestInMajor, &newestSince, &r.CheckedAt, &r.CheckError); err != nil {
+			&r.UpstreamDigest, &r.Drift, &driftSince, &r.NewestTag, &r.NewestInMajor, &newestSince, &r.CheckedAt, &r.CheckError); err != nil {
 			return nil, err
 		}
 		r.upstream(driftSince, newestSince)
@@ -456,9 +471,9 @@ func imageSeverityConds(severity []string) string {
 func (r *ImageRow) upstream(driftSince, newestSince string) {
 	if r.Status == "local" || r.Status == "pinned" {
 		r.UpstreamDigest, r.NewestTag, r.NewestInMajor, r.CheckedAt, r.CheckError = "", "", "", "", ""
+		r.Drift = false
 		return
 	}
-	r.Drift = r.PinnedDigest == "" && r.UpstreamDigest != "" && r.UpstreamDigest != r.Digest
 	// The update is as old as the oldest thing that makes the row outdated.
 	if r.Drift {
 		r.UpdateSince = driftSince
@@ -552,6 +567,26 @@ func (s *Store) ImageTags(ctx context.Context, repository string) ([]string, err
 	return s.strings(ctx, `SELECT DISTINCT ci.tag FROM container_images ci WHERE ci.repository = ? AND `+checkableImageSQL+` ORDER BY ci.tag`, repository)
 }
 
+// ImagePins lists the digests that containers of repository are pinned to,
+// by tag.
+func (s *Store) ImagePins(ctx context.Context, repository string) (map[string][]string, error) {
+	rows, err := s.r.QueryContext(ctx, `SELECT DISTINCT ci.tag, ci.pinned_digest FROM container_images ci
+		WHERE ci.repository = ? AND ci.pinned_digest <> '' AND `+checkableImageSQL, repository)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := map[string][]string{}
+	for rows.Next() {
+		var tag, digest string
+		if err := rows.Scan(&tag, &digest); err != nil {
+			return nil, err
+		}
+		out[tag] = append(out[tag], digest)
+	}
+	return out, rows.Err()
+}
+
 // UncheckedImageRepositories lists the repositories running on host that
 // have a tag never checked upstream.
 func (s *Store) UncheckedImageRepositories(ctx context.Context, host string) ([]string, error) {
@@ -593,8 +628,9 @@ func (s *Store) SaveImageCheck(ctx context.Context, repository, tag string, r re
 		return err
 	}
 	defer tx.Rollback()
-	if _, err := tx.ExecContext(ctx, `INSERT OR IGNORE INTO image_upstream_digests(repository, tag, digest, first_seen) VALUES (?,?,?,?)`,
-		repository, tag, r.Digest, ts); err != nil {
+	if _, err := tx.ExecContext(ctx, `INSERT INTO image_upstream_digests(repository, tag, digest, first_seen, platforms) VALUES (?,?,?,?,?)
+		ON CONFLICT(repository, tag, digest) DO UPDATE SET platforms=excluded.platforms WHERE excluded.platforms <> ''`,
+		repository, tag, r.Digest, ts, r.Platforms); err != nil {
 		return err
 	}
 	if _, err := tx.ExecContext(ctx, `

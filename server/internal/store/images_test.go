@@ -576,10 +576,40 @@ func TestImageChecks(t *testing.T) {
 		t.Errorf("since: %+v", r)
 	}
 
-	// Pinned: the digest moving upstream is intended, a newer tag is not.
+	// Pinned, and the tag was rebuilt. Without its platforms nothing is claimed.
+	if got, err := s.ImagePins(ctx, app); err != nil || len(got) != 1 || !slices.Equal(got["2.0.0"], []string{id("c")}) {
+		t.Errorf("pins = %v, %v", got, err)
+	}
 	save(app, "2.0.0", registry.Result{Outcome: registry.OK, Digest: id("f"), Listed: true})
-	if r := row(app); r.Status != "current" || r.Drift {
-		t.Errorf("pinned digest drift: %+v", r)
+	if r := row(app); r.Status != "unchecked" || r.Drift {
+		t.Errorf("pin, platforms not read: %+v", r)
+	}
+	save(app, "2.0.0", registry.Result{Outcome: registry.OK, Digest: id("f"), Listed: true, Error: "could not compare the pinned build: no"})
+	if r := row(app); r.Status != "error" || r.Drift || r.CheckError == "" {
+		t.Errorf("pin, platforms failed: %+v", r)
+	}
+	save(app, "2.0.0", registry.Result{Outcome: registry.OK, Digest: id("f"), Platforms: id("f") + "," + id("9"), Listed: true})
+	if r := row(app); r.Status != "outdated" || !r.Drift || r.UpstreamDigest != id("f") || r.UpdateSince == "" {
+		t.Errorf("pinned to an older build: %+v", r)
+	}
+	// The platforms of an unchanged digest stay known when a read fails.
+	save(app, "2.0.0", registry.Result{Outcome: registry.OK, Digest: id("f"), Listed: true, Error: "could not compare the pinned build: no"})
+	if r := row(app); r.Status != "outdated" || !r.Drift {
+		t.Errorf("platforms kept: %+v", r)
+	}
+	// Pinned to one platform of the build the tag points at: the same release.
+	save(app, "2.0.0", registry.Result{Outcome: registry.OK, Digest: id("8"), Platforms: id("8") + "," + id("c"), Listed: true})
+	if r := row(app); r.Status != "current" || r.Drift || r.UpdateSince != "" {
+		t.Errorf("pinned to one platform: %+v", r)
+	}
+	// Then the tag moves on: the update counts from there, not from the first
+	// digest ever seen.
+	save(app, "2.0.0", registry.Result{Outcome: registry.OK, Digest: id("7"), Platforms: id("7") + "," + id("6"), Listed: true})
+	if _, err := s.w.ExecContext(ctx, `UPDATE image_upstream_digests SET first_seen = CASE digest WHEN ? THEN '2026-01-01T00:00:00Z' WHEN ? THEN '2026-01-10T00:00:00Z' ELSE '2026-02-10T00:00:00Z' END WHERE repository = ?`, id("f"), id("8"), app); err != nil {
+		t.Fatal(err)
+	}
+	if r := row(app); r.Status != "outdated" || !r.Drift || r.UpdateSince != "2026-02-10T00:00:00Z" {
+		t.Errorf("platform pin, tag moved: %+v", r)
 	}
 	save(app, "2.0.0", registry.Result{Outcome: registry.OK, Digest: id("f"), Newest: "3.0.0", NewestInMajor: "2.1.0", Listed: true})
 	if _, err := s.w.ExecContext(ctx, `UPDATE image_upstream SET newest_since='2026-02-01T00:00:00Z' WHERE repository=?`, app); err != nil {
@@ -591,7 +621,7 @@ func TestImageChecks(t *testing.T) {
 		t.Errorf("newer tag: %+v", r)
 	}
 	// Once current again, the time goes.
-	save(app, "2.0.0", registry.Result{Outcome: registry.OK, Digest: id("f"), Listed: true})
+	save(app, "2.0.0", registry.Result{Outcome: registry.OK, Digest: id("c"), Listed: true})
 	if r := row(app); r.Status != "current" || r.UpdateSince != "" {
 		t.Errorf("current again: %+v", r)
 	}

@@ -248,9 +248,11 @@ func TestIngestEventEndpoint(t *testing.T) {
 
 type stubChecker struct{}
 
-func (stubChecker) Check(context.Context, string, []string) map[string]registry.Result { return nil }
-func (stubChecker) Registries() []string                                               { return []string{"docker.io", "ghcr.io"} }
-func (stubChecker) Credentials() []string                                              { return nil }
+func (stubChecker) Check(context.Context, string, []string, map[string][]string) map[string]registry.Result {
+	return nil
+}
+func (stubChecker) Registries() []string  { return []string{"docker.io", "ghcr.io"} }
+func (stubChecker) Credentials() []string { return nil }
 
 func TestCheckImagesEnabled(t *testing.T) {
 	st, err := store.Open(filepath.Join(t.TempDir(), "labwarden.db"))

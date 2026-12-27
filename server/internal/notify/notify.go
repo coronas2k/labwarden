@@ -411,9 +411,9 @@ func (n *Notifier) CheckOperational(ctx context.Context) (sent int, err error) {
 		}
 		var what string
 		switch {
-		case im.UpstreamDigest != "" && im.NewestTag != "":
+		case im.Drift && im.NewestTag != "":
 			what = fmt.Sprintf("a rebuild upstream and a newer tag %s", im.NewestTag)
-		case im.UpstreamDigest != "":
+		case im.Drift:
 			what = "a rebuild upstream"
 		default:
 			what = "a newer tag " + im.NewestTag

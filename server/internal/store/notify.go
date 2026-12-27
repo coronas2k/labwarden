@@ -184,6 +184,7 @@ type OutdatedVulnImage struct {
 	Tag            string
 	Name           string // short form, as on the Images page
 	UpstreamDigest string
+	Drift          bool // the tag was rebuilt since the running build
 	NewestTag      string
 	Critical       int
 	KEV            int
@@ -202,7 +203,7 @@ var outdatedImagesSQL = ` FROM (` + strings.Replace(imageGroupSQL, "%s", "", 1) 
 // OutdatedVulnerableImages lists outdated running images that have critical
 // or known-exploited active findings.
 func (s *Store) OutdatedVulnerableImages(ctx context.Context) ([]OutdatedVulnImage, error) {
-	rows, err := s.r.QueryContext(ctx, `SELECT g.repository, g.tag, COALESCE(u.digest,''), COALESCE(u.newest_tag,''),
+	rows, err := s.r.QueryContext(ctx, `SELECT g.repository, g.tag, COALESCE(u.digest,''), ` + imageDriftSQL + `, COALESCE(u.newest_tag,''),
 		COALESCE(v.c,0), COALESCE(v.kev,0), g.members`+outdatedImagesSQL+
 		` AND (COALESCE(v.c,0) > 0 OR COALESCE(v.kev,0) > 0) ORDER BY g.repository, g.tag`)
 	if err != nil {
@@ -213,7 +214,7 @@ func (s *Store) OutdatedVulnerableImages(ctx context.Context) ([]OutdatedVulnIma
 	for rows.Next() {
 		var im OutdatedVulnImage
 		var members string
-		if err := rows.Scan(&im.Repository, &im.Tag, &im.UpstreamDigest, &im.NewestTag, &im.Critical, &im.KEV, &members); err != nil {
+		if err := rows.Scan(&im.Repository, &im.Tag, &im.UpstreamDigest, &im.Drift, &im.NewestTag, &im.Critical, &im.KEV, &members); err != nil {
 			return nil, err
 		}
 		hosts, err := imageHosts(members)

@@ -18,6 +18,7 @@ import (
 	"github.com/docker/cli/cli/config/configfile"
 	"github.com/google/go-containerregistry/pkg/authn"
 	"github.com/google/go-containerregistry/pkg/name"
+	v1 "github.com/google/go-containerregistry/pkg/v1"
 	"github.com/google/go-containerregistry/pkg/v1/remote"
 	"github.com/google/go-containerregistry/pkg/v1/remote/transport"
 )
@@ -36,6 +37,7 @@ const (
 // Result of checking one running tag against its registry.
 type Result struct {
 	Digest        string // what the tag points at upstream now
+	Platforms     string // Digest and the per-platform builds inside it, comma-separated; "" = not read
 	Newest        string // newest tag of the same shape, if newer
 	NewestInMajor string // newest tag in the running major version, if newer
 	Listed        bool   // the Newest fields are known (the tag list was read, or the tag is no version)
@@ -67,7 +69,8 @@ type Options struct {
 // Checker asks registries what a running tag points at now and which newer
 // tags exist. It sends HEAD requests for manifests (Docker Hub does not count
 // those as pulls) and one tag list per repository. Only when a tag looks
-// newer by its suffix number alone does it read build dates (see settle).
+// newer by its suffix number alone does it read build dates (see settle), and
+// only when a pin differs from its tag does it read the tag's platforms.
 type Checker struct {
 	allow   map[string]bool
 	creds   []string
@@ -151,8 +154,9 @@ func (c *Checker) Credentials() []string { return slices.Clone(c.creds) }
 // Check looks up the running tags of one repository (a normalised name such
 // as docker.io/library/nginx). Every tag gets a Result, unless ctx ends
 // first: then the tags not reached yet (and one cut off mid-request) are left
-// out, so the caller saves only what was really answered.
-func (c *Checker) Check(ctx context.Context, repository string, tags []string) map[string]Result {
+// out, so the caller saves only what was really answered. pins holds the
+// digests that containers of a tag are pinned to (nil = none).
+func (c *Checker) Check(ctx context.Context, repository string, tags []string, pins map[string][]string) map[string]Result {
 	out := make(map[string]Result, len(tags))
 	all := func(r Result) map[string]Result {
 		for _, t := range tags {
@@ -210,6 +214,20 @@ func (c *Checker) Check(ctx context.Context, repository string, tags []string) m
 		if !r.Listed {
 			r.Error = listErr
 		}
+		if slices.ContainsFunc(pins[tag], func(p string) bool { return p != r.Digest }) {
+			var err error
+			if r.Platforms, err = c.platforms(ctx, repo, desc); err != nil {
+				if ctx.Err() != nil {
+					break
+				}
+				o, msg := classify(err)
+				r.Error = "could not compare the pinned build: " + msg
+				if o == RateLimited {
+					out[tag] = r
+					return all(Result{Outcome: o, Error: msg})
+				}
+			}
+		}
 		r.Newest, r.NewestInMajor = Newer(tag, list)
 		if err := c.settle(ctx, repo, tag, list, &r); err != nil {
 			if ctx.Err() != nil {
@@ -222,6 +240,29 @@ func (c *Checker) Check(ctx context.Context, repository string, tags []string) m
 		out[tag] = r
 	}
 	return out
+}
+
+// platforms lists the digest of desc and, for a multi-platform image, those of
+// its builds. A container may be pinned to one of these, which never equals
+// the digest of the tag although it is the same release.
+func (c *Checker) platforms(ctx context.Context, repo name.Repository, desc *v1.Descriptor) (string, error) {
+	all := []string{desc.Digest.String()}
+	if desc.MediaType.IsIndex() {
+		ctx, cancel := context.WithTimeout(ctx, c.timeout)
+		defer cancel()
+		idx, err := remote.Index(repo.Digest(all[0]), append(slices.Clone(c.opts), remote.WithContext(ctx))...)
+		if err != nil {
+			return "", err
+		}
+		m, err := idx.IndexManifest()
+		if err != nil {
+			return "", err
+		}
+		for _, d := range m.Manifests {
+			all = append(all, d.Digest.String())
+		}
+	}
+	return strings.Join(all, ","), nil
 }
 
 // classify turns a registry error into an outcome and a short message.

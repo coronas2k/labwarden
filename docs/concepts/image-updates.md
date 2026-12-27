@@ -6,7 +6,7 @@ The **Images** page tracks every running Docker container's image across your fl
 
 Docker agents report the running containers of their host: name, image reference, image ID, digests and build date. The server then checks each eligible image in its registry:
 
-1. **Newer build on the same tag:** Sends a lightweight `HEAD` request to compare the registry's current digest for the running tag against the running image's digest. Docker Hub does not count `HEAD` requests against pull rate limits.
+1. **Newer build on the same tag:** Sends a lightweight `HEAD` request to compare the registry's current digest for the running tag against the running image's digest. Docker Hub does not count `HEAD` requests against pull rate limits. An image pinned as `name:tag@sha256:…` is compared too. When its digest is not the tag's, LabWarden also reads which platform builds the tag holds, because a pin to one of those is up to date. This read counts as a pull.
 2. **Newer version tag:** Fetches the repository's tag list once to detect newer semantic versions both within the same major release and across major releases.
 3. **Build date, when the version is the same:** Tags such as `4.0.20-ls4` and `4.0.20-ls329` differ only in a build counter, and some projects start that counter again. When a tag looks newer only because of such a number, LabWarden reads the build dates of the running tag and of a few of the others. A build more than a day older is not offered. Docker Hub counts these reads as pulls, so LabWarden makes them only in this case.
 
@@ -16,11 +16,11 @@ Docker agents report the running containers of their host: name, image reference
 |---|---|
 | `current` | Running digest matches upstream and no newer version tag was detected. After a project starts its build counter again, an image from the old count can show this until the next version |
 | `outdated` | Upstream tag points to a newer build or a newer version tag is available |
-| `pinned` | Container is pinned by explicit `@sha256:…` digest |
+| `pinned` | Container is pinned by `@sha256:…` digest without a tag, so there is nothing to compare it with |
 | `local` | Image has no registry digest (for example, built locally on the classic image store) |
-| `unchecked` | Registry checks are off, not yet run, or the registry is not on the allowlist |
+| `unchecked` | Registry checks are off, not yet run, the registry is not on the allowlist, or a pinned digest differs from its tag and has not been compared yet |
 | `not_found` | Tag or repository was not found upstream (e.g. removed or private without credentials) |
-| `error` | Upstream check failed (network error, rate limit, auth failure), or a tag looks newer but its build date could not confirm it |
+| `error` | Upstream check failed (network error, rate limit, auth failure), a pinned digest could not be compared with its tag, or a tag looks newer but its build date could not confirm it |
 
 ### What this means on the Patch page
 
