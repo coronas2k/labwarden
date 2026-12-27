@@ -53,6 +53,7 @@ Project rules for coding agents. `CLAUDE.md` holds the same rules. Change both f
 | Documentation site (VitePress, published to GitHub Pages by `.github/workflows/docs.yml`) | `docs/`, `scripts/docs.sh` |
 | Logo masters, guidelines, generator scripts (dashboard copies in `web/public/` and `web/src/assets/brand/`) | `docs/brand/` |
 | Release: release PRs and tags (release-please), then multi-arch (amd64 + arm64) images to GHCR, release notes and the pin PR | `.github/workflows/release-please.yml`, `release-please-config.json`, `.github/workflows/release.yml` |
+| Images of a `main` commit without a release (run by hand, tag `main-<commit>`) | `.github/workflows/publish-main-image.yml` |
 | Weekly dependency-update PRs (reviewed, never auto-merged) | `.github/dependabot.yml` |
 | CI: the `scripts/test.sh` sections, Compose and toolchain pin checks, image builds; conventional PR-title check | `.github/workflows/ci.yml`, `.github/workflows/pr-title.yml` |
 
