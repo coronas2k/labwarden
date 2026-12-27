@@ -257,3 +257,38 @@ func TestDigestSummaryGroups(t *testing.T) {
 		t.Fatalf("unknown group: %+v", none)
 	}
 }
+
+func TestRoutePendingAlertsBigBacklog(t *testing.T) {
+	ctx := t.Context()
+	s := openTest(t)
+	res, err := s.IngestReport(ctx, IngestMeta{Host: "vm-1"}, fixture(t, "app-dir.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	const total = 2*routeBatch + 10
+	if _, err := s.w.ExecContext(ctx, `DELETE FROM notify_pending`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.w.ExecContext(ctx, `WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i < ?)
+		INSERT INTO notify_pending(host_id, host, target_id, target, kind, vuln_id, severity, pkg_name, pkg_version, created_at)
+		SELECT ?, 'vm-1', ?, '/', 'scan', 'CVE-' || i, 'High', 'pkg', '1', '2026-01-01T00:00:00Z' FROM n`,
+		total, res.HostID, res.TargetID); err != nil {
+		t.Fatal(err)
+	}
+	// One batch is bounded and moves its alerts to every channel.
+	if n, err := s.routeBatch(ctx, `[0,7]`); err != nil || n != routeBatch {
+		t.Fatalf("batch = %d, %v; want %d", n, err, routeBatch)
+	}
+	if err := s.RoutePendingAlerts(ctx, []int64{0, 7}); err != nil {
+		t.Fatal(err)
+	}
+	var left, zero, seven int
+	if err := s.r.QueryRowContext(ctx, `SELECT (SELECT COUNT(*) FROM notify_pending),
+		(SELECT COUNT(DISTINCT vuln_id) FROM notify_chan_pending WHERE channel_id = 0),
+		(SELECT COUNT(*) FROM notify_chan_pending WHERE channel_id = 7)`).Scan(&left, &zero, &seven); err != nil {
+		t.Fatal(err)
+	}
+	if left != 0 || zero != total || seven != total {
+		t.Fatalf("outbox %d, channels %d and %d; want 0, %d, %d", left, zero, seven, total, total)
+	}
+}

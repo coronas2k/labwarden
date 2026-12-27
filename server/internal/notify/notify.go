@@ -448,6 +448,15 @@ func (n *Notifier) checkChannel(ctx context.Context, ch Channel, hosts []store.H
 	if err != nil {
 		return 0, err
 	}
+	// Forget recovered hosts before sending anything: a receiver that times out
+	// ends the check early, and their next outage must still alert.
+	for _, h := range hosts {
+		if h.Status == "ok" && hostStates[h.Name] != "" && ch.wantsGroup(h.Group) {
+			if err := n.st.DeleteOpState(ctx, ch.ID, "host", h.Name); err != nil {
+				return 0, err
+			}
+		}
+	}
 	for _, h := range hosts {
 		if !ch.wantsGroup(h.Group) {
 			continue
@@ -474,12 +483,6 @@ func (n *Notifier) checkChannel(ctx context.Context, ch Channel, hosts []store.H
 				return sent, err
 			}
 			sent++
-		default: // ok again: reset so the next outage alerts
-			if prev != "" {
-				if err := n.st.DeleteOpState(ctx, ch.ID, "host", h.Name); err != nil {
-					return sent, err
-				}
-			}
 		}
 	}
 	imgs, err := n.st.OutdatedVulnerableImages(ctx, ch.Groups)

@@ -244,3 +244,30 @@ func TestRedirectsAreNotFollowed(t *testing.T) {
 	}
 	want(t, h, 0)
 }
+
+// A receiver that times out on one host must not hide that another recovered.
+func TestTimeoutStillForgetsRecoveredHosts(t *testing.T) {
+	release := make(chan struct{})
+	hang := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { <-release }))
+	t.Cleanup(hang.Close)
+	t.Cleanup(func() { close(release) })
+	n, st := setup(t, Config{URL: hang.URL, Operational: true})
+	n.client.Timeout = 100 * time.Millisecond
+	ctx := t.Context()
+	// vm-b was reported as failing and is fine now; vm-a and vm-c fail, so one
+	// of them times out before vm-b whatever the order.
+	for host, status := range map[string]string{"vm-a": "error", "vm-b": "ok", "vm-c": "error"} {
+		if _, err := st.CompleteRun(ctx, store.IngestMeta{Host: host}, status, nil); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := st.SetOpState(ctx, EnvChannel, "host", "vm-b", "failing"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := n.CheckOperational(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if state, ok, err := st.GetOpState(ctx, EnvChannel, "host", "vm-b"); err != nil || ok {
+		t.Fatalf("vm-b is still recorded as %q, %v", state, err)
+	}
+}

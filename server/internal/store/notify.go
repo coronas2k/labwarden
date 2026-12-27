@@ -40,35 +40,56 @@ type PendingAlert struct {
 	CreatedAt  string
 }
 
-// RoutePendingAlerts moves the outbox into the queue of every given channel, in
-// one transaction: a crash leaves each alert either in the outbox or queued on
-// all of them. Alerts queued for a channel not listed are dropped, and without
-// channels the outbox is just emptied.
+// routeBatch bounds one routing transaction, so a big backlog does not keep
+// scans waiting for the only write connection.
+const routeBatch = 5000
+
+// RoutePendingAlerts moves the outbox into the queue of every given channel. A
+// crash leaves each alert either in the outbox or queued on all of them. Alerts
+// queued for a channel not listed are dropped, and without channels the outbox
+// is just emptied.
 func (s *Store) RoutePendingAlerts(ctx context.Context, channels []int64) error {
 	raw, err := json.Marshal(append([]int64{}, channels...)) // never null
 	if err != nil {
 		return err
 	}
-	tx, err := s.w.BeginTx(ctx, nil)
-	if err != nil {
+	if _, err := s.w.ExecContext(ctx, `DELETE FROM notify_chan_pending
+		WHERE channel_id NOT IN (SELECT value FROM json_each(?))`, string(raw)); err != nil {
 		return err
 	}
+	for {
+		n, err := s.routeBatch(ctx, string(raw))
+		if err != nil || n < routeBatch {
+			return err
+		}
+	}
+}
+
+// routeBatch routes the oldest alerts of the outbox in one transaction and
+// returns how many there were.
+func (s *Store) routeBatch(ctx context.Context, channels string) (int, error) {
+	tx, err := s.w.BeginTx(ctx, nil)
+	if err != nil {
+		return 0, err
+	}
 	defer tx.Rollback()
+	var n int
+	var last int64
+	if err := tx.QueryRowContext(ctx, `SELECT COUNT(*), COALESCE(MAX(id),0) FROM (SELECT id FROM notify_pending ORDER BY id LIMIT ?)`,
+		routeBatch).Scan(&n, &last); err != nil || n == 0 {
+		return 0, err
+	}
 	if _, err := tx.ExecContext(ctx, `INSERT INTO notify_chan_pending(channel_id, host_id, host, target_id, target, kind,
 			vuln_id, severity, kev, pkg_name, pkg_version, fix_state, fix_versions, attempts, created_at)
 		SELECT c.value, p.host_id, p.host, p.target_id, p.target, p.kind,
 			p.vuln_id, p.severity, p.kev, p.pkg_name, p.pkg_version, p.fix_state, p.fix_versions, p.attempts, p.created_at
-		FROM notify_pending p CROSS JOIN json_each(?) c ORDER BY p.id`, string(raw)); err != nil {
-		return err
+		FROM notify_pending p CROSS JOIN json_each(?) c WHERE p.id <= ? ORDER BY p.id`, channels, last); err != nil {
+		return 0, err
 	}
-	if _, err := tx.ExecContext(ctx, `DELETE FROM notify_pending`); err != nil {
-		return err
+	if _, err := tx.ExecContext(ctx, `DELETE FROM notify_pending WHERE id <= ?`, last); err != nil {
+		return 0, err
 	}
-	if _, err := tx.ExecContext(ctx, `DELETE FROM notify_chan_pending
-		WHERE channel_id NOT IN (SELECT value FROM json_each(?))`, string(raw)); err != nil {
-		return err
-	}
-	return tx.Commit()
+	return n, tx.Commit()
 }
 
 // ListPendingAlerts returns the oldest alerts queued for a channel, up to limit.
