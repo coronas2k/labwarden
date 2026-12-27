@@ -110,14 +110,15 @@ func (c *patchContext) offer(f *patchRawFinding) patchOffer {
 	// rpm reports an epoch of 0 that the SBOM leaves out.
 	epochless := func(v string) string { return strings.TrimPrefix(v, "0:") }
 	var o patchOffer
-	known, update := false, "" // update is a newer build of another publisher
-	unsure := false            // a newer build whose source version nobody told
+	known := false
+	var update RepoPackage // a newer build of another publisher
+	unsure := false        // a newer build whose source version nobody told
 	for _, p := range h.packages[f.pkgName] {
 		if epochless(p.Version) == epochless(f.pkgVersion) {
 			known = true
 			o.origin, o.held = p.Origin, p.Held
 			if p.Origin != "" && p.Candidate != "" {
-				update = p.Candidate
+				update = p
 			}
 		}
 		to, source := p.Candidate, p.Source
@@ -142,7 +143,7 @@ func (c *patchContext) offer(f *patchRawFinding) patchOffer {
 	case o.origin != "":
 		// Comparing another publisher's version with the distribution's fix
 		// proves nothing either way, but the update is there.
-		o.state, o.to = offerUnknown, update
+		o.state, o.to, o.source = offerUnknown, update.Candidate, update.Source
 	case o.state == offerUnknown && h.recent && !unsure:
 		o.state = offerMissing
 	}

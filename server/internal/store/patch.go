@@ -413,11 +413,6 @@ func patchTitleOf(description, fallback string) string {
 	return cut + "…"
 }
 
-// hasSeveral reports whether vs holds different versions.
-func hasSeveral(vs []string) bool {
-	return slices.ContainsFunc(vs, func(v string) bool { return v != vs[0] })
-}
-
 func severalVersions(vs []string) string {
 	seen := make(map[string]struct{}, len(vs))
 	var first string
@@ -1289,9 +1284,9 @@ func (s *Store) computePatchSnapshot(ctx context.Context) (*patchSnapshot, error
 					insts[i] = patchTrimEpoch(p.Installed)
 					tos[i] = patchTrimEpoch(p.To)
 				}
-				if kind == "os" && (hasSeveral(insts) || hasSeveral(tos)) {
-					// The fix is named after the source package. Its libraries
-					// can have numbers of their own, so show its version.
+				if kind == "os" {
+					// The fix is named after the source package, so show its
+					// version: a library can have a number of its own.
 					insts, tos = insts[:0], tos[:0]
 					for _, it := range grouped {
 						for _, p := range it.pieces {

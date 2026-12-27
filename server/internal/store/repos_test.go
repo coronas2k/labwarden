@@ -211,7 +211,8 @@ func TestOfferUsesSourceVersion(t *testing.T) {
 	}
 }
 
-// The samba upgrade includes its libraries, and is still called by samba's version.
+// The samba upgrade includes its libraries, and is still called by samba's
+// version, also when a library is all there is to upgrade.
 func TestPatchKeepsSourceVersionInTitle(t *testing.T) {
 	ctx := t.Context()
 	st := openTest(t)
@@ -255,5 +256,14 @@ func TestPatchKeepsSourceVersionInTitle(t *testing.T) {
 	}
 	if to["libldb2"] != "2:2.11.0-u3" || to["samba-libs"] != "2:4.22.11-0u3" {
 		t.Errorf("pieces upgrade to %v, want the versions apt installs", to)
+	}
+
+	exec(`DELETE FROM findings WHERE pkg_name = 'samba-libs'`)
+	st.bumpGen()
+	if p, err = st.Patch(ctx, 0, ""); err != nil || len(p.Fixes) != 1 {
+		t.Fatalf("only libldb2: %v, %v", p, err)
+	}
+	if x := p.Fixes[0]; x.From != "4.22.11-0u1" || x.To != "4.22.11-0u3" {
+		t.Errorf("only libldb2: %s > %s, want samba's versions", x.From, x.To)
 	}
 }
