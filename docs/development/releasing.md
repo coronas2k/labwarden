@@ -29,6 +29,22 @@ When unsure between `feat` and `fix`, choose `fix`. To fix a merged PR's release
    - `README.md`, `docs/setup/agent-docker.md`, and `web/src/lib/agent.ts` (agent image)
    - Review and merge this PR like any other PR.
 
+## Publish images without a release
+
+To run what is on `main` before the next release, publish its images by hand (`.github/workflows/publish-main-image.yml`): **Actions → publish-main-image → Run workflow**, or
+
+```bash
+gh workflow run publish-main-image.yml                    # newest commit of main
+gh workflow run publish-main-image.yml -f commit=<sha>    # an older commit of main
+```
+
+- It pushes `ghcr.io/coronas2k/labwarden:main-<commit>` and `ghcr.io/coronas2k/labwarden-agent:main-<commit>` (first 8 digits of the commit), multi-arch and with signed provenance like a release. The dashboard's agent snippets name that agent image.
+- The run's summary page lists both `tag@sha256:<index-digest>` references to copy into a Compose file.
+- `latest`, version tags, the changelog, the release PR and the pins do not change.
+- It refuses a commit that is not on `main` or whose `ci` run on `main` has not passed.
+- Publishing the same commit again moves its tag to the new build, so pin the digest.
+- The images are public. They can hold database migrations that an older version cannot read: back up before upgrading, as for a release.
+
 ## Manual tag (fallback)
 
 Use this only if release-please is broken. The release workflow builds what the tag holds and does not set the agent version.
