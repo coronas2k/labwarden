@@ -20,7 +20,7 @@ type fakeChecker struct {
 	calls []string
 }
 
-func (f *fakeChecker) Check(_ context.Context, repo string, tags []string) map[string]registry.Result {
+func (f *fakeChecker) Check(_ context.Context, repo string, tags []string, _ map[string][]string) map[string]registry.Result {
 	f.mu.Lock()
 	f.calls = append(f.calls, repo+":"+strings.Join(tags, ","))
 	f.mu.Unlock()
@@ -58,8 +58,8 @@ type stalling struct {
 	timeout context.CancelFunc
 }
 
-func (f *stalling) Check(ctx context.Context, repo string, tags []string) map[string]registry.Result {
-	out := f.fakeChecker.Check(ctx, repo, tags[:1])
+func (f *stalling) Check(ctx context.Context, repo string, tags []string, pins map[string][]string) map[string]registry.Result {
+	out := f.fakeChecker.Check(ctx, repo, tags[:1], pins)
 	f.timeout()
 	return out
 }

@@ -410,7 +410,7 @@ func TestOperationalOutdatedVulnerableImage(t *testing.T) {
 	}
 	_, b := wait(t, h)
 	want(t, h, 0)
-	if !strings.Contains(string(b), "nginx") {
+	if !strings.Contains(string(b), "nginx") || !strings.Contains(string(b), "a rebuild upstream") {
 		t.Fatalf("image alert: %s", b)
 	}
 	if sent, _ := n.CheckOperational(ctx); sent != 0 {
@@ -424,6 +424,18 @@ func TestOperationalOutdatedVulnerableImage(t *testing.T) {
 		t.Fatalf("new upstream digest: sent %d, want 1", sent)
 	}
 	want(t, h, 1)
+
+	// Only a newer tag: the running tag itself was not rebuilt.
+	up.Digest, up.Newest = "sha256:old", "1.27"
+	if err := st.SaveImageCheck(ctx, "docker.io/library/nginx", "1.25", up); err != nil {
+		t.Fatal(err)
+	}
+	if sent, _ := n.CheckOperational(ctx); sent != 1 {
+		t.Fatalf("newer tag: sent %d, want 1", sent)
+	}
+	if _, b := wait(t, h); !strings.Contains(string(b), "a newer tag 1.27") || strings.Contains(string(b), "rebuild") {
+		t.Fatalf("newer tag alert: %s", b)
+	}
 }
 
 func TestDBFailureAlertsOnceUntilCleared(t *testing.T) {

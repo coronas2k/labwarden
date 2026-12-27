@@ -194,5 +194,11 @@ describe("model helpers and runbook generation", () => {
     expect(plan[0].lines).toContain("sudo apt-get update")
     expect(plan[0].lines.some((l) => l.includes("sudo apt-get install --only-upgrade libssl3"))).toBe(true)
     expect(plan[0].lines).toContain("docker compose pull")
+
+    // Rebuilt under the same tag: pull alone does nothing for a pinned image.
+    const rebuilt = { ...IMAGE, newest_tag: "", newest_in_major: "", drift: true, upstream_digest: "sha256:new" }
+    const lines = (image: typeof IMAGE) => patchRunbook([{ ...imgFix, image_key: imageKey(image), to: "Newer build" }], new Map([[1, HOST]]), new Map([[imageKey(image), image]]))[0].lines.join("\n")
+    expect(lines({ ...rebuilt, pinned_digest: "sha256:old" })).toContain("set image: nginx:1.25@sha256:new")
+    expect(lines(rebuilt)).not.toContain("@sha256")
   })
 })

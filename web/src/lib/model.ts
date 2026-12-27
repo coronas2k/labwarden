@@ -19,7 +19,7 @@ export const IMAGE_STATUS: Record<ImageStatus, { label: string; help: string }> 
   error: { label: "Check failed", help: "The registry gave no full answer. The next check tries again" },
   not_found: { label: "Not in its registry", help: "The registry does not know this image, or it needs credentials" },
   unchecked: { label: "Not compared yet", help: "Its registry has not been asked, or is not on the server's list" },
-  pinned: { label: "Pinned to one build", help: "Started from a digest, so it stays on exactly that build" },
+  pinned: { label: "Pinned to one build", help: "Started from a digest without a tag, so there is nothing to compare it with" },
   current: { label: "Up to date", help: "You run the newest build of this tag, and there is no newer version" },
 }
 

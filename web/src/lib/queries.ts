@@ -229,7 +229,9 @@ export function patchLinesFor(fix: ChosenPatchFix, item: PatchItem, image?: Imag
       return [remark(`Rebuild ${imgName}:${imgTag} on a current base image, then recreate its containers.`)]
     }
     return [
-      ref ? remark(`In the Compose file set image: ${ref}`) : remark(`${imgName}:${imgTag} has a newer build under the same tag.`),
+      ref ? remark(`In the Compose file set image: ${ref}`)
+        : i?.pinned_digest && i.drift ? remark(`${imgName}:${imgTag} has a newer build. In the Compose file set image: ${imgName}:${imgTag}@${i.upstream_digest}`)
+        : remark(`${imgName}:${imgTag} has a newer build under the same tag.`),
       remark(`Then, in the Compose folder of ${containers || imgName}:`),
       "docker compose pull",
       "docker compose up -d",

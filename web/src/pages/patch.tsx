@@ -230,7 +230,7 @@ function chosenView({ fixes, hostById, imageByKey, left, maybe, total, still, on
 }
 
 const uncheckedNext = (b: PatchBlock, checksOff: boolean) => {
-  if (b.image_status === "pinned") return "This container is pinned to one build by digest, so LabWarden does not look for a newer one. Look up a newer build yourself and change the digest."
+  if (b.image_status === "pinned") return "This container is pinned to one build by digest and names no tag, so LabWarden has nothing to compare it with. Look up a newer build yourself and change the digest."
   if (checksOff) return "Image checks are off, so LabWarden does not know whether a newer image exists. Set LABWARDEN_IMAGE_CHECK=true on the server to turn them on, or look in the registry yourself."
   if (!b.image_status) return "Containers use this image under several references, and none of them could be compared with a newer one, each for its own reason. The Images page shows the state of each."
   return `LabWarden does not know whether a newer image exists. ${IMAGE_STATUS[b.image_status].help}. The Images page shows the state of each check.`

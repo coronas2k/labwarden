@@ -671,4 +671,9 @@ CREATE INDEX sbom_packages_owned ON sbom_packages(sha256) WHERE owner <> '';
 ALTER TABLE sbom_package_sets ADD COLUMN stale INTEGER NOT NULL DEFAULT 0;
 UPDATE sbom_package_sets SET stale = 1;
 `,
+	// 21: the digest of a tag with those of its platforms ('' = not read), to
+	// tell a pin to one platform from a pin to an older build.
+	`
+ALTER TABLE image_upstream ADD COLUMN platforms TEXT NOT NULL DEFAULT '';
+`,
 }

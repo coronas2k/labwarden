@@ -95,7 +95,7 @@ func TestCheckBuildCounterRestart(t *testing.T) {
 			for tag, d := range c.tags {
 				pushBuilt(t, host, tag, day(d))
 			}
-			r := checker(t, Options{Registries: []string{host}}).Check(context.Background(), host+"/team/app", []string{c.running})[c.running]
+			r := checker(t, Options{Registries: []string{host}}).Check(context.Background(), host+"/team/app", []string{c.running}, nil)[c.running]
 			if r.Newest != c.newest || r.NewestInMajor != c.inMajor || !r.Listed || r.Unconfirmed || r.Error != "" {
 				t.Errorf("got %+v, want %q, %q", r, c.newest, c.inMajor)
 			}
@@ -109,7 +109,7 @@ func TestCheckBuildDateUnknown(t *testing.T) {
 	pushBuilt(t, host, "1.0-r1", day("2026-01-01"))
 	pushBuilt(t, host, "1.0-r2", day("1980-01-01"))
 	check := func() Result {
-		return checker(t, Options{Registries: []string{host}}).Check(context.Background(), host+"/team/app", []string{"1.0-r1"})["1.0-r1"]
+		return checker(t, Options{Registries: []string{host}}).Check(context.Background(), host+"/team/app", []string{"1.0-r1"}, nil)["1.0-r1"]
 	}
 	r := check()
 	if r.Outcome != OK || r.Digest == "" || r.Newest != "" || r.NewestInMajor != "" || r.Listed || !r.Unconfirmed ||
@@ -147,7 +147,9 @@ func TestCheckReadsFewBuildDates(t *testing.T) {
 		pushBuilt(t, host, fmt.Sprintf("1.0-ls%d", i), day("2026-01-01"))
 	}
 	c := checker(t, Options{Registries: []string{host}})
-	check := func(tag string) Result { return c.Check(context.Background(), host+"/team/app", []string{tag})[tag] }
+	check := func(tag string) Result {
+		return c.Check(context.Background(), host+"/team/app", []string{tag}, nil)[tag]
+	}
 	gets.Store(0)
 	if r := check("1.0"); r.Newest != "1.1" || gets.Load() != 0 {
 		t.Errorf("plain version: %+v, %d manifest reads", r, gets.Load())
@@ -156,7 +158,7 @@ func TestCheckReadsFewBuildDates(t *testing.T) {
 		t.Errorf("64 older builds: %+v, %d manifest reads", r, gets.Load())
 	}
 	limited.Store(true)
-	got := c.Check(context.Background(), host+"/team/app", []string{"1.0-ls1", "1.1"})
+	got := c.Check(context.Background(), host+"/team/app", []string{"1.0-ls1", "1.1"}, nil)
 	if r := got["1.0-ls1"]; r.Outcome != OK || r.Newest != "" || !r.Unconfirmed || !strings.HasSuffix(r.Error, ": rate limited by the registry") {
 		t.Errorf("rate limited while reading dates: %+v", r)
 	}
@@ -223,7 +225,7 @@ func TestGuardDownloadHosts(t *testing.T) {
 				t.Errorf("%s %s: %v", r.method, r.url, err)
 			}
 		}
-		if got := c.Check(context.Background(), host+"/team/app", []string{"1.0"})["1.0"]; got.Outcome != NotAllowed {
+		if got := c.Check(context.Background(), host+"/team/app", []string{"1.0"}, nil)["1.0"]; got.Outcome != NotAllowed {
 			t.Errorf("%s as a registry: %+v", host, got)
 		}
 	}

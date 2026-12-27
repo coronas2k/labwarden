@@ -14,7 +14,7 @@ import (
 
 // ImageChecker asks registries about running images (*registry.Checker).
 type ImageChecker interface {
-	Check(ctx context.Context, repository string, tags []string) map[string]registry.Result
+	Check(ctx context.Context, repository string, tags []string, pins map[string][]string) map[string]registry.Result
 	Registries() []string
 	Credentials() []string
 }
@@ -49,7 +49,7 @@ type imageCheckWorker struct {
 }
 
 // A repository makes one tag list call and one HEAD per running tag, plus a
-// few reads of build dates when a tag needs them, each limited to 20 s.
+// few reads of build dates or platforms when a tag needs them, each limited to 20 s.
 func (w *imageCheckWorker) Timeout(*river.Job[ImageCheckArgs]) time.Duration { return 10 * time.Minute }
 
 func (w *imageCheckWorker) Work(ctx context.Context, job *river.Job[ImageCheckArgs]) error {
@@ -62,9 +62,13 @@ func (w *imageCheckWorker) Work(ctx context.Context, job *river.Job[ImageCheckAr
 	if err != nil || len(tags) == 0 {
 		return err // nothing runs it any more
 	}
+	pins, err := w.q.st.ImagePins(ctx, repo)
+	if err != nil {
+		return err
+	}
 	// Registry trouble is recorded per tag, not retried: the next sweep
 	// tries again, which is what a rate limit wants.
-	results := c.Check(ctx, repo, tags)
+	results := c.Check(ctx, repo, tags, pins)
 	// A job that ran out of time still saves the tags it got an answer for;
 	// the others stay due and wait for the next sweep instead of a retry
 	// that would ask the same slow registry again.

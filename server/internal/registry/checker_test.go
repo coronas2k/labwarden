@@ -81,7 +81,7 @@ func TestCheckDigestAndNewerTags(t *testing.T) {
 	latest := push(t, host, "team/app", "latest")
 
 	c := checker(t, Options{Registries: []string{host}})
-	got := c.Check(context.Background(), host+"/team/app", []string{"1.0.0", "latest"})
+	got := c.Check(context.Background(), host+"/team/app", []string{"1.0.0", "latest"}, nil)
 	want := map[string]Result{
 		"1.0.0":  {Digest: running, Newest: "2.0.0", NewestInMajor: "1.1.0", Listed: true, Outcome: OK},
 		"latest": {Digest: latest, Listed: true, Outcome: OK},
@@ -94,8 +94,73 @@ func TestCheckDigestAndNewerTags(t *testing.T) {
 
 	// The tag is pushed again: the upstream digest moves on.
 	rebuilt := push(t, host, "team/app", "1.0.0")
-	if got := c.Check(context.Background(), host+"/team/app", []string{"1.0.0"}); got["1.0.0"].Digest != rebuilt || rebuilt == running {
+	if got := c.Check(context.Background(), host+"/team/app", []string{"1.0.0"}, nil); got["1.0.0"].Digest != rebuilt || rebuilt == running {
 		t.Errorf("after re-push: got %+v, want digest %s", got["1.0.0"], rebuilt)
+	}
+}
+
+// The platforms of a tag are read only for a pin that differs from it, and
+// they tell a pin to one platform from a pin to an older build.
+func TestCheckPins(t *testing.T) {
+	var gets atomic.Int32
+	fail := atomic.Bool{}
+	host := testRegistry(t, func(h http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.Method == http.MethodGet && strings.Contains(r.URL.Path, "/manifests/") {
+				gets.Add(1)
+				if fail.Load() {
+					http.Error(w, "no", http.StatusTooManyRequests)
+					return
+				}
+			}
+			h.ServeHTTP(w, r)
+		})
+	})
+	idx, err := random.Index(64, 1, 2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ref, err := name.NewTag(host + "/team/app:lts")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := remote.WriteIndex(ref, idx); err != nil {
+		t.Fatal(err)
+	}
+	d, err := idx.Digest()
+	if err != nil {
+		t.Fatal(err)
+	}
+	m, err := idx.IndexManifest()
+	if err != nil {
+		t.Fatal(err)
+	}
+	single := push(t, host, "team/app", "single")
+	old := "sha256:" + strings.Repeat("0", 64)
+	platforms := d.String() + "," + m.Manifests[0].Digest.String() + "," + m.Manifests[1].Digest.String()
+	c := checker(t, Options{Registries: []string{host}})
+	check := func(tag string, pins ...string) Result {
+		gets.Store(0)
+		return c.Check(context.Background(), host+"/team/app", []string{tag}, map[string][]string{tag: pins})[tag]
+	}
+	for _, tc := range []struct {
+		name, tag string
+		pins      []string
+		want      string
+		gets      int32
+	}{
+		{"no pin", "lts", nil, "", 0},
+		{"pin is the tag", "lts", []string{d.String()}, "", 0},
+		{"one pin differs", "lts", []string{d.String(), old}, platforms, 1},
+		{"one platform only", "single", []string{old}, single, 0},
+	} {
+		if r := check(tc.tag, tc.pins...); r.Outcome != OK || r.Platforms != tc.want || r.Error != "" || gets.Load() != tc.gets {
+			t.Errorf("%s: %+v after %d reads, want platforms %q after %d", tc.name, r, gets.Load(), tc.want, tc.gets)
+		}
+	}
+	fail.Store(true)
+	if r := check("lts", old); r.Outcome != OK || r.Digest != d.String() || r.Platforms != "" || !strings.HasSuffix(r.Error, ": rate limited by the registry") {
+		t.Errorf("rate limited: %+v", r)
 	}
 }
 
@@ -114,7 +179,7 @@ func TestCheckTagListFails(t *testing.T) {
 	running := push(t, host, "team/app", "1.0.0")
 	push(t, host, "team/app", "latest")
 
-	got := checker(t, Options{Registries: []string{host}}).Check(context.Background(), host+"/team/app", []string{"1.0.0", "latest"})
+	got := checker(t, Options{Registries: []string{host}}).Check(context.Background(), host+"/team/app", []string{"1.0.0", "latest"}, nil)
 	if r := got["1.0.0"]; r.Outcome != OK || r.Digest != running || r.Listed || !strings.HasPrefix(r.Error, "could not list tags: ") {
 		t.Errorf("1.0.0: %+v", r)
 	}
@@ -144,11 +209,11 @@ func TestCheckStopsWhenContextEnds(t *testing.T) {
 	push(t, host, "team/app", "1.2.0")
 	armed.Store(true)
 
-	got := checker(t, Options{Registries: []string{host}}).Check(ctx, host+"/team/app", []string{"1.0.0", "1.1.0", "1.2.0"})
+	got := checker(t, Options{Registries: []string{host}}).Check(ctx, host+"/team/app", []string{"1.0.0", "1.1.0", "1.2.0"}, nil)
 	if len(got) != 1 || got["1.0.0"].Outcome != OK || got["1.0.0"].Digest != first {
 		t.Errorf("got %+v, want only 1.0.0", got)
 	}
-	if got := checker(t, Options{Registries: []string{host}}).Check(ctx, host+"/team/app", []string{"1.0.0"}); len(got) != 0 {
+	if got := checker(t, Options{Registries: []string{host}}).Check(ctx, host+"/team/app", []string{"1.0.0"}, nil); len(got) != 0 {
 		t.Errorf("ended context: %+v", got)
 	}
 }
@@ -157,11 +222,11 @@ func TestCheckNotFound(t *testing.T) {
 	host := testRegistry(t, nil)
 	push(t, host, "team/app", "1.0.0")
 	c := checker(t, Options{Registries: []string{host}})
-	got := c.Check(context.Background(), host+"/team/app", []string{"9.9.9"})
+	got := c.Check(context.Background(), host+"/team/app", []string{"9.9.9"}, nil)
 	if got["9.9.9"].Outcome != NotFound {
 		t.Errorf("unknown tag: %+v", got["9.9.9"])
 	}
-	got = c.Check(context.Background(), host+"/team/nope", []string{"1.0.0", "latest"})
+	got = c.Check(context.Background(), host+"/team/nope", []string{"1.0.0", "latest"}, nil)
 	if got["1.0.0"].Outcome != NotFound || got["latest"].Outcome != NotFound {
 		t.Errorf("unknown repository: %+v", got)
 	}
@@ -183,7 +248,7 @@ func TestCheckNeverContactsDisallowedRegistry(t *testing.T) {
 	host := strings.TrimPrefix(srv.URL, "http://")
 
 	c := checker(t, Options{})
-	got := c.Check(context.Background(), host+"/team/app", []string{"1.0.0"})
+	got := c.Check(context.Background(), host+"/team/app", []string{"1.0.0"}, nil)
 	if got["1.0.0"].Outcome != NotAllowed {
 		t.Errorf("got %+v", got["1.0.0"])
 	}
@@ -203,7 +268,7 @@ func TestCheckRefusesRedirectToDisallowedHost(t *testing.T) {
 	host := strings.TrimPrefix(front.URL, "http://")
 
 	c := checker(t, Options{Registries: []string{host}})
-	got := c.Check(context.Background(), host+"/team/app", []string{"1.0.0"})
+	got := c.Check(context.Background(), host+"/team/app", []string{"1.0.0"}, nil)
 	if o := got["1.0.0"].Outcome; o == OK {
 		t.Errorf("got %+v", got["1.0.0"])
 	}
@@ -230,7 +295,7 @@ func TestCheckStopsAtRateLimit(t *testing.T) {
 	limited.Store(true)
 
 	c := checker(t, Options{Registries: []string{host}})
-	got := c.Check(context.Background(), host+"/team/app", []string{"1.0.0", "1.1.0"})
+	got := c.Check(context.Background(), host+"/team/app", []string{"1.0.0", "1.1.0"}, nil)
 	for _, tag := range []string{"1.0.0", "1.1.0"} {
 		if got[tag].Outcome != RateLimited {
 			t.Errorf("%s: %+v", tag, got[tag])
@@ -256,7 +321,7 @@ func TestCheckSendsCredentials(t *testing.T) {
 	digest := push(t, host, "team/app", "1.0.0", remote.WithAuth(&authn.Basic{Username: user, Password: pass}))
 
 	anon := checker(t, Options{Registries: []string{host}})
-	if got := anon.Check(context.Background(), host+"/team/app", []string{"1.0.0"}); got["1.0.0"].Outcome != NotFound {
+	if got := anon.Check(context.Background(), host+"/team/app", []string{"1.0.0"}, nil); got["1.0.0"].Outcome != NotFound {
 		t.Errorf("without credentials: %+v", got["1.0.0"])
 	}
 
@@ -265,7 +330,7 @@ func TestCheckSendsCredentials(t *testing.T) {
 	if !c.Allowed(host) {
 		t.Fatal("a registry with credentials should be allowed")
 	}
-	if got := c.Check(context.Background(), host+"/team/app", []string{"1.0.0"}); got["1.0.0"].Digest != digest {
+	if got := c.Check(context.Background(), host+"/team/app", []string{"1.0.0"}, nil); got["1.0.0"].Digest != digest {
 		t.Errorf("with credentials: %+v", got["1.0.0"])
 	}
 }
@@ -340,10 +405,10 @@ func TestCanonicalRegistry(t *testing.T) {
 func TestClassifyNeverLooksLikeAFailureForMissingImages(t *testing.T) {
 	c := checker(t, Options{})
 	// Not allowed is decided before any request.
-	if got := c.Check(context.Background(), "internal.lan/app", []string{"1"}); got["1"].Outcome != NotAllowed {
+	if got := c.Check(context.Background(), "internal.lan/app", []string{"1"}, nil); got["1"].Outcome != NotAllowed {
 		t.Errorf("got %+v", got["1"])
 	}
-	if got := c.Check(context.Background(), "not a name", []string{"1"}); got["1"].Outcome != Failed {
+	if got := c.Check(context.Background(), "not a name", []string{"1"}, nil); got["1"].Outcome != Failed {
 		t.Errorf("got %+v", got["1"])
 	}
 }
