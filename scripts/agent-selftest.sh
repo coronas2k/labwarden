@@ -294,7 +294,7 @@ check "an unknown system and address are sent as empty strings" 0 grep -q '"os":
 rm -rf "$WORK"
 
 # host_repos: what apt, dnf and apk answer (stubs), as the JSON the dashboard gets.
-hr=$(sed -n '/^host_repos() {/,/^}/p;/^newest_age() {/,/^}/p;/^apt_packages() {/,/^}/p;/^repos_json() {/,/^}/p' agent/labwarden-agent.sh)
+hr=$(sed -n '/^host_repos() {/,/^}/p;/^newest_age() {/,/^}/p;/^apt_packages() {/,/^}/p;/^apt_sources() {/,/^}/p;/^repos_json() {/,/^}/p' agent/labwarden-agent.sh)
 WORK=$(mktemp -d)
 eval "$hr"
 apt_json() { apt_packages | repos_json 60; }
@@ -364,6 +364,16 @@ EOT
 apt_want='{"age":60,"packages":[{"name":"base-files","version":"12.4"},{"name":"bash","version":"5.2-1","candidate":"5.2-2"},{"name":"corosync","version":"3.1-pve1","origin":"Prox\"mox"},{"name":"local","version":"1.0"},{"name":"tar","version":"1.34","candidate":"1.35","origin":"bare.example.org","held":true}]}'
 check "apt: candidates, publishers and holds" 0 test "$apt_got" = "$apt_want"
 [ "$apt_got" = "$apt_want" ] || printf 'got  %s\nwant %s\n' "$apt_got" "$apt_want"
+printf '%s\n' 'Package: libldb2' 'Source: samba (2:4.22-u3)' 'Version: 2:2.11-u3' 'Description: Source: (no)' '' \
+	'Package: login' 'Version: 1:4.13' 'Source: shadow' '' 'Package: old' 'Version: 2' >"$WORK/show"
+printf '%s\t%s\t%s\t%s\t%s\n' libldb2 2:2.11-u1 2:2.11-u3 '' '' login 1:4.12 1:4.13 '' held old 1 3 '' '' same 1 '' '' '' >"$WORK/tsv"
+src_got=$(apt_sources "$WORK/show" "$WORK/tsv" | repos_json 60)
+src_want='{"age":60,"packages":[{"name":"libldb2","version":"2:2.11-u1","candidate":"2:2.11-u3","source":"2:4.22-u3"},{"name":"login","version":"1:4.12","candidate":"1:4.13","held":true,"source":"1:4.13"},{"name":"old","version":"1","candidate":"3"},{"name":"same","version":"1"}]}'
+check "apt: source versions of the candidates" 0 test "$src_got" = "$src_want"
+[ "$src_got" = "$src_want" ] || printf 'got  %s\nwant %s\n' "$src_got" "$src_want"
+: >"$WORK/show"
+check "apt: no source versions is no error" 0 sh -c "$hr
+[ \"\$(apt_sources '$WORK/show' '$WORK/tsv' | wc -l)\" -eq 4 ]"
 check "newest_age needs a file" 1 newest_age "$WORK/none"*
 check "newest_age reads the newest file" 0 sh -c "$hr
 touch '$WORK/f'; [ \"\$(newest_age /etc/passwd '$WORK/f')\" -lt 60 ]"

@@ -25,6 +25,7 @@ type RepoPackage struct {
 	Candidate string `json:"candidate,omitempty"` // newer version on offer, if any
 	Origin    string `json:"origin,omitempty"`    // who published it, unless the distribution did
 	Held      bool   `json:"held,omitempty"`
+	Source    string `json:"source,omitempty"` // version of the source package the candidate was built from
 }
 
 // maxListAge is how old a host's package lists may be, in seconds, to say
@@ -86,6 +87,7 @@ func loadHostOffers(ctx context.Context, q *sql.Tx) (map[int64]*hostOffers, erro
 type patchOffer struct {
 	state  offerState
 	to     string // the version that brings the fix, when it is offered
+	source string // the version of the source package it was built from, if told
 	origin string // who published the installed build, unless the distribution did
 	held   bool
 }
@@ -109,6 +111,7 @@ func (c *patchContext) offer(f *patchRawFinding) patchOffer {
 	epochless := func(v string) string { return strings.TrimPrefix(v, "0:") }
 	var o patchOffer
 	known, update := false, "" // update is a newer build of another publisher
+	unsure := false            // a newer build whose source version nobody told
 	for _, p := range h.packages[f.pkgName] {
 		if epochless(p.Version) == epochless(f.pkgVersion) {
 			known = true
@@ -117,13 +120,20 @@ func (c *patchContext) offer(f *patchRawFinding) patchOffer {
 				update = p.Candidate
 			}
 		}
-		to := p.Candidate
+		to, source := p.Candidate, p.Source
 		if to == "" {
-			to = p.Version
+			to, source = p.Version, ""
 		}
 		// Newer than the fix and still a finding: staying on it fixes nothing.
-		if epochless(to) != epochless(f.pkgVersion) && version.Clears(to, f.fixVersions, f.pkgType) {
-			o.state, o.to = offerReady, to
+		if epochless(to) == epochless(f.pkgVersion) {
+			continue
+		}
+		if source == "" && epochless(patchSourceVersion(f)) != epochless(f.pkgVersion) {
+			unsure = true
+			continue
+		}
+		if offerClears(to, source, f) {
+			o.state, o.to, o.source = offerReady, to, source
 		}
 	}
 	switch {
@@ -133,8 +143,26 @@ func (c *patchContext) offer(f *patchRawFinding) patchOffer {
 		// Comparing another publisher's version with the distribution's fix
 		// proves nothing either way, but the update is there.
 		o.state, o.to = offerUnknown, update
-	case o.state == offerUnknown && h.recent:
+	case o.state == offerUnknown && h.recent && !unsure:
 		o.state = offerMissing
 	}
 	return o
+}
+
+// offerClears reports whether a build has the fix. Fixes name versions of the
+// source package, and a binary package can have a number of its own: libldb2
+// 2.11.0 is built from samba 4.22.11. Only the source version counts then.
+func offerClears(to, source string, f *patchRawFinding) bool {
+	if source == "" || f.pkgType == "rpm" && source == patchTrimEpoch(to) {
+		return version.Clears(to, f.fixVersions, f.pkgType)
+	}
+	if f.pkgType != "rpm" {
+		return version.Clears(source, f.fixVersions, f.pkgType)
+	}
+	// The name of a source rpm leaves out the epoch, the fix does not.
+	fixes := version.Alternatives(f.fixVersions)
+	for i := range fixes {
+		fixes[i] = patchTrimEpoch(fixes[i])
+	}
+	return version.Clears(source, strings.Join(fixes, ","), f.pkgType)
 }

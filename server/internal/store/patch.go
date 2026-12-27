@@ -6,6 +6,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"fmt"
+	"net/url"
 	"regexp"
 	"slices"
 	"strings"
@@ -291,6 +292,34 @@ func patchSourceName(purl, pkgName string) string {
 	return pkgName
 }
 
+// patchSourceVersion returns the version of the source package the finding's
+// package was built from. A deb's purl names it only when it differs; an rpm's
+// purl has the source rpm's file name, which leaves out the epoch.
+func patchSourceVersion(f *patchRawFinding) string {
+	_, query, _ := strings.Cut(f.purl, "?")
+	for _, kv := range strings.Split(query, "&") {
+		up, ok := strings.CutPrefix(kv, "upstream=")
+		if !ok {
+			continue
+		}
+		if dec, err := url.PathUnescape(up); err == nil {
+			up = dec
+		}
+		if _, v, ok := strings.Cut(up, "@"); ok && v != "" {
+			return v
+		}
+		for _, ext := range []string{".nosrc.rpm", ".src.rpm"} {
+			if nvr, ok := strings.CutSuffix(up, ext); ok {
+				parts := strings.Split(nvr, "-")
+				if n := len(parts); n > 2 && parts[n-2]+"-"+parts[n-1] != patchTrimEpoch(f.pkgVersion) {
+					return parts[n-2] + "-" + parts[n-1]
+				}
+			}
+		}
+	}
+	return f.pkgVersion
+}
+
 func patchTrimEpoch(v string) string {
 	_, rest := version.SplitEpoch(v)
 	return rest
@@ -382,6 +411,11 @@ func patchTitleOf(description, fallback string) string {
 		cut = cut[:i]
 	}
 	return cut + "…"
+}
+
+// hasSeveral reports whether vs holds different versions.
+func hasSeveral(vs []string) bool {
+	return slices.ContainsFunc(vs, func(v string) bool { return v != vs[0] })
 }
 
 func severalVersions(vs []string) string {
@@ -796,8 +830,9 @@ type patchItemFindings struct {
 }
 
 type patchPieceFindings struct {
-	piece PatchPiece
-	fs    []*patchRawFinding
+	piece    PatchPiece
+	sourceTo string // source version of an offered OS package, if told
+	fs       []*patchRawFinding
 }
 
 // patchItems groups a fix's findings by target, then by installed package, and
@@ -852,7 +887,7 @@ func (c *patchContext) applyOffers(items []patchItemFindings) (unconfirmed bool)
 			for _, f := range p.fs {
 				o := c.offer(f)
 				if o.to != "" {
-					p.piece.To = o.to
+					p.piece.To, p.sourceTo = o.to, o.source
 				}
 				p.piece.Held = p.piece.Held || o.held
 				unconfirmed = unconfirmed || o.state != offerReady
@@ -1254,8 +1289,18 @@ func (s *Store) computePatchSnapshot(ctx context.Context) (*patchSnapshot, error
 					insts[i] = patchTrimEpoch(p.Installed)
 					tos[i] = patchTrimEpoch(p.To)
 				}
-				from = severalVersions(insts)
-				to = severalVersions(tos)
+				if kind == "os" && (hasSeveral(insts) || hasSeveral(tos)) {
+					// The fix is named after the source package. Its libraries
+					// can have numbers of their own, so show its version.
+					insts, tos = insts[:0], tos[:0]
+					for _, it := range grouped {
+						for _, p := range it.pieces {
+							insts = append(insts, patchTrimEpoch(patchSourceVersion(p.fs[0])))
+							tos = append(tos, patchTrimEpoch(cmp.Or(p.sourceTo, p.piece.To)))
+						}
+					}
+				}
+				from, to = severalVersions(insts), severalVersions(tos)
 			}
 		}
 
