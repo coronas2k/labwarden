@@ -215,6 +215,7 @@ func (c *Checker) Check(ctx context.Context, repository string, tags []string) m
 			if ctx.Err() != nil {
 				break
 			}
+			out[tag] = r
 			o, msg := classify(err)
 			return all(Result{Outcome: o, Error: msg})
 		}

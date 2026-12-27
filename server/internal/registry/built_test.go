@@ -83,6 +83,7 @@ func TestCheckBuildCounterRestart(t *testing.T) {
 	}{
 		{"only older builds have higher numbers", v + "4", old, "", ""},
 		{"newer builds in front of the older ones", v + "4", with(map[string]string{v + "5": "2026-11-14", v + "6": "2026-11-21"}), v + "6", v + "6"},
+		{"same number written twice", "1.0-r1", map[string]string{"1.0-r1": "2026-11-01", "1.0-r02": "2026-01-01", "1.0-r2": "2026-01-01"}, "", ""},
 		{"counter never restarted", v + "326", old, v + "329", v + "329"},
 		{"higher version needs no date", v + "4", with(map[string]string{"4.0.21.1-ls1": "2020-01-01"}), "4.0.21.1-ls1", "4.0.21.1-ls1"},
 		{"higher major, older build in this one", v + "4", with(map[string]string{"5.0.0.1-ls1": "2026-12-01"}), "5.0.0.1-ls1", ""},
@@ -122,8 +123,8 @@ func TestCheckBuildDateUnknown(t *testing.T) {
 	}
 }
 
-// Dates are read only when a suffix number is all there is, and a rate limit
-// while reading them ends the check like any other.
+// Dates are read only when a suffix number is all there is. A rate limit while
+// reading them takes back the unproven tag and ends the check.
 func TestCheckReadsFewBuildDates(t *testing.T) {
 	var gets atomic.Int32
 	var limited atomic.Bool
@@ -155,8 +156,12 @@ func TestCheckReadsFewBuildDates(t *testing.T) {
 		t.Errorf("64 older builds: %+v, %d manifest reads", r, gets.Load())
 	}
 	limited.Store(true)
-	if r := check("1.0-ls1"); r.Outcome != RateLimited {
-		t.Errorf("rate limited: %+v", r)
+	got := c.Check(context.Background(), host+"/team/app", []string{"1.0-ls1", "1.1"})
+	if r := got["1.0-ls1"]; r.Outcome != OK || r.Newest != "" || !r.Unconfirmed || !strings.HasSuffix(r.Error, ": rate limited by the registry") {
+		t.Errorf("rate limited while reading dates: %+v", r)
+	}
+	if r := got["1.1"]; r.Outcome != RateLimited {
+		t.Errorf("tag after the limit: %+v", r)
 	}
 }
 

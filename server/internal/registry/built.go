@@ -27,28 +27,30 @@ var errNoBuildDate = errors.New("it has no usable build date")
 // settle replaces the newer tags that rest on a suffix number alone by what
 // the build dates say. A higher version needs no date: 17.2 is a newer
 // version than 16.6 even when 16.6 was rebuilt after it. An error means that
-// the registry limits requests or ctx ended; r is then unchanged.
+// the registry limits requests (r says what is known) or that ctx ended.
 func (c *Checker) settle(ctx context.Context, repo name.Repository, tag string, list []string, r *Result) error {
 	same := sameVersion(tag, list)
 	if len(same) == 0 {
 		return nil
 	}
-	top := same[len(same)-1]
-	if r.NewestInMajor != top {
+	top := r.NewestInMajor
+	if !slices.Contains(same, top) {
 		return nil // a higher version in this major is the pick
 	}
 	pick, err := c.newestBuild(ctx, repo, tag, same)
 	if ctx.Err() != nil {
 		return ctx.Err()
 	}
+	var limited error
+	o, msg := OK, ""
 	if err != nil {
-		if o, _ := classify(err); o == RateLimited {
-			return err
+		if o, msg = classify(err); o == RateLimited {
+			limited = err
 		}
 	}
 	r.NewestInMajor = pick
 	if r.Newest != top {
-		return nil // a higher major version is available either way
+		return limited // a higher major version is available either way
 	}
 	r.Newest = pick
 	if err != nil {
@@ -56,17 +58,20 @@ func (c *Checker) settle(ctx context.Context, repo name.Repository, tag string, 
 		why := "its build date could not be read"
 		if errors.Is(err, errNoBuildDate) {
 			why = errNoBuildDate.Error()
+		} else if o == RateLimited {
+			why = msg
 		}
 		r.Unconfirmed, r.Listed = true, false
 		r.Error = fmt.Sprintf("could not confirm that %s is newer: %s", top, why)
 	}
-	return nil
+	return limited
 }
 
 // newestBuild picks the highest of tags (same version, lowest number first)
 // that was not built before current, or "". A counter that started again
 // leaves the newer builds in front and the older ones behind them, so a
-// binary search finds the border without reading every date.
+// binary search finds the border without reading every date. It assumes that
+// the new count skips no number that an old build of this version still holds.
 func (c *Checker) newestBuild(ctx context.Context, repo name.Repository, current string, tags []string) (string, error) {
 	running, err := c.built(ctx, repo.Tag(current))
 	if err != nil {
