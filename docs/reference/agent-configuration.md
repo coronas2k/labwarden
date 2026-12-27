@@ -13,6 +13,7 @@ Agents accept configuration through environment variables:
 | `LABWARDEN_TOKEN` | Linux, Docker | *(first run)* | Enrollment token (`vxe_…`) used once on first run to obtain a per-host credential (`vxa_…`). Not needed after enrollment. |
 | `LABWARDEN_HOST` | Linux, Docker | Hostname (Linux) / Container ID (Docker) | Host name displayed in the dashboard and bound to the host credential. Always set explicitly for Docker agents. |
 | `LABWARDEN_GROUP` | Linux, Docker | `default` | Group label in the dashboard (e.g. `homelab`, `prod`, `media`). |
+| `LABWARDEN_IP` | Docker | *(unset)* | Address of the host shown in the dashboard. The agent cannot see it from inside its container, so without this setting the address is not known. |
 | `LABWARDEN_KIND` | Linux, Docker | `docker` when scanning containers, else `vm` | Host kind reported to the dashboard (`vm` or `docker`). |
 | `LABWARDEN_INTERVAL` | Linux, Docker | `21600` (6h) | Expected interval between scans in seconds. The server marks a host **stale** after missing more than 2.5× this interval. Match this to `LABWARDEN_SCHEDULE` / `LABWARDEN_CRON` when customized. |
 | `LABWARDEN_CA_FILE` | Linux, Docker | *(unset)* | Path to a PEM CA certificate to trust for an `https://` dashboard with a private CA. On Linux, `install.sh` copies it to `/etc/labwarden/ca.pem`. |

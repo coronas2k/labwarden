@@ -37,14 +37,15 @@ services:
     labels:
       labwarden.scan: "true"
 
-  # Read-only Docker API for the agent: GET/HEAD on containers and images
-  # only, so the agent never holds the root-equivalent socket itself.
+  # Read-only Docker API for the agent: GET/HEAD on containers, images
+  # and engine info only, so the agent never holds the root-equivalent socket itself.
   testbed-docker-proxy:
     profiles: [testbed]
     image: tecnativa/docker-socket-proxy:lts@sha256:411fc62cb99f22a1f50d65d8afee6d8c45de5924fa716d1897bcadb5b8bbe19f
     environment:
       CONTAINERS: "1"
       IMAGES: "1"
+      INFO: "1"
       POST: "0"
     volumes:
       - /var/run/docker.sock:/var/run/docker.sock:ro

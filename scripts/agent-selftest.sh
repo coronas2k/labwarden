@@ -145,7 +145,8 @@ check "auth_header refuses an empty secret" 1 auth_header "" "$tmp/h3"
 rm -rf "$tmp"
 
 # host_os reads /etc/os-release of this throwaway container.
-eval "$(sed -n '/^os_release()/,/^}/p; /^host_os()/,/^}/p' agent/labwarden-agent.sh)"
+export LABWARDEN_IN_CONTAINER='' LABWARDEN_IP=''
+eval "$(sed -n '/^os_release()/,/^}/p; /^host_os()/,/^}/p; /^host_ip()/,/^}/p' agent/labwarden-agent.sh)"
 cp /etc/os-release /tmp/os-release.orig
 printf 'NAME="Plain OS"\nPRETTY_NAME="Plain OS 1 (x)"\n' >/etc/os-release
 check "host_os reads PRETTY_NAME" 0 test "$(host_os)" = "Plain OS 1 (x)"
@@ -154,6 +155,20 @@ check "host_os falls back to NAME" 0 test "$(host_os)" = "Plain OS"
 printf 'PRETTY_NAME="$(id)"\n' >/etc/os-release
 check "host_os never runs os-release" 0 test "$(host_os)" = '$(id)'
 cp /tmp/os-release.orig /etc/os-release
+check "LABWARDEN_IP wins" 0 sh -c "LABWARDEN_IP=192.0.2.10 LABWARDEN_IN_CONTAINER=1; $(sed -n '/^host_ip()/,/^}/p' agent/labwarden-agent.sh)
+[ \"\$(host_ip)\" = 192.0.2.10 ]"
+
+# In the agent image the container is not the host: Docker names the system,
+# and what it does not tell stays empty. The stub jq passes its input on.
+LABWARDEN_IN_CONTAINER=1
+JQ=$(mktemp -d)
+printf '#!/bin/sh\nexec cat\n' >"$JQ/jq" && chmod +x "$JQ/jq"
+docker_api() { [ "$1" = /info ] && echo "Docker Host OS 1"; }
+check "host_os asks Docker in the agent image" 0 test "$(PATH="$JQ:$PATH" host_os)" = "Docker Host OS 1"
+docker_api() { return 22; } # the socket proxy refuses /info
+check "host_os is empty when Docker does not tell" 0 test -z "$(PATH="$JQ:$PATH" host_os)"
+check "host_ip never reports the container's address" 0 test -z "$(host_ip)"
+rm -rf "$JQ"
 
 # docker_inventory over the docker CLI (no jq): every container, even two on
 # one image, and an image that cannot be inspected still lists its container.
@@ -250,9 +265,7 @@ rm -rf "$WORK"
 # container list gets 400, so it is sent once more without the list.
 eval "$(sed -n '/^run_status()/,/^}/p' agent/labwarden-agent.sh)"
 WORK=$(mktemp -d)
-export LABWARDEN_HOST=h KIND=docker LABWARDEN_GROUP=g AGENT_VERSION=x LABWARDEN_INTERVAL=1 RUN_ID=r
-host_os() { echo os; }
-host_ip() { echo ip; }
+export LABWARDEN_HOST=h KIND=docker LABWARDEN_GROUP=g AGENT_VERSION=x LABWARDEN_INTERVAL=1 RUN_ID=r HOST_OS=os HOST_IP=ip
 log() { echo "$1 $2" >>"$WORK/log"; }
 api() { # copies each body aside (api runs in $(...), so the count lives in files)
 	_n=$(find "$WORK" -name 'sent*' | wc -l)

@@ -16,10 +16,10 @@ The Docker agent scans **containers only**, not the host's own packages. To scan
 To see your containers, the agent needs to ask Docker. Access to the Docker socket (`/var/run/docker.sock`) is as good as root on the host, even when it is mounted read-only. So instead of giving the agent the socket, this setup puts a **socket proxy** in between:
 
 ```
-labwarden-agent ──► docker-proxy (read-only: list containers and images) ──► /var/run/docker.sock
+labwarden-agent ──► docker-proxy (read-only: containers, images, engine info) ──► /var/run/docker.sock
 ```
 
-The proxy only answers requests to list and read containers and images. It refuses anything that would start, change or delete something. If the agent were ever compromised, it couldn't use Docker to take over the host.
+The proxy only answers requests to list and read containers and images, and to read general information about the Docker engine (`INFO`). The agent uses that last one only to learn which operating system the host runs. The proxy refuses anything that would start, change or delete something. If the agent were ever compromised, it couldn't use Docker to take over the host.
 
 ## 1. Create a folder and a settings file
 
@@ -42,7 +42,7 @@ services:
   docker-proxy:
     image: tecnativa/docker-socket-proxy:lts@sha256:411fc62cb99f22a1f50d65d8afee6d8c45de5924fa716d1897bcadb5b8bbe19f
     restart: unless-stopped
-    environment: { CONTAINERS: "1", IMAGES: "1", POST: "0" }
+    environment: { CONTAINERS: "1", IMAGES: "1", INFO: "1", POST: "0" }
     volumes:
       - /var/run/docker.sock:/var/run/docker.sock:ro
     # No "ports:" here: only the agent, on this Compose network, can reach the proxy.
@@ -97,6 +97,7 @@ Keep the volume: it holds the credential. If you delete it, click **Reset creden
 |---|---|---|
 | `LABWARDEN_HOST` | the container's ID | Name shown in the dashboard. Always set it. |
 | `LABWARDEN_GROUP` | `default` | Group shown in the dashboard |
+| `LABWARDEN_IP` | none | The host's address, shown in the dashboard. The agent can't find it from inside its container. |
 | `LABWARDEN_INTERVAL` | `21600` | Seconds between scans |
 | `LABWARDEN_DOCKER_LABEL` | none | Only scan containers with this label, such as `labwarden.scan=true` |
 | `LABWARDEN_CA_FILE` | none | CA certificate to trust for the dashboard (see below) |
@@ -128,6 +129,12 @@ Set `image:` to the line from **Add host → Docker Compose** after you update t
 docker compose pull
 docker compose up -d
 ```
+
+### Show the host's own system
+
+Agents up to 0.7.3 reported the operating system and address of their own container. Newer agents ask Docker for the host's system. If your `compose.yaml` is older, add `INFO: "1"` to the `environment` of `docker-proxy` and run `docker compose up -d`. Without it, the host's page shows **System: Not known** and there is no end-of-support warning for the host. Everything else works as before.
+
+Docker doesn't tell the agent the host's address. To show it, set `LABWARDEN_IP`.
 
 ## Without Compose
 

@@ -49,7 +49,7 @@ describe("agent snippets", () => {
     expect(s.docker).toContain("LABWARDEN_TOKEN=vxe_placeholder_token")
 
     expect(s.compose).toContain("tecnativa/docker-socket-proxy:lts@sha256:")
-    expect(s.compose).toContain('POST: "0"')
+    expect(s.compose).toContain('INFO: "1", POST: "0"')
     expect(s.compose).toContain("read_only: true")
     expect(s.compose).toContain("cap_drop: [ALL]")
     expect(s.compose).toContain("security_opt: [no-new-privileges:true]")

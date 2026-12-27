@@ -60,6 +60,28 @@ func TestEnrollOverHTTP(t *testing.T) {
 	}
 }
 
+// Sent but empty, a host fact is not known and clears the stored one; left
+// out, it stays.
+func TestRunHostFacts(t *testing.T) {
+	ts, st := newTestServer(t)
+	_, out := postAgent(t, ts, testToken, "/api/v1/ingest/enroll", `{"host":"dock-1"}`)
+	cred, _ := out["credential"].(string)
+	for _, c := range []struct{ facts, os, ip string }{
+		{`,"os":"Alpine Linux v3.25","ip":"172.18.0.3"`, "Alpine Linux v3.25", "172.18.0.3"},
+		{``, "Alpine Linux v3.25", "172.18.0.3"},
+		{`,"os":"Debian GNU/Linux 13 (trixie)","ip":""`, "Debian GNU/Linux 13 (trixie)", ""},
+	} {
+		body := `{"host":"dock-1","kind":"docker","run_id":"r1","status":"started"` + c.facts + `}`
+		if code, _ := postAgent(t, ts, cred, "/api/v1/ingest/run", body); code != http.StatusAccepted {
+			t.Fatalf("run %s: status %d", c.facts, code)
+		}
+		hosts, err := st.ListHosts(t.Context(), store.HostFilter{Q: "dock-1"}, store.Page{Page: 1, Size: 10})
+		if err != nil || len(hosts.Items) != 1 || hosts.Items[0].OS != c.os || hosts.Items[0].IP != c.ip {
+			t.Errorf("after %q: %+v, %v", c.facts, hosts, err)
+		}
+	}
+}
+
 // A credential speaks only for its own host: it cannot retire another host's
 // targets, write its events or upload in its name.
 func TestCredentialIsBoundToItsHost(t *testing.T) {

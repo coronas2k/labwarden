@@ -54,7 +54,7 @@ sudo LABWARDEN_URL=${url} LABWARDEN_TOKEN=${token} LABWARDEN_GROUP=homelab sh lw
   docker-proxy:
     image: tecnativa/docker-socket-proxy:lts@sha256:411fc62cb99f22a1f50d65d8afee6d8c45de5924fa716d1897bcadb5b8bbe19f
     restart: unless-stopped
-    environment: { CONTAINERS: "1", IMAGES: "1", POST: "0" }
+    environment: { CONTAINERS: "1", IMAGES: "1", INFO: "1", POST: "0" }
     volumes:
       - /var/run/docker.sock:/var/run/docker.sock:ro
   labwarden-agent:
@@ -73,6 +73,7 @@ sudo LABWARDEN_URL=${url} LABWARDEN_TOKEN=${token} LABWARDEN_GROUP=homelab sh lw
       LABWARDEN_TOKEN: ${token}
       LABWARDEN_HOST: <host-name>      # name shown in the dashboard
       LABWARDEN_GROUP: homelab
+      # LABWARDEN_IP: 192.0.2.10       # optional: this host's address, shown in the dashboard
       LABWARDEN_INTERVAL: "21600"    # seconds between scans
       LABWARDEN_DOCKER_URL: tcp://docker-proxy:2375
     volumes:
