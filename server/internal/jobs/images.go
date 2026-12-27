@@ -48,8 +48,8 @@ type imageCheckWorker struct {
 	q *Queue
 }
 
-// A repository makes one tag list call and one HEAD per running tag, each
-// limited to 20 s.
+// A repository makes one tag list call and one HEAD per running tag, plus a
+// few reads of build dates when a tag needs them, each limited to 20 s.
 func (w *imageCheckWorker) Timeout(*river.Job[ImageCheckArgs]) time.Duration { return 10 * time.Minute }
 
 func (w *imageCheckWorker) Work(ctx context.Context, job *river.Job[ImageCheckArgs]) error {

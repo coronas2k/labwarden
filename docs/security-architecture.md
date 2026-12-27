@@ -101,9 +101,9 @@ A Docker agent also lists its running containers for the Images page: each conta
 
 ### The dashboard asks registries about running images
 
-To tell you when a running image is out of date, the dashboard asks container registries about each image: one list of the tags and one short `HEAD` request per running tag, once a day by default. Image names come from agents, so a compromised host could report a made-up image on an internal address and try to make the dashboard call it. To prevent that:
+To tell you when a running image is out of date, the dashboard asks container registries about each image: one list of the tags and one short `HEAD` request per running tag, once a day by default. If a tag differs from the running one only by a build number, it also reads the build dates of a few tags. Image names come from agents, so a compromised host could report a made-up image on an internal address and try to make the dashboard call it. To prevent that:
 - **Only allowed registries are asked.** The allowlist holds the well-known public registries (Docker Hub, GitHub, Quay, LinuxServer, Google, Kubernetes, Microsoft, Amazon ECR Public), any you add with `LABWARDEN_IMAGE_REGISTRIES`, and those you gave credentials for. Other images stay *Not compared yet* and cause no request at all.
-- **Every request is checked, not just the first.** A redirect to a host that is not allowed is refused, and a registry's token server is allowed only because an allowed registry named it.
+- **Every request is checked, not just the first.** A redirect to a host that is not allowed is refused. The only additions are the fixed download servers of Docker Hub and GitHub, which hold the build dates, and a registry's token server is allowed only because an allowed registry named it.
 - **Credentials go only to their own registry.** They come from a read-only Docker `config.json` you mount, or from `SYFT_REGISTRY_AUTH_*` settings. They are never stored in the database, shown in the UI or logged; Settings shows only which registries have them.
 - **It backs off.** One request runs at a time, each with a 20-second limit. A rate limit stops the check of that repository until the next round instead of retrying.
 
