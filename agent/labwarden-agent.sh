@@ -574,6 +574,11 @@ docker_api() { # docker_api <path> [curl args]: Docker Engine API over the socke
 	# (52) or a reset (56), and the next one starts it again.
 	case $_arc in 52 | 56)
 		sleep 1
+		if [ "$ENGINE_TRUST" = user ]; then
+			_left=$(engine_time)
+			[ "$_left" -gt 0 ] || return $_arc
+			[ "$_left" -ge "$_time" ] || set -- "$@" --max-time "$_left"
+		fi
 		_arc=0
 		docker_curl "$@" >"$WORK/answer" || _arc=$? # drops what came before the reset
 		;;
@@ -998,8 +1003,9 @@ main() {
 			fi
 			use_engine "$label" "$trust" "$sock" "$_share"
 			if docker_inventory >"$WORK/inventory.json" 2>"$WORK/inventory.err"; then
-				_count=$((_count + $(wc -l <"$WORK/images.raw"))) _bytes=$((_bytes + $(wc -c <"$WORK/inventory.json")))
+				_count=$((_count + $(wc -l <"$WORK/images.raw"))) _bytes=$((_bytes + $(cat "$WORK/inventory.json" "$WORK/images.raw" | wc -c)))
 				# More than the dashboard takes: then it would refuse root's list too.
+				# images.raw stands for the target names, which the report also holds.
 				if [ "$trust" = user ] && { [ "$_count" -gt 1000 ] || [ "$_bytes" -gt 500000 ]; }; then
 					event error "could not list the containers of ${DOCKER_HOST}: too many or too long for one report"
 					failed=$((failed + 1))

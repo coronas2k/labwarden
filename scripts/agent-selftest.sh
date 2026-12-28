@@ -318,6 +318,11 @@ check "docker_api gives a user's image 15 minutes" 0 grep -q -- '--max-time 900 
 ENGINE_DEADLINE=$((now + 30))
 user_try /images/a/get >/dev/null
 check "docker_api never waits past the user's time" 0 grep -q -- '--max-time [123][0-9]\{0,1\} ' "$CALLS"
+check "docker_api asks a dropped user engine again" 0 test "$(DROPS=1 DROP_RC=52 user_try /info)" = answer
+engine_time() { [ -s "$CALLS" ] && echo 0 || echo 30; } # the first request used up the time
+check "docker_api does not ask again after the user's time" 1 eval 'DROPS=1 DROP_RC=52 user_try /info'
+check "docker_api: there was one request" 0 test "$(wc -l <"$CALLS")" -eq 1
+eval "$(sed -n '/^engine_time()/,/^}/p' agent/labwarden-agent.sh)"
 ENGINE_DEADLINE=$((now - 1))
 check "docker_api asks nothing once the user's time is up" 1 user_try /info
 check "docker_api: no request was made" 0 test ! -s "$CALLS"
@@ -619,7 +624,7 @@ rm -f "$SY/jq"
 run_agent() { # run_agent [PATH]
 	rm -f "$SY/last-run"
 	PATH="$SY:${1:-/opt/jq:$PATH}" TMPDIR="$SY/tmp" SYFT="$SY/syft" LABWARDEN_STATE="$SY/state" LABWARDEN_URL=http://127.0.0.1:9 \
-		LABWARDEN_HOST=h LABWARDEN_SCAN_PATHS='' sh "$SY/agent" >"$SY/log" 2>&1
+		LABWARDEN_HOST=h LABWARDEN_SCAN_PATHS='' sh "${AGENT:-$SY/agent}" >"$SY/log" 2>&1
 }
 echo 1 >"$SY/n"
 run_agent
@@ -628,6 +633,10 @@ echo 201 >"$SY/n"
 run_agent
 check "a user with too many containers fails the run" 0 grep -q '"status":"error"' "$SY/last-run"
 check "a user with too many containers does not stop root's scan" 0 grep -q 'uploaded web:aa' "$SY/log"
+echo 150 >"$SY/n"
+sed 's/-gt 500000/-gt 15500/' "$SY/agent" >"$SY/agent.small" # the lists alone take about 14000 bytes
+AGENT="$SY/agent.small" run_agent
+check "the names of a user's images count towards the size of the report" 0 grep -q 'too many or too long' "$SY/log"
 echo 1 >"$SY/n"
 sed -i 's/USER_ENGINES_SEC=.*/USER_ENGINES_SEC=0/' "$SY/agent"
 run_agent
