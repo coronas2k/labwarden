@@ -11,7 +11,7 @@ import { insecure } from "@/lib/model"
 class SessionCookieError extends Error {}
 
 const cookieDropped = insecure
-  ? "Your browser did not save the session cookie over plain HTTP. Open LabWarden over HTTPS or set LABWARDEN_COOKIE_INSECURE=true."
+  ? "Your browser did not save the session cookie over plain HTTP. Open LabWarden over HTTPS, or turn off LABWARDEN_COOKIE_SECURE on the server."
   : "Your browser did not save the session cookie. Check that cookies are allowed for this address and try again."
 
 export function LoginPage({ me }: { me: Me }) {
