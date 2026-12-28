@@ -2,6 +2,7 @@ package notify
 
 import (
 	"bytes"
+	"database/sql"
 	"errors"
 	"io"
 	"log/slog"
@@ -206,7 +207,7 @@ func TestKeyFile(t *testing.T) {
 	}{
 		{"missing", nil, "is missing", true},
 		{"damaged", good[:10], "is damaged", true},
-		{"other key", bytes.Repeat([]byte{9}, keySize), "does not match", false},
+		{"other key", bytes.Repeat([]byte{9}, keySize), "does not match", true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			os.Remove(key)
@@ -258,6 +259,86 @@ func TestKeyFile(t *testing.T) {
 	msgs := events(t, st)
 	if !strings.Contains(msgs, `notification channel "Phone" is off: the key file notify.key is missing`) || strings.Contains(msgs, "s3cr3t") {
 		t.Errorf("events:\n%s", msgs)
+	}
+}
+
+// Findings already waiting when a channel is turned on are not for it, also
+// while another channel keeps the outbox in use.
+func TestTurningOnSkipsWaitingAlerts(t *testing.T) {
+	url, down, _ := switchable(t)
+	n, st := stored(t, Config{URL: url, MinSeverity: "Low"})
+	alert := func(host string) {
+		ingest(t, st, store.IngestMeta{Host: host}, synth(match("CVE-A", "Critical", "pkg-a", "fixed", false)))
+	}
+	alert("vm-1")
+	c := create(t, n, input("Phone", url))
+	if sent := flush(t, n); sent != 1 {
+		t.Fatalf("sent = %d, want 1: only the environment channel", sent)
+	}
+
+	// Off and on again between two flushes drops failed deliveries and what waited.
+	down.Store(true)
+	alert("vm-2")
+	flush(t, n)
+	if got := pending(t, st, c.ID); got != 1 {
+		t.Fatalf("queued = %d, want 1", got)
+	}
+	off, on := false, true
+	update(t, n, c.ID, ChannelInput{Enabled: &off})
+	alert("vm-3")
+	update(t, n, c.ID, ChannelInput{Enabled: &on})
+	if a, b := pending(t, st, EnvChannel), pending(t, st, c.ID); a != 2 || b != 0 {
+		t.Fatalf("queued = %d and %d, want 2 for the environment channel and 0", a, b)
+	}
+	alert("vm-4")
+	down.Store(false)
+	if sent := flush(t, n); sent != 4 {
+		t.Fatalf("sent = %d, want 4: 3 hosts to the environment channel, 1 to the other", sent)
+	}
+}
+
+func TestDamagedChannelStaysOff(t *testing.T) {
+	ts, _ := receiver(t, http.StatusOK)
+	path := filepath.Join(t.TempDir(), "t.db")
+	st, err := store.Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { st.Close() })
+	n, err := New(Config{KeyFile: filepath.Join(t.TempDir(), "notify.key")}, st, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	bad, good := create(t, n, input("Bad", ts.URL)), create(t, n, input("Good", ts.URL))
+	db, err := sql.Open("sqlite", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	if _, err := db.Exec(`UPDATE notify_channels SET groups='["pro' WHERE id=?`, bad.ID); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := n.Load(t.Context()); err != nil {
+		t.Fatalf("the server would not start: %v", err)
+	}
+	if live := n.live(); len(live) != 1 || live[0].ID != good.ID {
+		t.Fatalf("live = %d channels, want only the good one", len(live))
+	}
+	chs, err := n.Channels(t.Context())
+	if err != nil || len(chs) != 2 || !strings.Contains(chs[0].Error, "damaged") || chs[1].Error != "" {
+		t.Fatalf("channels: %+v, %v", chs, err)
+	}
+	if err := n.TestChannel(t.Context(), bad.ID); !errors.Is(err, store.ErrConflict) {
+		t.Errorf("test: %v", err)
+	}
+	on := true
+	if _, err := n.UpdateChannel(t.Context(), bad.ID, ChannelInput{Enabled: &on}); !errors.Is(err, store.ErrConflict) {
+		t.Errorf("update: %v", err)
+	}
+	create(t, n, input("Third", ts.URL)) // others can still be added
+	if _, err := n.DeleteChannel(t.Context(), bad.ID); err != nil {
+		t.Errorf("delete: %v", err)
 	}
 }
 

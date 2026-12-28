@@ -26,6 +26,7 @@ type NotifyChannel struct {
 	Events      []string `json:"events"` // scan, rematch, op, digest
 	Target      string   `json:"target"`
 	SealedURL   []byte   `json:"-"`
+	Damaged     bool     `json:"-"` // groups or events cannot be read: it must stay off
 	CreatedAt   string   `json:"created_at"`
 	UpdatedAt   string   `json:"updated_at"`
 }
@@ -40,7 +41,8 @@ func scanNotifyChannel(row interface{ Scan(...any) error }) (*NotifyChannel, err
 		return nil, err
 	}
 	if err := errors.Join(json.Unmarshal([]byte(groups), &c.Groups), json.Unmarshal([]byte(events), &c.Events)); err != nil {
-		return nil, fmt.Errorf("notification channel %d: %w", c.ID, err)
+		// One bad row must not take the other channels or the dashboard down.
+		c.Damaged, c.Groups, c.Events = true, []string{}, []string{}
 	}
 	return &c, nil
 }
@@ -102,7 +104,8 @@ func (s *Store) CreateNotifyChannel(ctx context.Context, c NotifyChannel, seal f
 	return &c, tx.Commit()
 }
 
-// UpdateNotifyChannel applies change to a stored channel. A channel that stops
+// UpdateNotifyChannel applies change to a stored channel. One that is turned
+// off loses its queue. A channel that stops
 // (or starts) sending operational alerts forgets which ones it sent, so that it
 // reports the situation afresh when they are turned on.
 func (s *Store) UpdateNotifyChannel(ctx context.Context, id int64, change func(*NotifyChannel) error) (*NotifyChannel, error) {
@@ -115,6 +118,9 @@ func (s *Store) UpdateNotifyChannel(ctx context.Context, id int64, change func(*
 	if err != nil {
 		return nil, err
 	}
+	if c.Damaged { // saving would turn the unreadable group filter into "every group"
+		return nil, fmt.Errorf("%w: the stored settings of this channel are damaged; delete it and add it again", ErrConflict)
+	}
 	op := c.sendsOp()
 	if err := change(c); err != nil {
 		return nil, err
@@ -125,6 +131,11 @@ func (s *Store) UpdateNotifyChannel(ctx context.Context, id int64, change func(*
 	}
 	if err := writeNotifyChannel(ctx, tx, c); err != nil {
 		return nil, err
+	}
+	if !c.Enabled { // here too, not only at the next flush: it may be back on by then
+		if _, err := tx.ExecContext(ctx, `DELETE FROM notify_chan_pending WHERE channel_id=?`, id); err != nil {
+			return nil, err
+		}
 	}
 	if c.sendsOp() != op {
 		if _, err := tx.ExecContext(ctx, `DELETE FROM notify_chan_op_state WHERE channel_id=? AND kind<>'digest'`, id); err != nil {

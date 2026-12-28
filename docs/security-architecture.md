@@ -124,7 +124,7 @@ A webhook URL often is the secret: whoever has it can post to your chat. The one
 - **Write-only.** The API never returns a URL, only its scheme and host. URLs are not logged or put in events, and delivery errors leave them out.
 - **Encrypted in the database.** Each URL is encrypted with AES-256-GCM and tied to its channel. The key is a separate file, `notify.key`, in the data volume (mode 0600), made when you add the first channel.
 - **What that protects.** A copy of the database alone, such as one made with `labwarden backup`, does not reveal the URLs. It does show channel names, filters and receiver hosts. A full volume backup, or anyone who can read the data volume, has both the database and the key, so encryption does not help there.
-- **A lost key is never replaced silently.** If `notify.key` is missing, damaged or the wrong one, the affected channels stay off, **Activity → Log** says so, and the rest of the dashboard and the webhook in `.env` keep working.
+- **A lost key is never replaced silently.** If `notify.key` is missing, damaged or the wrong one, the affected channels stay off, new URLs are refused, **Activity → Log** says so, and the rest of the dashboard and the webhook in `.env` keep working.
 
 Because a channel makes the server call an address someone typed in, the destination is checked:
 

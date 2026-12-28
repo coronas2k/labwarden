@@ -17,6 +17,8 @@ import (
 // Channels managed in the dashboard. Their URLs are write-only: encrypted in
 // the database with the key file, and never returned, logged or put in events.
 
+var errDamaged = errors.New("the stored settings of this channel are damaged; delete it and add it again")
+
 // Events a channel can subscribe to.
 var channelEvents = []string{"scan", "rematch", "op", "digest"}
 
@@ -174,6 +176,9 @@ func (n *Notifier) reload(ctx context.Context) (locked map[string]error, err err
 
 // open decrypts a stored channel.
 func open(c store.NotifyChannel, key []byte, keyErr error) (Channel, error) {
+	if c.Damaged {
+		return Channel{}, errDamaged
+	}
 	if keyErr != nil {
 		return Channel{}, keyErr
 	}
@@ -227,14 +232,15 @@ func info(c store.NotifyChannel, key []byte, keyErr error) ChannelInfo {
 
 // writeKey returns the key for encrypting a URL. It makes one only while no
 // channel is stored: a new key next to channels sealed with a lost one would
-// hide that they need the old file back.
+// hide that they need the old file back. For the same reason the key must open
+// every stored channel: otherwise no single key would open them all.
 func (n *Notifier) writeKey(ctx context.Context) ([]byte, error) {
+	stored, err := n.st.ListNotifyChannels(ctx)
+	if err != nil {
+		return nil, err
+	}
 	key, err := readKey(n.cfg.KeyFile)
 	if errors.Is(err, errKeyMissing) {
-		stored, lerr := n.st.ListNotifyChannels(ctx)
-		if lerr != nil {
-			return nil, lerr
-		}
 		if len(stored) == 0 {
 			if key, err = createKey(n.cfg.KeyFile); err != nil {
 				return nil, fmt.Errorf("create notify.key: %w", err)
@@ -246,7 +252,18 @@ func (n *Notifier) writeKey(ctx context.Context) ([]byte, error) {
 	if err != nil {
 		return nil, fmt.Errorf("%w: %v; restore it from a backup, or delete the stored channels and the file", store.ErrConflict, err)
 	}
+	for _, c := range stored {
+		if _, err := unseal(key, c.ID, c.SealedURL); err != nil {
+			return nil, fmt.Errorf("%w: channel %q: %v; restore the right key file from a backup, or delete this channel and add it again", store.ErrConflict, c.Name, err)
+		}
+	}
 	return key, nil
+}
+
+// routeEarlier hands the waiting alerts to the channels live now, so a channel
+// about to be turned on gets only later ones.
+func (n *Notifier) routeEarlier(ctx context.Context) error {
+	return n.st.RoutePendingAlerts(ctx, channelIDs(n.live()))
 }
 
 // CreateChannel stores a channel and starts using it.
@@ -267,6 +284,9 @@ func (n *Notifier) CreateChannel(ctx context.Context, in ChannelInput) (*Channel
 	defer n.editMu.Unlock()
 	key, err := n.writeKey(ctx)
 	if err != nil {
+		return nil, err
+	}
+	if err := n.routeEarlier(ctx); err != nil {
 		return nil, err
 	}
 	saved, err := n.st.CreateNotifyChannel(ctx, c, func(id int64) ([]byte, error) { return seal(key, id, raw) })
@@ -293,6 +313,11 @@ func (n *Notifier) UpdateChannel(ctx context.Context, id int64, in ChannelInput)
 			return nil, err
 		}
 		if sealed, err = seal(key, id, raw); err != nil {
+			return nil, err
+		}
+	}
+	if in.Enabled != nil && *in.Enabled {
+		if err := n.routeEarlier(ctx); err != nil {
 			return nil, err
 		}
 	}

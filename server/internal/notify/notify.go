@@ -220,15 +220,19 @@ const maxDeliveries = 5
 // channel, then lets each channel deliver its own queue.
 func (n *Notifier) FlushPending(ctx context.Context) (sent int, err error) {
 	chs := n.live()
+	// Without channels this empties the queue so it never grows unbounded.
+	if err := n.st.RoutePendingAlerts(ctx, channelIDs(chs)); err != nil {
+		return 0, err
+	}
+	return each(chs, func(ch Channel) (int, error) { return n.flushChannel(ctx, ch) })
+}
+
+func channelIDs(chs []Channel) []int64 {
 	ids := make([]int64, len(chs))
 	for i, ch := range chs {
 		ids[i] = ch.ID
 	}
-	// Without channels this empties the queue so it never grows unbounded.
-	if err := n.st.RoutePendingAlerts(ctx, ids); err != nil {
-		return 0, err
-	}
-	return each(chs, func(ch Channel) (int, error) { return n.flushChannel(ctx, ch) })
+	return ids
 }
 
 // flushChannel delivers one channel's queue. Everything in the window is
