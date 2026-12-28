@@ -53,6 +53,17 @@ LABWARDEN_OIDC_SCOPES=openid profile email groups
 
 A refused user appears under **Activity → Log** with their subject, which you can copy into `LABWARDEN_OIDC_ALLOWED_SUBJECTS`.
 
+## Notes per provider
+
+Tested with these versions, with a group list and with an email list.
+
+| Provider | Issuer | What to know |
+|---|---|---|
+| Authelia 4.39 | `https://auth.example.lan` | Groups need the `groups` scope, in LabWarden and in the client's `scopes`. |
+| Authentik 2026.11 | `https://auth.example.lan/application/o/<slug>/`, with the slash at the end | Choose a **Signing Key** in the provider; without one it signs with `HS256`, which LabWarden refuses. Groups need no extra scope. Email addresses count as unconfirmed by default: use a group list, or [set up the `email_verified` claim](https://docs.goauthentik.io/add-secure-apps/providers/oauth2/verify-email-address/). |
+| Keycloak 26 | `https://auth.example.lan/realms/<realm>` | Groups are not sent by default. Add a **Group Membership** mapper to the client with the claim name `groups` and **Full group path** off; with it on, the entry in the list is `/lab-admins`. For an email list, the user's **Email verified** switch must be on. |
+| Pocket ID 3.5 | `https://auth.example.lan` | Groups need the `groups` scope. LabWarden matches the group's name, not its friendly name. For an email list, the user's address must be marked as verified. |
+
 ## Turn the password off
 
 When single sign-on works, you can make it the only way in:
