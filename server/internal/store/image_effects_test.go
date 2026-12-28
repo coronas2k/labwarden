@@ -304,11 +304,31 @@ func TestImageCandidateTagMoved(t *testing.T) {
 	if c, err := s.DueImageCandidate(ctx, past, "1", newDB); err != nil || c == nil || !c.Stale {
 		t.Errorf("due = %+v, %v; want a new lookup", c, err)
 	}
-	// A lookup newer than the last update check wins over it.
+	// A failed lookup does not bring the old counts back, now or later.
+	fail := func() {
+		t.Helper()
+		if err := s.SaveImageCandidate(ctx, repo, "1.27", "", "rate limited"); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := s.w.ExecContext(ctx, `UPDATE image_candidates SET checked_at = '2999-01-01T00:00:00Z'`); err != nil {
+			t.Fatal(err)
+		}
+		s.bumpGen()
+	}
+	fail()
+	if f := effect(); !f.Unconfirmed || f.Effect != nil || f.EffectError != "rate limited" {
+		t.Errorf("after a failed lookup: %+v; want it unconfirmed with the reason", f)
+	}
+	if c, err := s.DueImageCandidate(ctx, past, "1", newDB); err != nil || c != nil {
+		t.Errorf("due after a failed lookup = %+v, %v; want nothing until the next interval", c, err)
+	}
+	// A lookup newer than the last update check wins over it, and a failure
+	// after it keeps what it found: the tag was not seen to move since.
+	scanNewer(t, s, "1.27", newDB)
 	if _, err := s.w.ExecContext(ctx, `UPDATE image_candidates SET checked_at = '2999-01-01T00:00:00Z'`); err != nil {
 		t.Fatal(err)
 	}
-	s.bumpGen()
+	fail()
 	if f := effect(); f.Unconfirmed {
 		t.Errorf("a newer lookup: %+v; want it confirmed", f)
 	}

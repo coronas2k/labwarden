@@ -63,11 +63,16 @@ func (s *Store) DueImageCandidate(ctx context.Context, before, grypeVersion, dbB
 }
 
 // SaveImageCandidate records a lookup of the newer image: what its tag points
-// at now ("" keeps the last known digest), or why it could not be scanned.
+// at now, or why it could not be looked up (digest ""). A failure keeps the last
+// known digest, unless an update check saw the tag move since: then only a new
+// lookup may bring a comparison back.
 func (s *Store) SaveImageCandidate(ctx context.Context, repository, tag, digest, failure string) error {
 	_, err := s.w.ExecContext(ctx, `INSERT INTO image_candidates(repository, tag, digest, error, checked_at) VALUES (?,?,?,?,?)
 		ON CONFLICT(repository, tag) DO UPDATE SET error = excluded.error, checked_at = excluded.checked_at,
-		  digest = CASE WHEN excluded.digest = '' THEN image_candidates.digest ELSE excluded.digest END`,
+		  digest = CASE WHEN excluded.digest = '' AND NOT EXISTS (SELECT 1 FROM image_upstream u
+		      WHERE u.repository = excluded.repository AND u.tag = excluded.tag
+		        AND u.digest <> image_candidates.digest AND u.digest_since >= image_candidates.checked_at)
+		    THEN image_candidates.digest ELSE excluded.digest END`,
 		repository, tag, digest, failure, now())
 	if err == nil {
 		s.bumpGen()
