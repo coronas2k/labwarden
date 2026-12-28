@@ -166,8 +166,12 @@ The agent runs as root (it has to read the whole filesystem and, optionally, Doc
   - sees most of the filesystem as read-only (only `/var/lib/labwarden` is writable)
   - gets a private `/tmp` and `/var/tmp`, removed when the run ends (scan files go to the private `/var/tmp`, on disk)
   - cannot change kernel settings or modules
+  - sees no hardware devices, such as disks
+  - may only make the system calls an ordinary service needs, none of the privileged ones
   - can only use ordinary network and local sockets
   - runs with a reduced set of root capabilities
+
+  `systemd-analyze security labwarden-agent.service` rates it 2.4 (0 is the tightest, 10 is no protection). What remains is mostly what the job needs: root, to read every file, and the network.
 
 ## Encrypting traffic (TLS)
 
@@ -214,8 +218,6 @@ The dashboard runs as an unprivileged user (uid 10001).
 ## Known limitations
 
 LabWarden is built for a home lab or a small trusted network.
-
-- The Linux agent's systemd sandbox has not yet been verified on a real VM ([#14](https://github.com/coronas2k/labwarden/issues/14)).
 
 ## Upgrading from an earlier version
 

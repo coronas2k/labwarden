@@ -40,5 +40,5 @@ Agents accept configuration through environment variables:
 | `/etc/labwarden/ca.pem` | `0644` | Copied private CA certificate when `LABWARDEN_CA_FILE` was supplied |
 | `/var/lib/labwarden/credential` | `0600` (`root:root`) | Per-host credential (`vxa_…`) received from enrollment |
 | `/var/lib/labwarden/spool/` | `0700` (`root:root`) | Local retry queue for failed SBOM uploads (max 20 entries) |
-| `labwarden-agent.service` & `.timer` | systemd unit | Sandboxed service (read-only rootfs except `/var/lib/labwarden`, private `/tmp` and `/var/tmp`, `NoNewPrivileges`, reduced capabilities) |
+| `labwarden-agent.service` & `.timer` | systemd unit | Sandboxed service (read-only rootfs except `/var/lib/labwarden`, private `/tmp` and `/var/tmp`, `NoNewPrivileges`, reduced capabilities, no hardware devices, a system call filter) |
 | `/etc/cron.d/labwarden-agent` | `0644` | Fallback schedule on non-systemd hosts, logging to `/var/log/labwarden-agent.log` |
