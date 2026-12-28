@@ -769,4 +769,20 @@ CREATE TABLE image_candidate_vulns (
   PRIMARY KEY (digest, vuln_id)
 ) WITHOUT ROWID;
 `,
+	// 27: when a target that came back had not run, for the history of a host.
+	// retired_at only says it for targets that are still gone. A stop within one
+	// day changes no daily count and is not kept.
+	`CREATE TABLE target_stops (
+  id         INTEGER PRIMARY KEY,
+  target_id  INTEGER NOT NULL REFERENCES targets(id) ON DELETE CASCADE,
+  stopped_at TEXT NOT NULL,
+  resumed_at TEXT NOT NULL
+);
+CREATE INDEX target_stops_target ON target_stops(target_id);
+CREATE TRIGGER targets_revive_stops AFTER UPDATE OF retired_at ON targets
+WHEN NEW.retired_at IS NULL AND substr(OLD.retired_at,1,10) < substr(NEW.last_scanned,1,10)
+BEGIN
+  INSERT INTO target_stops(target_id, stopped_at, resumed_at) VALUES (NEW.id, OLD.retired_at, NEW.last_scanned);
+END;
+`,
 }

@@ -70,7 +70,8 @@ async function main() {
     ["notifications", "/settings/notifications", sampleChannels],
     ["notify-sheet", "/settings/notifications?sheet=notify-channel&channel=1", sampleChannels],
   ]
-  if (host) routes.push(["host", `/hosts/${host.id}`], ["host-scans", `/hosts/${host.id}?tab=scans`])
+  if (host) routes.push(["host", `/hosts/${host.id}`], ["host-scans", `/hosts/${host.id}?tab=scans`], ["host-history", `/hosts/${host.id}?tab=history`],
+    ["patch-group", `/?group=${encodeURIComponent(host.group)}`], ["activity-group", `/activity?group=${encodeURIComponent(host.group)}`])
   if (dockerHost) routes.push(["host-images", `/hosts/${dockerHost.id}?tab=images`])
   if (vuln) routes.push(["finding", `/findings/${encodeURIComponent(vuln.id)}`])
   if (scan) routes.push(["scan-diff", `/activity/scans?sheet=diff&scan=${scan.id}`])

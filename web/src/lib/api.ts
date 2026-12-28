@@ -53,7 +53,8 @@ export interface EOLInfo {
 export interface DailyStat extends Counts {
   day: string
   hosts: number
-  kev: number
+  /** Absent in the history of one host or group. */
+  kev?: number
 }
 
 export interface VulnRow {
@@ -420,7 +421,11 @@ export interface PatchSummary {
   by_host: Record<number, number>
   fixable_by_host: Record<number, number>
   waiting_by_host: Record<number, number>
+  /** Only the groups with open findings. */
+  by_group: Record<string, PatchGroupSummary>
 }
+
+export type PatchGroupSummary = Pick<PatchSummary, "active" | "fixable" | "waiting" | "kev" | "fresh_7d">
 
 export interface PatchWaitingVuln {
   id: string

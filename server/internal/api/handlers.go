@@ -92,7 +92,18 @@ func (s *Server) patchAdvisories(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) trends(w http.ResponseWriter, r *http.Request) {
-	out, err := s.st.Trends(r.Context(), qInt(r, "days", 30))
+	days, hostID, groups := qInt(r, "days", 30), qInt64(r, "host_id"), qExactList(r, "group")
+	if hostID <= 0 && r.URL.Query().Get("host_id") != "" {
+		writeErr(w, http.StatusBadRequest, "invalid host_id")
+		return
+	}
+	var out []store.DailyStat
+	var err error
+	if hostID > 0 || len(groups) > 0 {
+		out, err = s.st.ScanTrends(r.Context(), hostID, groups, days)
+	} else {
+		out, err = s.st.Trends(r.Context(), days)
+	}
 	if err != nil {
 		s.storeErr(w, r, err)
 		return

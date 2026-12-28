@@ -142,6 +142,17 @@ type PatchSummary struct {
 	ByHost        map[int64]int `json:"by_host"`
 	FixableByHost map[int64]int `json:"fixable_by_host"`
 	WaitingByHost map[int64]int `json:"waiting_by_host"`
+	// ByGroup has the host groups with open findings.
+	ByGroup map[string]PatchGroupSummary `json:"by_group"`
+}
+
+// PatchGroupSummary is the part of a PatchSummary on the hosts of one group.
+type PatchGroupSummary struct {
+	Active  int `json:"active"`
+	Fixable int `json:"fixable"`
+	Waiting int `json:"waiting"`
+	KEV     int `json:"kev"`
+	Fresh7d int `json:"fresh_7d"`
 }
 
 // PatchWaitingVuln is one waiting vulnerability on a single host (for HostPage's Waiting tab).
@@ -1033,8 +1044,10 @@ func (s *Store) computePatchSnapshot(ctx context.Context) (*patchSnapshot, error
 		ByHost:        map[int64]int{},
 		FixableByHost: map[int64]int{},
 		WaitingByHost: map[int64]int{},
+		ByGroup:       map[string]PatchGroupSummary{},
 	}
 	kevTotals := map[string]int{}
+	groupKEV := map[[2]string]struct{}{} // group and vulnerability
 
 	type fixGroup struct {
 		image *patchImageMeta
@@ -1050,13 +1063,21 @@ func (s *Store) computePatchSnapshot(ctx context.Context) (*patchSnapshot, error
 		if !c.active(f) {
 			continue
 		}
+		group := summary.ByGroup[f.hostGroup]
 		summary.Active++
+		group.Active++
 		summary.ByHost[f.hostID]++
 		if f.firstSeen >= weekAgo {
 			summary.Fresh7d++
+			group.Fresh7d++
 		}
 		if f.kev {
 			kevTotals[f.vulnID]++
+			key := [2]string{f.hostGroup, f.vulnID}
+			if _, seen := groupKEV[key]; !seen {
+				groupKEV[key] = struct{}{}
+				group.KEV++
+			}
 		}
 		byTarget[f.targetID] = append(byTarget[f.targetID], f)
 
@@ -1064,6 +1085,8 @@ func (s *Store) computePatchSnapshot(ctx context.Context) (*patchSnapshot, error
 		if refs, f.stuck = c.classify(f); f.stuck == "" {
 			summary.Fixable++
 			summary.FixableByHost[f.hostID]++
+			group.Fixable++
+			summary.ByGroup[f.hostGroup] = group
 			for _, ref := range refs {
 				g, ok := fixGroups[ref.id]
 				if !ok {
@@ -1078,6 +1101,8 @@ func (s *Store) computePatchSnapshot(ctx context.Context) (*patchSnapshot, error
 
 		summary.Waiting++
 		summary.WaitingByHost[f.hostID]++
+		group.Waiting++
+		summary.ByGroup[f.hostGroup] = group
 		var bid string
 		switch f.stuck {
 		case "eol":

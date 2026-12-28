@@ -6,6 +6,7 @@ import { CheckCheck, Download, KeyRound, Pencil, ScanLine, ScrollText, Trash2 } 
 import { Confirm } from "@/components/confirm"
 import { Commands, Empty, EolText, Exploited, Facts, Failed, HEALTH, Head, Health, Inspector, KIND, Nothing, Notice, PageSkeleton, Paged, Rows, Section, SevCells, SevHeads, SevTag, Views, When, Workspace, sevText } from "@/components/parts"
 import { EventList, ScanSheet, ScanTable } from "@/components/records"
+import { Trend } from "@/components/trend"
 import { Button } from "@/components/ui/button"
 import { Checkbox } from "@/components/ui/checkbox"
 import { Input } from "@/components/ui/input"
@@ -83,12 +84,13 @@ function HostView({ host: h, hostById, images, imageByKey, f, wide }: {
             ...(h.kind === "docker" || mine.length ? [{ to: to("images"), label: "Containers", count: mine.reduce((n, i) => n + (i.hosts.find((x) => x.id === h.id)?.containers.length ?? 0), 0), on: tab === "images" }] : []),
             { to: to("targets"), label: "Package lists", count: h.targets, on: tab === "targets" },
             { to: to("scans"), label: "Scans", on: tab === "scans" },
+            { to: to("history"), label: "History", on: tab === "history" },
             { to: to("logs"), label: "Log", on: tab === "logs" },
           ]} />
         </Head>
       }
     >
-      {tab === "waiting" ? <WaitingHere host={h} rows={patch.waiting_vulns ?? []} /> : tab === "images" ? <Images host={h} query={hostImages} /> : tab === "targets" ? <Targets host={h} /> : tab === "scans" ? <Scans host={h} /> : tab === "logs" ? <Logs host={h} /> : <Fixes host={h} fixes={fixes} />}
+      {tab === "waiting" ? <WaitingHere host={h} rows={patch.waiting_vulns ?? []} /> : tab === "images" ? <Images host={h} query={hostImages} /> : tab === "targets" ? <Targets host={h} /> : tab === "scans" ? <Scans host={h} /> : tab === "history" ? <Trend hostId={h.id} /> : tab === "logs" ? <Logs host={h} /> : <Fixes host={h} fixes={fixes} />}
       {!wide && <div className="mt-6 border-t">{side}</div>}
     </Workspace>
   )

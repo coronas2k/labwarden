@@ -88,6 +88,9 @@ func (s *Store) PruneScans(ctx context.Context, keepDays int) (int64, error) {
 	}
 	const batch = 5000
 	cutoff := time.Now().UTC().AddDate(0, 0, -keepDays).Format(time.RFC3339)
+	if _, err := s.w.ExecContext(ctx, `DELETE FROM target_stops WHERE resumed_at < ?`, cutoff); err != nil {
+		return 0, err
+	}
 	var total int64
 	for {
 		if err := ctx.Err(); err != nil {

@@ -7,7 +7,7 @@ import { createTestQueryClient, renderWithProviders } from "@/test/render"
 
 const EMPTY_PATCH: PatchResponse = {
   data_version: 1,
-  summary: { active: 0, fixable: 0, waiting: 0, kev: 0, fresh_7d: 0, by_host: {}, fixable_by_host: {}, waiting_by_host: {} },
+  summary: { active: 0, fixable: 0, waiting: 0, kev: 0, fresh_7d: 0, by_host: {}, fixable_by_host: {}, waiting_by_host: {}, by_group: {} },
   kev_totals: {},
   fixes: [],
   blocks: [],

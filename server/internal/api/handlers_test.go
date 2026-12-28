@@ -121,6 +121,25 @@ func TestHostUpdateDeleteGroupsAndTrends(t *testing.T) {
 		t.Fatalf("trends: status %d len=%d", resp.StatusCode, len(trends))
 	}
 
+	// The scopes read the scans: web-1 alone, its group, and both hosts agree.
+	total := func(query string) int {
+		t.Helper()
+		var days []store.DailyStat
+		if code := getJSON(t, c, ts.URL+"/api/v1/trends?days=14"+query, &days); code != http.StatusOK || len(days) != 1 {
+			t.Fatalf("trends%s: status %d days=%+v", query, code, days)
+		}
+		return days[0].Total
+	}
+	host := total("&host_id=" + hid)
+	if both := total("&group=prod&group=default"); host == 0 || total("&group=prod") != host || both != 2*host || total("") != both {
+		t.Errorf("scoped trends: host %d, both groups %d, fleet %d", host, both, total(""))
+	}
+	for _, bad := range []string{"x", "0", "-1"} {
+		if code := getJSON(t, c, ts.URL+"/api/v1/trends?host_id="+bad, nil); code != http.StatusBadRequest {
+			t.Errorf("trends host_id=%s: status %d, want 400", bad, code)
+		}
+	}
+
 	if code := doJSON(t, c, http.MethodDelete, ts.URL+"/api/v1/hosts/bad", "", nil); code != http.StatusBadRequest {
 		t.Errorf("deleteHost bad id: status %d, want 400", code)
 	}
