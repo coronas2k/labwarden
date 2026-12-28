@@ -78,6 +78,7 @@ type Server struct {
 	tokenEvents  *eventGate
 	cookieWarn   *eventGate        // see warnSecureCookieOverHTTP
 	oidcEvents   *eventGate        // failed and refused oidc logins
+	oidcStarts   *clientBudget     // oidc logins started per client
 	fps          map[string]string // fingerprint per way to sign in that is on, see store.ValidSession
 	oidc         *oidcLogin        // nil when off
 	public       *url.URL          // cfg.PublicURL, nil when unset or unusable
@@ -94,7 +95,8 @@ func New(cfg Config, st *store.Store, sc *scanner.Scanner, q *jobs.Queue, nt *no
 		limiter: newLoginLimiter(), budget: newFailBudget(loginBudget, loginBudgetWindow),
 		agentLimiter: newLoginLimiter(), agentEvents: newEventGate(rejectedAgentEvery),
 		tokenLimiter: newLoginLimiter(), tokenEvents: newEventGate(rejectedTokenEvery),
-		cookieWarn: newEventGate(insecureCookieWarnEvery), oidcEvents: newEventGate(rejectedTokenEvery), fps: map[string]string{}}
+		cookieWarn: newEventGate(insecureCookieWarnEvery), oidcEvents: newEventGate(rejectedTokenEvery),
+		oidcStarts: newClientBudget(oidcStartBudget, oidcStartWindow), fps: map[string]string{}}
 	if s.passwordLogin() {
 		s.fps[store.AuthPassword] = passwordFingerprint(cfg.SessionKey, cfg.AdminPassword)
 	}

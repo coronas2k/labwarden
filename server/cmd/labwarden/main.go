@@ -170,10 +170,10 @@ func run(log *slog.Logger) error {
 		p := filepath.Join(dataDir, adminPasswordFile)
 		log.Info("admin password is in " + p + "; show it with: docker compose exec labwarden cat " + p)
 	}
-	if ssoOnly {
-		adminPw = ""
-	} else if err := api.CheckAuthConfig(adminPw, authOff); err != nil {
-		return err
+	if !ssoOnly {
+		if err := api.CheckAuthConfig(adminPw, authOff); err != nil {
+			return err
+		}
 	}
 	proxies, err := api.ParseTrustedProxies(os.Getenv("LABWARDEN_TRUSTED_PROXIES"))
 	if err != nil {

@@ -32,7 +32,9 @@ const (
 func (s *Server) authEnabled() bool { return !s.cfg.AuthDisabled }
 
 // passwordLogin: the admin password opens a session.
-func (s *Server) passwordLogin() bool { return s.authEnabled() && s.cfg.AdminPassword != "" }
+func (s *Server) passwordLogin() bool {
+	return s.authEnabled() && s.cfg.AdminPassword != "" && (s.cfg.OIDC == nil || !s.cfg.OIDC.DisablePassword)
+}
 
 // passwordFingerprint ties sessions to the admin password they were opened
 // with: change the password and every session ends.

@@ -2,6 +2,8 @@ package store
 
 import (
 	"context"
+	"database/sql"
+	"path/filepath"
 	"testing"
 	"time"
 )
@@ -214,5 +216,43 @@ func TestOIDCStates(t *testing.T) {
 	_ = s.r.QueryRowContext(ctx, `SELECT count(*) FROM oidc_states`).Scan(&n)
 	if n > maxOIDCStates || !take("b") || !take("c") {
 		t.Fatalf("%d states kept, want at most %d with the newest", n, maxOIDCStates)
+	}
+}
+
+// An upgrade keeps the admin signed in.
+func TestMigrationV28KeepsSessions(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "v27.db")
+	raw, err := sql.Open("sqlite", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer raw.Close()
+	exec := func(q string, args ...any) {
+		t.Helper()
+		if _, err := raw.Exec(q, args...); err != nil {
+			t.Fatalf("%s: %v", q, err)
+		}
+	}
+	exec(`CREATE TABLE schema_migrations (version INTEGER PRIMARY KEY)`)
+	for i := range 27 {
+		exec(migrations[i])
+		exec(`INSERT INTO schema_migrations(version) VALUES (?)`, i+1)
+	}
+	now := time.Now()
+	exec(`INSERT INTO sessions(id_hash, created_at, expires_at, last_seen, ip, user_agent, pw_fp) VALUES (?,?,?,?,'','','pw-fp')`,
+		hashToken("old"), stamp(now), stamp(now.Add(time.Hour)), stamp(now))
+	raw.Close()
+
+	s, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	fps := map[string]string{AuthPassword: "pw-fp", AuthOIDC: "sso-fp"}
+	if err := s.DeleteStaleSessions(t.Context(), fps); err != nil {
+		t.Fatal(err)
+	}
+	if who, err := s.ValidSession(t.Context(), "old", fps, time.Hour); err != nil || who == nil || who.Method != AuthPassword {
+		t.Fatalf("session after the upgrade = %+v, %v", who, err)
 	}
 }

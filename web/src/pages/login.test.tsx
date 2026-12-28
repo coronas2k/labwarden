@@ -85,7 +85,7 @@ describe("LoginPage", () => {
   })
 
   it("explains a failed login at the identity provider and restores the page", async () => {
-    for (const [result, text] of [["refused", /may not open LabWarden/], ["ok", /did not save the session cookie/], ["constructor", /did not finish/]] as const) {
+    for (const [result, text] of [["refused", /may not open LabWarden/], ["ok", /did not save the session cookie/], ["busy", /Too many sign-ins/], ["constructor", /did not finish/]] as const) {
       sessionStorage.setItem("labwarden-login-return", "/hosts?q=web")
       window.history.replaceState(null, "", `/?login=${result}`)
       vi.resetModules()

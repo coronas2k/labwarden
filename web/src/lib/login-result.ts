@@ -8,6 +8,7 @@ const MESSAGES: Record<string, string> = {
   denied: "The identity provider did not let you sign in.",
   expired: "That sign-in took too long or was already used. Try again.",
   unavailable: "The identity provider did not answer. Try again in a moment.",
+  busy: "Too many sign-ins from your address. Wait a minute and try again.",
   failed: "The sign-in did not finish. The LabWarden log says why.",
 }
 

@@ -31,6 +31,10 @@ const (
 	oidcTimeout      = 10 * time.Second // each request to the provider
 	oidcRetryAfter   = 5 * time.Second  // between tries to reach a provider that failed
 	oidcDefaultScope = "openid profile email"
+	// Logins one client may start at once; all of them come back over the
+	// window. Generous, because users behind an unlisted proxy share an address.
+	oidcStartBudget = 60
+	oidcStartWindow = 2 * time.Minute
 )
 
 // OIDCConfig is one identity provider and who may sign in through it. A user
@@ -131,6 +135,7 @@ type oidcLogin struct {
 
 	mu       sync.Mutex
 	provider *oidc.Provider // nil until the provider answered
+	conf     *oauth2.Config // kept with provider: it remembers how the provider takes the client secret
 	failed   time.Time
 	err      error
 }
@@ -156,41 +161,39 @@ func (o *oidcLogin) fingerprint() string {
 
 // discover asks the provider for its endpoints, once. It happens at the first
 // login rather than at startup, so LabWarden starts while the provider is down.
-func (o *oidcLogin) discover() (*oidc.Provider, error) {
+func (o *oidcLogin) discover() (*oidc.Provider, *oauth2.Config, error) {
 	o.mu.Lock()
 	defer o.mu.Unlock()
 	if o.provider != nil {
-		return o.provider, nil
+		return o.provider, o.conf, nil
 	}
 	if time.Since(o.failed) < oidcRetryAfter {
-		return nil, o.err
+		return nil, nil, o.err
 	}
 	// Not the request's context: the answer is kept for later logins.
 	p, err := oidc.NewProvider(oidc.ClientContext(context.Background(), o.client), o.Issuer)
 	if err != nil {
 		o.failed, o.err = time.Now(), err
-		return nil, err
+		return nil, nil, err
 	}
-	o.provider = p
-	return p, nil
-}
-
-func (o *oidcLogin) oauth(p *oidc.Provider) *oauth2.Config {
 	ep := p.Endpoint()
 	if o.ClientSecret == "" {
 		ep.AuthStyle = oauth2.AuthStyleInParams
 	}
-	return &oauth2.Config{ClientID: o.ClientID, ClientSecret: o.ClientSecret, Endpoint: ep, RedirectURL: o.callbackURL(), Scopes: o.Scopes}
+	o.provider = p
+	o.conf = &oauth2.Config{ClientID: o.ClientID, ClientSecret: o.ClientSecret, Endpoint: ep, RedirectURL: o.callbackURL(), Scopes: o.Scopes}
+	return o.provider, o.conf, nil
 }
 
 // cookie binds a login to the browser that started it. It is SameSite=Lax
 // because the provider sends the browser back from another site, where the
-// Strict session cookie would be missing.
+// Strict session cookie would be missing. Over HTTPS the __Host- prefix keeps
+// other sites on the same domain from planting one, and needs Path=/.
 func (o *oidcLogin) cookie(value string) *http.Cookie {
-	c := &http.Cookie{Name: "labwarden_oidc", Value: value, Path: "/api/v1" + oidcPath, MaxAge: int(oidcStateTTL.Seconds()),
+	c := &http.Cookie{Name: "labwarden_oidc", Value: value, Path: "/", MaxAge: int(oidcStateTTL.Seconds()),
 		HttpOnly: true, SameSite: http.SameSiteLaxMode}
 	if strings.HasPrefix(o.PublicURL, "https:") {
-		c.Name, c.Secure = "__Secure-"+c.Name, true
+		c.Name, c.Secure = "__Host-"+c.Name, true
 	}
 	if value == "" {
 		c.MaxAge = -1
@@ -251,17 +254,34 @@ func (c *OIDCConfig) allowed(subject string, cl oidcClaims) bool {
 	return slices.ContainsFunc(cl.Groups, func(g string) bool { return slices.Contains(c.AllowedGroups, g) })
 }
 
+// withoutBody drops the body of a provider's answer from err: a provider may
+// repeat the request in it, and with that the client secret or a token.
+func withoutBody(err error) error {
+	var re *oauth2.RetrieveError
+	if errors.As(err, &re) {
+		status := "an error"
+		if re.Response != nil {
+			status = re.Response.Status
+		}
+		return fmt.Errorf("the provider answered %s, error %q, description %q", status, re.ErrorCode, re.ErrorDescription)
+	}
+	// go-oidc reports an answer other than 200 as "<status>: <body>".
+	if status, _, ok := strings.Cut(err.Error(), ": "); ok && status != "" && '1' <= status[0] && status[0] <= '5' {
+		return errors.New("the provider answered " + status)
+	}
+	return err
+}
+
 // identify exchanges the code and returns who the provider says signed in.
 func (o *oidcLogin) identify(ctx context.Context, code, nonce, verifier string) (subject string, cl oidcClaims, err error) {
-	p, err := o.discover()
+	p, conf, err := o.discover()
 	if err != nil {
 		return "", cl, err
 	}
 	ctx = oidc.ClientContext(ctx, o.client)
-	conf := o.oauth(p)
 	tok, err := conf.Exchange(ctx, code, oauth2.VerifierOption(verifier))
 	if err != nil {
-		return "", cl, fmt.Errorf("exchange the code: %w", err)
+		return "", cl, fmt.Errorf("exchange the code: %w", withoutBody(err))
 	}
 	raw, _ := tok.Extra("id_token").(string)
 	if raw == "" {
@@ -286,7 +306,7 @@ func (o *oidcLogin) identify(ctx context.Context, code, nonce, verifier string) 
 	noName := cl.Username == "" && cl.Name == ""
 	if (noEmail && len(o.AllowedEmails) > 0 || cl.Groups == nil && len(o.AllowedGroups) > 0 || noName) && p.UserInfoEndpoint() != "" {
 		var more oidcClaims
-		info, err := p.UserInfo(ctx, conf.TokenSource(ctx, tok))
+		info, err := p.UserInfo(ctx, oauth2.StaticTokenSource(tok))
 		if err == nil && info.Subject != id.Subject {
 			err = errors.New("it is about another subject")
 		}
@@ -297,7 +317,7 @@ func (o *oidcLogin) identify(ctx context.Context, code, nonce, verifier string) 
 			if o.allowed(id.Subject, cl) {
 				return id.Subject, cl, nil // only the name is missing
 			}
-			return "", cl, fmt.Errorf("read UserInfo: %w", err)
+			return "", cl, fmt.Errorf("read UserInfo: %w", withoutBody(err))
 		}
 		if noEmail {
 			cl.Email, cl.Verified = more.Email, more.Verified
@@ -324,7 +344,13 @@ func (s *Server) oidcStart(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusNotFound, "not found")
 		return
 	}
-	p, err := s.oidc.discover()
+	// Every login under way takes a place in a bounded table, and may cost the
+	// provider a request. This limits both: a callback needs a started login.
+	if !s.oidcStarts.allow(s.clientIP(r)) {
+		loginResult(w, r, "busy")
+		return
+	}
+	_, conf, err := s.oidc.discover()
 	if err != nil {
 		s.log.Error("identity provider", "err", clean(err.Error(), 300))
 		loginResult(w, r, "unavailable")
@@ -337,7 +363,7 @@ func (s *Server) oidcStart(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	http.SetCookie(w, s.oidc.cookie(s.oidc.mac("oidc-state", state)))
-	http.Redirect(w, r, s.oidc.oauth(p).AuthCodeURL(state, oidc.Nonce(nonce), oauth2.S256ChallengeOption(verifier)), http.StatusSeeOther)
+	http.Redirect(w, r, conf.AuthCodeURL(state, oidc.Nonce(nonce), oauth2.S256ChallengeOption(verifier)), http.StatusSeeOther)
 }
 
 // oidcCallback is where the identity provider sends the browser back to.

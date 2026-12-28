@@ -1,7 +1,9 @@
 package api
 
 import (
+	"cmp"
 	"crypto"
+	"crypto/hmac"
 	"crypto/rand"
 	"crypto/rsa"
 	"crypto/sha256"
@@ -20,6 +22,8 @@ import (
 	"testing/fstest"
 	"time"
 
+	"golang.org/x/oauth2"
+
 	"github.com/coronas2k/labwarden/server/internal/store"
 )
 
@@ -33,6 +37,9 @@ type fakeIdP struct {
 	claims   map[string]any // overrides of the ID token; nil drops the claim
 	userInfo map[string]any // nil: no answer
 	signWith *rsa.PrivateKey
+	alg      string                // of the ID token, instead of RS256
+	echo     bool                  // refuse every request and repeat it in the answer
+	tokens   int                   // token requests
 	codes    map[string]url.Values // authorization requests by code
 }
 
@@ -64,6 +71,12 @@ func newFakeIdP(t *testing.T) *fakeIdP {
 	})
 	mux.HandleFunc("POST /token", func(w http.ResponseWriter, r *http.Request) {
 		_ = r.ParseForm()
+		p.tokens++
+		if p.echo {
+			_, secret, _ := r.BasicAuth()
+			http.Error(w, secret+" "+r.Form.Encode(), http.StatusBadGateway)
+			return
+		}
 		q, ok := p.codes[r.Form.Get("code")]
 		delete(p.codes, r.Form.Get("code"))
 		challenge := sha256.Sum256([]byte(r.Form.Get("code_verifier")))
@@ -78,12 +91,24 @@ func newFakeIdP(t *testing.T) *fakeIdP {
 		maps.Copy(claims, p.claims)
 		maps.DeleteFunc(claims, func(_ string, v any) bool { return v == nil })
 		body, _ := json.Marshal(claims)
-		signed := b64([]byte(`{"alg":"RS256","kid":"k"}`)) + "." + b64(body)
+		signed := b64([]byte(`{"alg":"`+cmp.Or(p.alg, "RS256")+`","kid":"k"}`)) + "." + b64(body)
 		sum := sha256.Sum256([]byte(signed))
 		sig, _ := rsa.SignPKCS1v15(rand.Reader, p.signWith, crypto.SHA256, sum[:])
+		switch p.alg {
+		case "none":
+			sig = nil
+		case "HS256":
+			m := hmac.New(sha256.New, []byte(secret))
+			m.Write([]byte(signed))
+			sig = m.Sum(nil)
+		}
 		writeJSON(w, 200, map[string]any{"access_token": "at", "token_type": "Bearer", "id_token": signed + "." + b64(sig)})
 	})
 	mux.HandleFunc("GET /userinfo", func(w http.ResponseWriter, r *http.Request) {
+		if p.echo {
+			http.Error(w, r.Header.Get("Authorization"), http.StatusBadGateway)
+			return
+		}
 		if p.userInfo == nil || r.Header.Get("Authorization") != "Bearer at" {
 			http.Error(w, "no", http.StatusUnauthorized)
 			return
@@ -289,6 +314,105 @@ func TestOIDCWhoMaySignIn(t *testing.T) {
 	}
 }
 
+// Only the provider's own keys count, whatever the ID token says about itself.
+func TestOIDCSigningAlgorithm(t *testing.T) {
+	p := newFakeIdP(t)
+	ts, _ := oidcServer(t, p, func(c *Config) { c.OIDC.AllowedEmails, c.OIDC.AllowAnyUser = nil, true })
+	for alg, want := range map[string]string{"": "ok", "none": "failed", "HS256": "failed"} {
+		p.set(func() { p.alg = alg })
+		if got := ssoLogin(t, ts, browser()); got != want {
+			t.Errorf("alg %q: login = %q, want %q", alg, got, want)
+		}
+	}
+}
+
+// A provider that repeats the request in an error must not put it in the log.
+func TestOIDCErrorsHoldNoSecrets(t *testing.T) {
+	p := newFakeIdP(t)
+	o := newOIDCLogin(OIDCConfig{Issuer: p.URL, ClientID: "labwarden", ClientSecret: "s3cret", AllowedGroups: []string{"admins"}}, []byte("k"))
+	p.set(func() { p.echo = true })
+	_, _, err := o.identify(t.Context(), "the-code", "n", "the-verifier")
+	if err == nil || !strings.Contains(err.Error(), "502") {
+		t.Fatalf("exchange: err = %v, want the status", err)
+	}
+	for _, secret := range []string{"s3cret", "the-code", "the-verifier"} {
+		if strings.Contains(err.Error(), secret) {
+			t.Errorf("exchange: the error holds %q", secret)
+		}
+	}
+	_, err = o.provider.UserInfo(t.Context(), oauth2.StaticTokenSource(&oauth2.Token{AccessToken: "at-secret"}))
+	if err == nil || !strings.Contains(err.Error(), "at-secret") {
+		t.Fatalf("UserInfo: err = %v, want the repeated request", err)
+	}
+	if got := withoutBody(err).Error(); got != "the provider answered 502 Bad Gateway" {
+		t.Errorf("UserInfo: %q", got)
+	}
+}
+
+func TestOIDCStartIsLimitedPerClient(t *testing.T) {
+	p := newFakeIdP(t)
+	srv, _ := newTestAPI(t, func(c *Config) {
+		c.OIDC = &OIDCConfig{Issuer: p.URL, ClientID: "labwarden", ClientSecret: "s3cret", Scopes: []string{"openid"}, PublicURL: "http://d"}
+	})
+	now := time.Now()
+	srv.oidcStarts.now = func() time.Time { return now }
+	h := srv.Handler()
+	start := func(ip string) bool {
+		r := httptest.NewRequest(http.MethodGet, "/api/v1/auth/oidc/start", nil)
+		r.RemoteAddr = ip + ":5000"
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, r)
+		to := w.Header().Get("Location")
+		if to != "/?login=busy" && !strings.HasPrefix(to, p.URL+"/auth?") {
+			t.Fatalf("start = %q", to)
+		}
+		return to != "/?login=busy"
+	}
+	for i := range oidcStartBudget {
+		if !start("192.0.2.1") {
+			t.Fatalf("start %d refused", i+1)
+		}
+	}
+	if start("192.0.2.1") {
+		t.Error("no limit")
+	}
+	if !start("192.0.2.2") {
+		t.Error("another client is held back too")
+	}
+	now = now.Add(oidcStartWindow / oidcStartBudget)
+	if !start("192.0.2.1") || start("192.0.2.1") {
+		t.Error("want one more start after a while")
+	}
+
+	// A full table refuses new clients until the others have been quiet.
+	srv.oidcStarts.max = 2
+	if start("192.0.2.3") {
+		t.Error("the table grew past its limit")
+	}
+	now = now.Add(oidcStartWindow)
+	if !start("192.0.2.3") {
+		t.Error("quiet clients were not forgotten")
+	}
+}
+
+// Once a login worked, a failed one costs the provider one request, not two.
+func TestOIDCFailedExchangeIsNotRepeated(t *testing.T) {
+	p := newFakeIdP(t)
+	ts, _ := oidcServer(t, p, nil)
+	if got := ssoLogin(t, ts, browser()); got != "ok" {
+		t.Fatalf("login = %q", got)
+	}
+	p.set(func() { p.tokens, p.echo = 0, true })
+	if got := ssoLogin(t, ts, browser()); got != "failed" {
+		t.Fatalf("login = %q", got)
+	}
+	p.set(func() {
+		if p.tokens != 1 {
+			t.Errorf("%d token requests, want 1", p.tokens)
+		}
+	})
+}
+
 func TestOIDCState(t *testing.T) {
 	p := newFakeIdP(t)
 	ts, st := oidcServer(t, p, nil)
@@ -360,7 +484,7 @@ func TestOIDCCookies(t *testing.T) {
 	}
 	start := get("/api/v1/auth/oidc/start")
 	ck := start.Cookies()[0]
-	if ck.Name != "__Secure-labwarden_oidc" || !ck.Secure || !ck.HttpOnly || ck.SameSite != http.SameSiteLaxMode || ck.Path != "/api/v1/auth/oidc" || ck.MaxAge != 600 {
+	if ck.Name != "__Host-labwarden_oidc" || !ck.Secure || !ck.HttpOnly || ck.SameSite != http.SameSiteLaxMode || ck.Path != "/" || ck.Domain != "" || ck.MaxAge != 600 {
 		t.Errorf("state cookie = %+v", ck)
 	}
 	to, _ := url.Parse(start.Header.Get("Location"))
@@ -384,7 +508,7 @@ func TestOIDCCookies(t *testing.T) {
 			if !ck.Secure || ck.SameSite != http.SameSiteStrictMode {
 				t.Errorf("session cookie = %+v", ck)
 			}
-		case "__Secure-labwarden_oidc":
+		case "__Host-labwarden_oidc":
 			if ck.MaxAge != -1 {
 				t.Errorf("state cookie is not deleted: %+v", ck)
 			}
@@ -429,6 +553,7 @@ func TestSignInModes(t *testing.T) {
 		{"password only", off, true, false, false},
 		{"both", nil, true, true, false},
 		{"identity provider only", func(c *Config) { c.AdminPassword = "" }, false, true, false},
+		{"identity provider only, password still set", func(c *Config) { c.OIDC.DisablePassword = true }, false, true, false},
 		{"open", func(c *Config) { c.OIDC, c.AdminPassword, c.AuthDisabled = nil, "", true }, false, false, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

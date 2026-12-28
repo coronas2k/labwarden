@@ -67,7 +67,7 @@ Each list is comma-separated, and matching **one entry of any list** is enough.
 | Variable | Matches |
 |---|---|
 | `LABWARDEN_OIDC_ALLOWED_EMAILS` | The email address, in upper or lower case. The provider must also send `email_verified: true`; an address it does not confirm is refused. |
-| `LABWARDEN_OIDC_ALLOWED_GROUPS` | One of the user's groups (the `groups` claim), exactly as written. |
+| `LABWARDEN_OIDC_ALLOWED_GROUPS` | One of the user's groups (the `groups` claim), exactly as written. A name that contains a comma, such as an LDAP path, cannot be listed: have the provider send short names. |
 | `LABWARDEN_OIDC_ALLOWED_SUBJECTS` | The provider's fixed ID for the user (the `sub` claim). It never changes, even if the email address does. |
 
 LabWarden reads these from the ID token. If something it needs is not there, it asks the provider's UserInfo endpoint.
@@ -104,7 +104,7 @@ This signs out everyone who used the password. **If the identity provider breaks
 ## Sessions
 
 - A session lasts as long as one opened with the password: 24 hours without use, 7 days at most. LabWarden checks with the provider at sign-in only. Disabling a user there does not end their LabWarden session: take them off the list, or click **Sign out everywhere** under **Settings → Scanner and system**.
-- Changing the issuer, the client ID or a list ends all single sign-on sessions. So does removing the settings.
+- Changing the issuer, the client ID, a list or `LABWARDEN_OIDC_ALLOW_ANY_USER` ends all single sign-on sessions. So does removing the settings.
 - Changing the admin password ends only sessions opened with the password.
 - **Sign out** ends the LabWarden session, not the one at the identity provider.
 
@@ -133,4 +133,5 @@ The file must be in PEM format and readable for everyone.
 | The provider complains about the redirect URL | It does not match `LABWARDEN_PUBLIC_URL` plus `/api/v1/auth/oidc/callback`. |
 | "Your account may not open LabWarden" | No list matches. The entry in **Activity → Log** says who was refused, and whether the email address is unconfirmed. |
 | "That sign-in took too long or was already used" | More than 10 minutes passed, or the browser came back without the cookie it started with. |
+| "Too many sign-ins from your address" | More than 60 were started in a short time; it allows one more every 2 seconds. Behind a reverse proxy that is not in `LABWARDEN_TRUSTED_PROXIES`, all users share one address. |
 | "The sign-in did not finish" | See `docker compose logs labwarden`: often a wrong client secret, or clocks that differ between the two servers. |
