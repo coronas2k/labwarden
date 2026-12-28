@@ -335,13 +335,24 @@ func linkContainerImagesTx(ctx context.Context, tx *sql.Tx, hostID, targetID int
 	if targetType == "filesystem" {
 		return nil
 	}
+	// "<name> (<label>)" is an image of a labelled engine: only containers named
+	// <label>/... are on it (see engineLabel), and only they link to it.
+	name, label := target, ""
+	if i := strings.LastIndex(target, " ("); i > 0 && strings.HasSuffix(target, ")") {
+		name, label = target[:i], target[i+2:len(target)-1]
+	}
+	const sameEngine = `substr(container, 1, instr(container, '/')) = ?`
+	prefix := ""
+	if label != "" {
+		prefix = label + "/"
+	}
 	if _, err := tx.ExecContext(ctx, `
 		UPDATE container_images SET target_id = ?
-		WHERE host_id = ? AND (
+		WHERE host_id = ? AND `+sameEngine+` AND (
 		  ref = ? OR substr(replace(image_id,'sha256:',''),1,12) = ?
-		  OR image_id IN (SELECT image_id FROM container_images WHERE host_id = ?
+		  OR image_id IN (SELECT image_id FROM container_images WHERE host_id = ? AND `+sameEngine+`
 		    AND (ref = ? OR substr(replace(image_id,'sha256:',''),1,12) = ?)))`,
-		targetID, hostID, target, target, hostID, target, target); err != nil {
+		targetID, hostID, prefix, name, name, hostID, prefix, name, name); err != nil {
 		return fmt.Errorf("link container images: %w", err)
 	}
 	return nil

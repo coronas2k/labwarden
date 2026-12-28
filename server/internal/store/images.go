@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"fmt"
+	"slices"
 	"strings"
 
 	"github.com/coronas2k/labwarden/server/internal/registry"
@@ -51,6 +52,8 @@ func replaceHostImagesTx(ctx context.Context, tx *sql.Tx, hostID int64, imgs []C
 	// image_id and names it after the container's Config.Image (ref), or the
 	// 12-char image_id prefix when the container was started from a bare ID.
 	// Link each container to its target so its findings show on the image.
+	// On a host with several engines (rootless Podman), containers are named
+	// <label>/<container> and only link to targets of that label.
 	targets := map[string]int64{}
 	trows, err := tx.QueryContext(ctx, `SELECT name, id FROM targets WHERE host_id=? AND retired_at IS NULL`, hostID)
 	if err != nil {
@@ -73,20 +76,21 @@ func replaceHostImagesTx(ctx context.Context, tx *sql.Tx, hostID int64, imgs []C
 	targetIDs := make([]int64, len(imgs))
 	byImageID := map[string]int64{}
 	for i, c := range imgs {
-		id := targets[c.Ref]
+		label := engineLabel(c.Container)
+		id := targets[engineTarget(c.Ref, label)]
 		if id == 0 {
-			id = targets[shortID(c.ImageID)]
+			id = targets[engineTarget(shortID(c.ImageID), label)]
 		}
 		targetIDs[i] = id
 		if id != 0 {
-			byImageID[c.ImageID] = id
+			byImageID[label+"/"+c.ImageID] = id
 		}
 	}
 	for i, c := range imgs {
 		if targetIDs[i] == 0 {
 			// The agent deduplicates scans by image_id: two containers sharing
 			// one image under different refs link to the same single target.
-			targetIDs[i] = byImageID[c.ImageID]
+			targetIDs[i] = byImageID[engineLabel(c.Container)+"/"+c.ImageID]
 		}
 	}
 	ts := now()
@@ -135,7 +139,8 @@ func replaceHostImagesTx(ctx context.Context, tx *sql.Tx, hostID int64, imgs []C
 type ImageHost struct {
 	ID         int64    `json:"id"`
 	Name       string   `json:"name"`
-	TargetID   int64    `json:"target_id,omitempty"` // the scanned image target the containers link to
+	TargetID   int64    `json:"target_id,omitempty"`  // the scanned image target the containers link to
+	TargetIDs  []int64  `json:"target_ids,omitempty"` // all of them: root and a user can each have scanned the image
 	Containers []string `json:"containers"`
 }
 
@@ -483,6 +488,26 @@ func (r *ImageRow) upstream(driftSince, newestSince string) {
 	}
 }
 
+// engineLabel is the engine part of a container name the agent sent as
+// <label>/<container>, or "" for the host's main engine. Neither Docker nor
+// Podman allows a slash in a container name.
+func engineLabel(container string) string {
+	label, _, ok := strings.Cut(container, "/")
+	if !ok {
+		return ""
+	}
+	return label
+}
+
+// engineTarget is the name the agent gives the target of an image on a
+// labelled engine.
+func engineTarget(name, label string) string {
+	if label == "" {
+		return name
+	}
+	return name + " (" + label + ")"
+}
+
 func shortID(id string) string {
 	id = strings.TrimPrefix(id, "sha256:")
 	if len(id) > 12 {
@@ -513,6 +538,9 @@ func imageHosts(members string) ([]ImageHost, error) {
 		}
 		if m.Target != 0 {
 			out[i].TargetID = m.Target
+			if !slices.Contains(out[i].TargetIDs, m.Target) {
+				out[i].TargetIDs = append(out[i].TargetIDs, m.Target)
+			}
 		}
 		out[i].Containers = append(out[i].Containers, m.Container)
 	}

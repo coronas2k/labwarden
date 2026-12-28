@@ -287,6 +287,7 @@ export interface ImageHost {
   name: string
   containers: string[]
   target_id?: number
+  target_ids?: number[]
 }
 
 export interface ImageRow extends Counts {

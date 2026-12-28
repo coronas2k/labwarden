@@ -712,11 +712,11 @@ func loadPatchContext(ctx context.Context, q *sql.Tx) (*patchContext, error) {
 		}
 		seenT := map[int64]struct{}{}
 		for _, h := range ihs {
-			if h.TargetID > 0 {
-				if _, ok := seenT[h.TargetID]; !ok {
-					seenT[h.TargetID] = struct{}{}
-					im.targetIDs = append(im.targetIDs, h.TargetID)
-					c.imagesByTarget[h.TargetID] = append(c.imagesByTarget[h.TargetID], &im)
+			for _, id := range h.TargetIDs {
+				if _, ok := seenT[id]; !ok {
+					seenT[id] = struct{}{}
+					im.targetIDs = append(im.targetIDs, id)
+					c.imagesByTarget[id] = append(c.imagesByTarget[id], &im)
 				}
 			}
 		}
