@@ -545,7 +545,7 @@ func TestNotifyWorkersWiring(t *testing.T) {
 	if err := (&opCheckWorker{q: q}).Work(ctx, &river.Job[OpCheckArgs]{}); err != nil {
 		t.Fatal(err)
 	}
-	if err := (&digestWorker{q: q}).Work(ctx, &river.Job[DigestArgs]{}); err != nil {
+	if err := (&digestWorker{q: q}).Work(ctx, &river.Job[DigestArgs]{JobRow: &rivertype.JobRow{CreatedAt: time.Now()}}); err != nil {
 		t.Fatal(err)
 	}
 	if got := atomic.LoadInt32(&calls); got != 2 { // flush + digest; host is ok, no op alert
@@ -687,7 +687,7 @@ func TestWorkerInsertOptsAndTimeouts(t *testing.T) {
 	if err := (&opCheckWorker{q: q}).Work(ctx, &river.Job[OpCheckArgs]{}); err != nil {
 		t.Errorf("opCheckWorker nil notifier: %v", err)
 	}
-	if err := (&digestWorker{q: q}).Work(ctx, &river.Job[DigestArgs]{}); err != nil {
+	if err := (&digestWorker{q: q}).Work(ctx, &river.Job[DigestArgs]{JobRow: &rivertype.JobRow{CreatedAt: time.Now()}}); err != nil {
 		t.Errorf("digestWorker nil notifier: %v", err)
 	}
 }

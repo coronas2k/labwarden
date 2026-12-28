@@ -3,7 +3,18 @@ package store
 import (
 	"context"
 	"testing"
+
+	"github.com/coronas2k/labwarden/server/internal/grype"
 )
+
+// routed moves the outbox to channel 0 and lists that channel's queue.
+func routed(t *testing.T, s *Store, limit int) ([]PendingAlert, error) {
+	t.Helper()
+	if err := s.RoutePendingAlerts(t.Context(), []int64{0}); err != nil {
+		t.Fatal(err)
+	}
+	return s.ListPendingAlerts(t.Context(), 0, limit)
+}
 
 func TestPendingAlertsQueueListAndDrop(t *testing.T) {
 	ctx := context.Background()
@@ -12,7 +23,7 @@ func TestPendingAlertsQueueListAndDrop(t *testing.T) {
 	if _, err := s.IngestReport(ctx, IngestMeta{Host: "vm-1", Group: "prod"}, rep); err != nil {
 		t.Fatal(err)
 	}
-	rows, err := s.ListPendingAlerts(ctx, 5000)
+	rows, err := routed(t, s, 5000)
 	if err != nil || len(rows) == 0 {
 		t.Fatalf("ListPendingAlerts = %d rows, %v", len(rows), err)
 	}
@@ -22,7 +33,7 @@ func TestPendingAlertsQueueListAndDrop(t *testing.T) {
 	if _, err := s.IngestReport(ctx, IngestMeta{Host: "vm-1", Rematch: true}, rep); err != nil {
 		t.Fatal(err)
 	}
-	if got, _ := s.ListPendingAlerts(ctx, 5000); len(got) != len(rows) {
+	if got, _ := routed(t, s, 5000); len(got) != len(rows) {
 		t.Fatalf("rematch queued duplicates: %d -> %d", len(rows), len(got))
 	}
 	// Attempts bump: after 2 bumps with max 2 the rows are gone.
@@ -41,26 +52,26 @@ func TestPendingAlertsQueueListAndDrop(t *testing.T) {
 func TestOpStateRoundTrip(t *testing.T) {
 	ctx := context.Background()
 	s := openTest(t)
-	if _, ok, err := s.GetOpState(ctx, "host", "vm-1"); err != nil || ok {
+	if _, ok, err := s.GetOpState(ctx, 0, "host", "vm-1"); err != nil || ok {
 		t.Fatalf("empty state: ok=%v err=%v", ok, err)
 	}
-	if err := s.SetOpState(ctx, "host", "vm-1", "stale"); err != nil {
+	if err := s.SetOpState(ctx, 0, "host", "vm-1", "stale"); err != nil {
 		t.Fatal(err)
 	}
-	if err := s.SetOpState(ctx, "host", "vm-2", "failing"); err != nil {
+	if err := s.SetOpState(ctx, 0, "host", "vm-2", "failing"); err != nil {
 		t.Fatal(err)
 	}
-	if st, ok, _ := s.GetOpState(ctx, "host", "vm-1"); !ok || st != "stale" {
+	if st, ok, _ := s.GetOpState(ctx, 0, "host", "vm-1"); !ok || st != "stale" {
 		t.Fatalf("state = %q %v", st, ok)
 	}
-	m, err := s.ListOpState(ctx, "host")
+	m, err := s.ListOpState(ctx, 0, "host")
 	if err != nil || len(m) != 2 {
 		t.Fatalf("ListOpState = %v, %v", m, err)
 	}
-	if err := s.DeleteOpState(ctx, "host", "vm-1"); err != nil {
+	if err := s.DeleteOpState(ctx, 0, "host", "vm-1"); err != nil {
 		t.Fatal(err)
 	}
-	if _, ok, _ := s.GetOpState(ctx, "host", "vm-1"); ok {
+	if _, ok, _ := s.GetOpState(ctx, 0, "host", "vm-1"); ok {
 		t.Fatal("state not deleted")
 	}
 }
@@ -104,7 +115,7 @@ func TestDigestAndHostStatuses(t *testing.T) {
 	if err != nil || len(hs) != 1 || hs[0].Status != "failing" {
 		t.Fatalf("HostStatuses = %+v, %v", hs, err)
 	}
-	d, err := s.DigestSummary(ctx, 1)
+	d, err := s.DigestSummary(ctx, 1, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -140,7 +151,7 @@ func TestNotifyPendingSkippedWhenDisabled(t *testing.T) {
 	if len(res.NewFindings) == 0 {
 		t.Fatalf("expected IngestResult.NewFindings populated even when notifications are disabled")
 	}
-	pending, err := s.ListPendingAlerts(ctx, 1000)
+	pending, err := routed(t, s, 1000)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -153,11 +164,131 @@ func TestNotifyPendingSkippedWhenDisabled(t *testing.T) {
 	if _, err := s.IngestReport(ctx, IngestMeta{Host: "vm-on"}, fixture(t, "app-dir.json")); err != nil {
 		t.Fatal(err)
 	}
-	pending, err = s.ListPendingAlerts(ctx, 1000)
+	pending, err = routed(t, s, 1000)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if len(pending) != len(res.NewFindings) {
 		t.Fatalf("notify_pending rows with notifications enabled = %d, want %d", len(pending), len(res.NewFindings))
+	}
+}
+
+func TestRoutePendingAlertsPerChannel(t *testing.T) {
+	ctx := t.Context()
+	s := openTest(t)
+	res, err := s.IngestReport(ctx, IngestMeta{Host: "vm-1"}, fixture(t, "app-dir.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	total := len(res.NewFindings)
+	count := func(ch int64) int {
+		t.Helper()
+		rows, err := s.ListPendingAlerts(ctx, ch, 5000)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return len(rows)
+	}
+	route := func(chs ...int64) {
+		t.Helper()
+		if err := s.RoutePendingAlerts(ctx, chs); err != nil {
+			t.Fatal(err)
+		}
+	}
+	route(0, 7)
+	route(0, 7) // the outbox is empty now: nothing is queued twice
+	if count(0) != total || count(7) != total {
+		t.Fatalf("queued %d and %d, want %d each", count(0), count(7), total)
+	}
+	rows, err := s.ListPendingAlerts(ctx, 7, 5000)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.DeletePendingAlerts(ctx, []int64{rows[0].ID}); err != nil {
+		t.Fatal(err)
+	}
+	if count(0) != total || count(7) != total-1 {
+		t.Fatalf("after one delivery: %d and %d, want %d and %d", count(0), count(7), total, total-1)
+	}
+	route(0, 9) // 7 is gone; 9 is new and gets no old alerts
+	if count(0) != total || count(7) != 0 || count(9) != 0 {
+		t.Fatalf("after the channel change: %d, %d, %d", count(0), count(7), count(9))
+	}
+	if _, err := s.w.ExecContext(ctx, `DELETE FROM hosts WHERE id = ?`, res.HostID); err != nil {
+		t.Fatal(err)
+	}
+	var left int
+	if err := s.r.QueryRowContext(ctx, `SELECT COUNT(*) FROM notify_chan_pending`).Scan(&left); err != nil || left != 0 {
+		t.Fatalf("%d alerts left after the host was deleted, %v", left, err)
+	}
+}
+
+func TestDigestSummaryGroups(t *testing.T) {
+	ctx := t.Context()
+	s := openTest(t)
+	rep, empty := fixture(t, "app-dir.json"), fixture(t, "app-dir.json")
+	empty.Matches = nil
+	for host, group := range map[string]string{"vm-1": "prod", "vm-2": "lab"} {
+		for _, r := range []*grype.Report{empty, rep} { // a first scan counts nothing as new
+			if _, err := s.IngestReport(ctx, IngestMeta{Host: host, Group: group}, r); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	if _, err := s.CompleteRun(ctx, IngestMeta{Host: "vm-2", Group: "lab"}, "error", nil); err != nil {
+		t.Fatal(err)
+	}
+	digest := func(groups ...string) *DigestStats {
+		t.Helper()
+		d, err := s.DigestSummary(ctx, 1, groups)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return d
+	}
+	all, prod, lab, none := digest(), digest("prod"), digest("lab"), digest("dmz")
+	if prod.NewFindings == 0 || prod.OpenCritical == 0 || all.NewFindings != 2*prod.NewFindings || all.OpenCritical != 2*prod.OpenCritical {
+		t.Fatalf("all %+v, prod %+v", all, prod)
+	}
+	if prod.FailingHosts != 0 || lab.FailingHosts != 1 || all.FailingHosts != 1 {
+		t.Fatalf("failing hosts: prod %d, lab %d, all %d", prod.FailingHosts, lab.FailingHosts, all.FailingHosts)
+	}
+	if none.NewFindings != 0 || none.OpenCritical != 0 || none.OpenHigh != 0 || none.OpenKEV != 0 {
+		t.Fatalf("unknown group: %+v", none)
+	}
+}
+
+func TestRoutePendingAlertsBigBacklog(t *testing.T) {
+	ctx := t.Context()
+	s := openTest(t)
+	res, err := s.IngestReport(ctx, IngestMeta{Host: "vm-1"}, fixture(t, "app-dir.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	const total = 2*routeBatch + 10
+	if _, err := s.w.ExecContext(ctx, `DELETE FROM notify_pending`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.w.ExecContext(ctx, `WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i < ?)
+		INSERT INTO notify_pending(host_id, host, target_id, target, kind, vuln_id, severity, pkg_name, pkg_version, created_at)
+		SELECT ?, 'vm-1', ?, '/', 'scan', 'CVE-' || i, 'High', 'pkg', '1', '2026-01-01T00:00:00Z' FROM n`,
+		total, res.HostID, res.TargetID); err != nil {
+		t.Fatal(err)
+	}
+	// One batch is bounded and moves its alerts to every channel.
+	if n, err := s.routeBatch(ctx, `[0,7]`); err != nil || n != routeBatch {
+		t.Fatalf("batch = %d, %v; want %d", n, err, routeBatch)
+	}
+	if err := s.RoutePendingAlerts(ctx, []int64{0, 7}); err != nil {
+		t.Fatal(err)
+	}
+	var left, zero, seven int
+	if err := s.r.QueryRowContext(ctx, `SELECT (SELECT COUNT(*) FROM notify_pending),
+		(SELECT COUNT(DISTINCT vuln_id) FROM notify_chan_pending WHERE channel_id = 0),
+		(SELECT COUNT(*) FROM notify_chan_pending WHERE channel_id = 7)`).Scan(&left, &zero, &seven); err != nil {
+		t.Fatal(err)
+	}
+	if left != 0 || zero != total || seven != total {
+		t.Fatalf("outbox %d, channels %d and %d; want 0, %d, %d", left, zero, seven, total, total)
 	}
 }

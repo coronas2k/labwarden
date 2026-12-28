@@ -1,6 +1,7 @@
 package notify
 
 import (
+	"crypto/rand"
 	"context"
 	"encoding/json"
 	"io"
@@ -263,7 +264,7 @@ func TestDisabledNotifierDrainsQueue(t *testing.T) {
 	if sent := flush(t, n); sent != 0 {
 		t.Fatalf("sent = %d", sent)
 	}
-	rows, err := st.ListPendingAlerts(context.Background(), 10)
+	rows, err := st.ListPendingAlerts(context.Background(), EnvChannel, 10)
 	if err != nil || len(rows) != 0 {
 		t.Fatalf("pending = %v rows, %v; want empty", len(rows), err)
 	}
@@ -280,7 +281,7 @@ func TestFailedDeliveryRetriesThenDrops(t *testing.T) {
 		if sent := flush(t, n); sent != 0 {
 			t.Fatalf("flush %d sent %d", i, sent)
 		}
-		rows, err := st.ListPendingAlerts(ctx, 10)
+		rows, err := st.ListPendingAlerts(ctx, EnvChannel, 10)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -330,7 +331,7 @@ func TestFailedDeliveryRecoversBeforeLimit(t *testing.T) {
 		if sent := flush(t, n); sent != 0 {
 			t.Fatalf("flush %d sent %d, want 0", i, sent)
 		}
-		rows, err := st.ListPendingAlerts(ctx, 10)
+		rows, err := st.ListPendingAlerts(ctx, EnvChannel, 10)
 		if err != nil || len(rows) != 1 {
 			t.Fatalf("pending rows after failed attempt %d = %d, %v; want 1", i, len(rows), err)
 		}
@@ -341,7 +342,7 @@ func TestFailedDeliveryRecoversBeforeLimit(t *testing.T) {
 	if attempts != 3 {
 		t.Fatalf("webhook attempts = %d, want 3", attempts)
 	}
-	rows, err := st.ListPendingAlerts(ctx, 10)
+	rows, err := st.ListPendingAlerts(ctx, EnvChannel, 10)
 	if err != nil || len(rows) != 0 {
 		t.Fatalf("pending rows after recovery = %d, %v; want 0", len(rows), err)
 	}
@@ -459,7 +460,7 @@ func TestDigestEOLLine(t *testing.T) {
 	n, st := setup(t, Config{URL: ts.URL, MinSeverity: "Critical", Digest: "weekly"})
 	ctx := t.Context()
 	ingest(t, st, store.IngestMeta{Host: "vm", Kind: "vm", OS: "Debian GNU/Linux 10"}, report(t))
-	if err := n.SendDigest(ctx); err != nil {
+	if err := n.SendDigest(ctx, rand.Text()); err != nil {
 		t.Fatal(err)
 	}
 	if _, b := wait(t, h); strings.Contains(string(b), "EOL") {
@@ -468,7 +469,7 @@ func TestDigestEOLLine(t *testing.T) {
 	if err := st.SeedEOLCycles(ctx, []eol.Cycle{{Product: "debian", Cycle: "10", EOLFrom: "2024-06-30"}}); err != nil {
 		t.Fatal(err)
 	}
-	if err := n.SendDigest(ctx); err != nil {
+	if err := n.SendDigest(ctx, rand.Text()); err != nil {
 		t.Fatal(err)
 	}
 	if _, b := wait(t, h); !strings.Contains(string(b), "EOL") {
@@ -480,7 +481,7 @@ func TestDigestSends(t *testing.T) {
 	ts, h := receiver(t, http.StatusOK)
 	n, st := setup(t, Config{URL: ts.URL, MinSeverity: "Critical", Digest: "daily"})
 	ingest(t, st, store.IngestMeta{Host: "vm-1"}, report(t))
-	if err := n.SendDigest(context.Background()); err != nil {
+	if err := n.SendDigest(context.Background(), rand.Text()); err != nil {
 		t.Fatal(err)
 	}
 	_, b := wait(t, h)
@@ -488,7 +489,7 @@ func TestDigestSends(t *testing.T) {
 		t.Fatalf("digest payload: %s", b)
 	}
 	n2, _ := setup(t, Config{URL: ts.URL, MinSeverity: "Critical", Digest: "weekly"})
-	if err := n2.SendDigest(context.Background()); err != nil {
+	if err := n2.SendDigest(context.Background(), rand.Text()); err != nil {
 		t.Fatal(err)
 	}
 	_, b = wait(t, h)
@@ -496,7 +497,7 @@ func TestDigestSends(t *testing.T) {
 		t.Fatalf("weekly digest: %s", b)
 	}
 	n3, _ := setup(t, Config{URL: ts.URL, MinSeverity: "Critical"}) // off
-	if err := n3.SendDigest(context.Background()); err != nil {
+	if err := n3.SendDigest(context.Background(), rand.Text()); err != nil {
 		t.Fatal(err)
 	}
 	want(t, h, 0)
@@ -568,8 +569,8 @@ func TestConfigValidation(t *testing.T) {
 		n.cfg.Digest != "off" || n.cfg.DigestAt != "07:30" || n.cfg.Window != 60*time.Second {
 		t.Fatalf("defaults: %v %+v", err, n.cfg)
 	}
-	if n.Window() != 60*time.Second || n.Operational() || n.Digest() != "off" || n.DigestAt() != "07:30" {
-		t.Fatalf("accessors: window=%v op=%v digest=%q at=%q", n.Window(), n.Operational(), n.Digest(), n.DigestAt())
+	if n.Window() != 60*time.Second || n.Digest() != "off" || n.DigestAt() != "07:30" {
+		t.Fatalf("accessors: window=%v digest=%q at=%q", n.Window(), n.Digest(), n.DigestAt())
 	}
 }
 

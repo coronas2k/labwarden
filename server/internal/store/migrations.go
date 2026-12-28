@@ -684,4 +684,42 @@ CREATE TABLE host_repos (
   received_at INTEGER NOT NULL -- unix seconds; the lists age from here on
 );
 `,
+	// 23: alerts and operational alert state per notification channel, so one
+	// failing channel neither blocks the others nor repeats messages on them.
+	// Channel 0 is the one from LABWARDEN_NOTIFY_*; it takes over what was
+	// already sent. notify_op_state is unused from here on.
+	`
+CREATE TABLE notify_chan_pending (
+  id           INTEGER PRIMARY KEY,
+  channel_id   INTEGER NOT NULL,
+  host_id      INTEGER NOT NULL REFERENCES hosts(id) ON DELETE CASCADE,
+  host         TEXT NOT NULL,
+  target_id    INTEGER NOT NULL REFERENCES targets(id) ON DELETE CASCADE,
+  target       TEXT NOT NULL,
+  kind         TEXT NOT NULL,
+  vuln_id      TEXT NOT NULL,
+  severity     TEXT NOT NULL,
+  kev          INTEGER NOT NULL DEFAULT 0,
+  pkg_name     TEXT NOT NULL,
+  pkg_version  TEXT NOT NULL,
+  fix_state    TEXT NOT NULL DEFAULT '',
+  fix_versions TEXT NOT NULL DEFAULT '',
+  attempts     INTEGER NOT NULL DEFAULT 0,
+  created_at   TEXT NOT NULL
+);
+CREATE INDEX notify_chan_pending_channel ON notify_chan_pending(channel_id, id);
+CREATE INDEX notify_chan_pending_host ON notify_chan_pending(host_id);
+CREATE INDEX notify_chan_pending_target ON notify_chan_pending(target_id);
+
+CREATE TABLE notify_chan_op_state (
+  channel_id INTEGER NOT NULL,
+  kind       TEXT NOT NULL,
+  subject    TEXT NOT NULL,
+  state      TEXT NOT NULL,
+  alerted_at TEXT NOT NULL,
+  PRIMARY KEY(channel_id, kind, subject)
+) WITHOUT ROWID;
+INSERT INTO notify_chan_op_state(channel_id, kind, subject, state, alerted_at)
+  SELECT 0, kind, subject, state, alerted_at FROM notify_op_state;
+`,
 }

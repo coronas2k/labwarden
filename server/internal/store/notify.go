@@ -1,23 +1,26 @@
 package store
 
 // Notification persistence: notify_pending is the outbox every fresh finding
-// lands in (written by IngestReport, drained by the notifier's flush job) and
-// notify_op_state remembers which operational alerts were already sent so a
-// stale host or a failed DB update alerts once, not every check.
+// lands in (written by IngestReport). The notifier's flush job copies it into
+// notify_chan_pending, one row per channel, which each channel drains and
+// retries on its own. notify_chan_op_state remembers what each channel was
+// already told, so a stale host or a failed DB update alerts once, not every
+// check.
 
 import (
 	"context"
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"slices"
 	"strconv"
 	"strings"
 
 	"github.com/coronas2k/labwarden/server/internal/registry"
 )
 
-// PendingAlert is one queued notification row, with the host's current group
-// joined in so group filtering sees regroupings done after ingest.
+// PendingAlert is one notification row queued for a channel, with the host's
+// current group joined in so group filtering sees regroupings done after ingest.
 type PendingAlert struct {
 	ID         int64
 	HostID     int64
@@ -37,14 +40,63 @@ type PendingAlert struct {
 	CreatedAt  string
 }
 
-// ListPendingAlerts returns the oldest pending alert rows, up to limit.
-func (s *Store) ListPendingAlerts(ctx context.Context, limit int) ([]PendingAlert, error) {
-	if limit <= 0 {
-		limit = 5000
+// routeBatch bounds one routing transaction, so a big backlog does not keep
+// scans waiting for the only write connection.
+const routeBatch = 5000
+
+// RoutePendingAlerts moves the outbox into the queue of every given channel. A
+// crash leaves each alert either in the outbox or queued on all of them. Alerts
+// queued for a channel not listed are dropped, and without channels the outbox
+// is just emptied.
+func (s *Store) RoutePendingAlerts(ctx context.Context, channels []int64) error {
+	raw, err := json.Marshal(append([]int64{}, channels...)) // never null
+	if err != nil {
+		return err
 	}
+	if _, err := s.w.ExecContext(ctx, `DELETE FROM notify_chan_pending
+		WHERE channel_id NOT IN (SELECT value FROM json_each(?))`, string(raw)); err != nil {
+		return err
+	}
+	for {
+		n, err := s.routeBatch(ctx, string(raw))
+		if err != nil || n < routeBatch {
+			return err
+		}
+	}
+}
+
+// routeBatch routes the oldest alerts of the outbox in one transaction and
+// returns how many there were.
+func (s *Store) routeBatch(ctx context.Context, channels string) (int, error) {
+	tx, err := s.w.BeginTx(ctx, nil)
+	if err != nil {
+		return 0, err
+	}
+	defer tx.Rollback()
+	var n int
+	var last int64
+	if err := tx.QueryRowContext(ctx, `SELECT COUNT(*), COALESCE(MAX(id),0) FROM (SELECT id FROM notify_pending ORDER BY id LIMIT ?)`,
+		routeBatch).Scan(&n, &last); err != nil || n == 0 {
+		return 0, err
+	}
+	if _, err := tx.ExecContext(ctx, `INSERT INTO notify_chan_pending(channel_id, host_id, host, target_id, target, kind,
+			vuln_id, severity, kev, pkg_name, pkg_version, fix_state, fix_versions, attempts, created_at)
+		SELECT c.value, p.host_id, p.host, p.target_id, p.target, p.kind,
+			p.vuln_id, p.severity, p.kev, p.pkg_name, p.pkg_version, p.fix_state, p.fix_versions, p.attempts, p.created_at
+		FROM notify_pending p CROSS JOIN json_each(?) c WHERE p.id <= ? ORDER BY p.id`, channels, last); err != nil {
+		return 0, err
+	}
+	if _, err := tx.ExecContext(ctx, `DELETE FROM notify_pending WHERE id <= ?`, last); err != nil {
+		return 0, err
+	}
+	return n, tx.Commit()
+}
+
+// ListPendingAlerts returns the oldest alerts queued for a channel, up to limit.
+func (s *Store) ListPendingAlerts(ctx context.Context, channel int64, limit int) ([]PendingAlert, error) {
 	rows, err := s.r.QueryContext(ctx, `SELECT p.id, p.host_id, p.host, h.grp, p.target_id, p.target, p.kind,
 		p.vuln_id, p.severity, p.kev, p.pkg_name, p.pkg_version, p.fix_state, p.fix_versions, p.attempts, p.created_at
-		FROM notify_pending p JOIN hosts h ON h.id = p.host_id ORDER BY p.id LIMIT ?`, limit)
+		FROM notify_chan_pending p JOIN hosts h ON h.id = p.host_id WHERE p.channel_id = ? ORDER BY p.id LIMIT ?`, channel, limit)
 	if err != nil {
 		return nil, err
 	}
@@ -64,8 +116,8 @@ func (s *Store) ListPendingAlerts(ctx context.Context, limit int) ([]PendingAler
 	return out, rows.Err()
 }
 
-// DeletePendingAlerts drops rows by id (delivered, filtered out, deduplicated
-// or discarded because notifications are off).
+// DeletePendingAlerts drops queued rows by id (delivered, filtered out or
+// deduplicated).
 func (s *Store) DeletePendingAlerts(ctx context.Context, ids []int64) error {
 	if len(ids) == 0 {
 		return nil
@@ -74,7 +126,7 @@ func (s *Store) DeletePendingAlerts(ctx context.Context, ids []int64) error {
 	if err != nil {
 		return err
 	}
-	_, err = s.w.ExecContext(ctx, `DELETE FROM notify_pending WHERE id IN (SELECT value FROM json_each(?))`, string(raw))
+	_, err = s.w.ExecContext(ctx, `DELETE FROM notify_chan_pending WHERE id IN (SELECT value FROM json_each(?))`, string(raw))
 	return err
 }
 
@@ -93,10 +145,10 @@ func (s *Store) BumpPendingAlertAttempts(ctx context.Context, ids []int64, maxAt
 		return 0, err
 	}
 	defer tx.Rollback()
-	if _, err := tx.ExecContext(ctx, `UPDATE notify_pending SET attempts=attempts+1 WHERE id IN (SELECT value FROM json_each(?))`, string(raw)); err != nil {
+	if _, err := tx.ExecContext(ctx, `UPDATE notify_chan_pending SET attempts=attempts+1 WHERE id IN (SELECT value FROM json_each(?))`, string(raw)); err != nil {
 		return 0, err
 	}
-	res, err := tx.ExecContext(ctx, `DELETE FROM notify_pending WHERE attempts>=? AND id IN (SELECT value FROM json_each(?))`,
+	res, err := tx.ExecContext(ctx, `DELETE FROM notify_chan_pending WHERE attempts>=? AND id IN (SELECT value FROM json_each(?))`,
 		maxAttempts, string(raw))
 	if err != nil {
 		return 0, err
@@ -105,10 +157,10 @@ func (s *Store) BumpPendingAlertAttempts(ctx context.Context, ids []int64, maxAt
 	return dropped, tx.Commit()
 }
 
-// GetOpState returns the recorded state of an operational alert subject
+// GetOpState returns what a channel was last told about a subject
 // (e.g. kind "host", subject the host name); ok is false when none exists.
-func (s *Store) GetOpState(ctx context.Context, kind, subject string) (state string, ok bool, err error) {
-	err = s.r.QueryRowContext(ctx, `SELECT state FROM notify_op_state WHERE kind=? AND subject=?`, kind, subject).Scan(&state)
+func (s *Store) GetOpState(ctx context.Context, channel int64, kind, subject string) (state string, ok bool, err error) {
+	err = s.r.QueryRowContext(ctx, `SELECT state FROM notify_chan_op_state WHERE channel_id=? AND kind=? AND subject=?`, channel, kind, subject).Scan(&state)
 	if errors.Is(err, sql.ErrNoRows) {
 		return "", false, nil
 	}
@@ -118,23 +170,23 @@ func (s *Store) GetOpState(ctx context.Context, kind, subject string) (state str
 	return state, true, nil
 }
 
-// SetOpState records that an operational alert was sent for subject.
-func (s *Store) SetOpState(ctx context.Context, kind, subject, state string) error {
-	_, err := s.w.ExecContext(ctx, `INSERT INTO notify_op_state(kind, subject, state, alerted_at) VALUES (?,?,?,?)
-		ON CONFLICT(kind, subject) DO UPDATE SET state=excluded.state, alerted_at=excluded.alerted_at`,
-		kind, subject, state, now())
+// SetOpState records what was sent to a channel about subject.
+func (s *Store) SetOpState(ctx context.Context, channel int64, kind, subject, state string) error {
+	_, err := s.w.ExecContext(ctx, `INSERT INTO notify_chan_op_state(channel_id, kind, subject, state, alerted_at) VALUES (?,?,?,?,?)
+		ON CONFLICT(channel_id, kind, subject) DO UPDATE SET state=excluded.state, alerted_at=excluded.alerted_at`,
+		channel, kind, subject, state, now())
 	return err
 }
 
 // DeleteOpState forgets an alert's state so a future occurrence alerts again.
-func (s *Store) DeleteOpState(ctx context.Context, kind, subject string) error {
-	_, err := s.w.ExecContext(ctx, `DELETE FROM notify_op_state WHERE kind=? AND subject=?`, kind, subject)
+func (s *Store) DeleteOpState(ctx context.Context, channel int64, kind, subject string) error {
+	_, err := s.w.ExecContext(ctx, `DELETE FROM notify_chan_op_state WHERE channel_id=? AND kind=? AND subject=?`, channel, kind, subject)
 	return err
 }
 
-// ListOpState returns every recorded state of one kind (subject -> state).
-func (s *Store) ListOpState(ctx context.Context, kind string) (map[string]string, error) {
-	rows, err := s.r.QueryContext(ctx, `SELECT subject, state FROM notify_op_state WHERE kind=?`, kind)
+// ListOpState returns a channel's recorded states of one kind (subject -> state).
+func (s *Store) ListOpState(ctx context.Context, channel int64, kind string) (map[string]string, error) {
+	rows, err := s.r.QueryContext(ctx, `SELECT subject, state FROM notify_chan_op_state WHERE channel_id=? AND kind=?`, channel, kind)
 	if err != nil {
 		return nil, err
 	}
@@ -192,20 +244,26 @@ type OutdatedVulnImage struct {
 }
 
 // outdatedImagesSQL is the image query of ListImages limited to outdated
-// images, shared by the operational check and the digest count.
-var outdatedImagesSQL = ` FROM (` + strings.Replace(imageGroupSQL, "%s", "", 1) + `) g
-	LEFT JOIN (` + strings.Replace(imageVulnSQL, "%s", "", 1) + `) v ON v.repository = g.repository
+// images on hosts in groups (none = all), shared by the operational check and
+// the digest count.
+func outdatedImagesSQL(groups []string) (string, []any) {
+	var w where
+	w.in("h.grp", groups)
+	return ` FROM (` + strings.Replace(imageGroupSQL, "%s", w.sql(), 1) + `) g
+	LEFT JOIN (` + strings.Replace(imageVulnSQL, "%s", w.sql(), 1) + `) v ON v.repository = g.repository
 	  AND v.tag = g.tag AND v.pinned_digest = g.pinned_digest
 	  AND v.gkey = CASE WHEN g.digest = '' THEN g.image_id ELSE g.digest END
 	LEFT JOIN image_upstream u ON u.repository = g.repository AND u.tag = g.tag
-	WHERE ` + imageStatusSQL + ` = 'outdated' AND (u.digest <> '' OR u.newest_tag <> '')`
+	WHERE ` + imageStatusSQL + ` = 'outdated' AND (u.digest <> '' OR u.newest_tag <> '')`, slices.Concat(w.args, w.args)
+}
 
-// OutdatedVulnerableImages lists outdated running images that have critical
-// or known-exploited active findings.
-func (s *Store) OutdatedVulnerableImages(ctx context.Context) ([]OutdatedVulnImage, error) {
-	rows, err := s.r.QueryContext(ctx, `SELECT g.repository, g.tag, COALESCE(u.digest,''), ` + imageDriftSQL + `, COALESCE(u.newest_tag,''),
-		COALESCE(v.c,0), COALESCE(v.kev,0), g.members`+outdatedImagesSQL+
-		` AND (COALESCE(v.c,0) > 0 OR COALESCE(v.kev,0) > 0) ORDER BY g.repository, g.tag`)
+// OutdatedVulnerableImages lists outdated images running on hosts in groups
+// (none = all) that have critical or known-exploited active findings there.
+func (s *Store) OutdatedVulnerableImages(ctx context.Context, groups []string) ([]OutdatedVulnImage, error) {
+	from, args := outdatedImagesSQL(groups)
+	rows, err := s.r.QueryContext(ctx, `SELECT g.repository, g.tag, COALESCE(u.digest,''), `+imageDriftSQL+`, COALESCE(u.newest_tag,''),
+		COALESCE(v.c,0), COALESCE(v.kev,0), g.members`+from+
+		` AND (COALESCE(v.c,0) > 0 OR COALESCE(v.kev,0) > 0) ORDER BY g.repository, g.tag`, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -252,24 +310,28 @@ type DigestStats struct {
 }
 
 // DigestSummary counts new and fixed findings over the last days days and the
-// current open exposure, host health and outdated-image count.
-func (s *Store) DigestSummary(ctx context.Context, days int) (*DigestStats, error) {
+// current open exposure, host health and outdated-image count, for the hosts
+// in groups (none = all).
+func (s *Store) DigestSummary(ctx context.Context, days int, groups []string) (*DigestStats, error) {
 	if days < 1 {
 		days = 1
 	}
 	out := &DigestStats{Days: days}
-	since := "-" + strconv.Itoa(days) + " days"
-	err := s.r.QueryRowContext(ctx, `SELECT
-		(SELECT COALESCE(SUM(new_count),0) FROM scans WHERE received_at >= strftime('%Y-%m-%dT%H:%M:%SZ','now',?)),
-		(SELECT COALESCE(SUM(fixed_count),0) FROM scans WHERE received_at >= strftime('%Y-%m-%dT%H:%M:%SZ','now',?)),
-		(SELECT COALESCE(SUM(severity='Critical'),0) FROM `+activeCF+`),
-		(SELECT COALESCE(SUM(severity='High'),0) FROM `+activeCF+`),
-		(SELECT COUNT(DISTINCT vuln_id) FROM `+activeCF+` AND kev=1),
-		(SELECT COUNT(*) FROM (SELECT 1`+outdatedImagesSQL+`)),
-		(SELECT COALESCE(SUM(`+hostStatusSQL+`='stale'),0) FROM hosts h),
-		(SELECT COALESCE(SUM(`+hostStatusSQL+`='failing'),0) FROM hosts h)`,
-		since, since).Scan(&out.NewFindings, &out.FixedFindings, &out.OpenCritical, &out.OpenHigh,
-		&out.OpenKEV, &out.OutdatedImages, &out.StaleHosts, &out.FailingHosts)
+	var scans, found, hosts where
+	scans.add(`s.received_at >= strftime('%Y-%m-%dT%H:%M:%SZ','now',?)`, "-"+strconv.Itoa(days)+" days")
+	scans.in("h.grp", groups)
+	found.add("status IN ('open','acknowledged')")
+	found.in("grp", groups)
+	hosts.in("h.grp", groups)
+	images, imageArgs := outdatedImagesSQL(groups)
+	err := s.r.QueryRowContext(ctx, `SELECT sc.n, sc.f, cf.c, cf.h, cf.k, im.n, ho.stale, ho.failing FROM
+		(SELECT COALESCE(SUM(s.new_count),0) n, COALESCE(SUM(s.fixed_count),0) f FROM scans s JOIN hosts h ON h.id = s.host_id`+scans.sql()+`) sc,
+		(SELECT COALESCE(SUM(severity='Critical'),0) c, COALESCE(SUM(severity='High'),0) h,
+			COUNT(DISTINCT CASE WHEN kev=1 THEN vuln_id END) k FROM current_findings`+found.sql()+`) cf,
+		(SELECT COUNT(*) n FROM (SELECT 1`+images+`)) im,
+		(SELECT COALESCE(SUM(`+hostStatusSQL+`='stale'),0) stale, COALESCE(SUM(`+hostStatusSQL+`='failing'),0) failing FROM hosts h`+hosts.sql()+`) ho`,
+		slices.Concat(scans.args, found.args, imageArgs, hosts.args)...).Scan(&out.NewFindings, &out.FixedFindings,
+		&out.OpenCritical, &out.OpenHigh, &out.OpenKEV, &out.OutdatedImages, &out.StaleHosts, &out.FailingHosts)
 	if err != nil {
 		return nil, err
 	}
@@ -277,6 +339,10 @@ func (s *Store) DigestSummary(ctx context.Context, days int) (*DigestStats, erro
 	if err != nil {
 		out.EOLUnavailable = true
 		return out, nil
+	}
+	if len(groups) > 0 {
+		lifecycle.Hosts = slices.DeleteFunc(lifecycle.Hosts, func(h EOLHostRow) bool { return !slices.Contains(groups, h.Group) })
+		lifecycle.Targets = slices.DeleteFunc(lifecycle.Targets, func(t EOLTargetRow) bool { return !slices.Contains(groups, t.Group) })
 	}
 	out.EOLHosts, out.EOLTargets = lifecycle.expired()
 	return out, nil

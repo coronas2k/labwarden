@@ -8,10 +8,13 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"net"
 	"net/http"
 	"net/url"
+	"slices"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/coronas2k/labwarden/server/internal/grype"
@@ -37,11 +40,30 @@ type Config struct {
 	DigestAt    string   // digest send time "HH:MM" in the server's TZ, default 07:30
 }
 
+// EnvChannel is the id of the channel set by the LABWARDEN_NOTIFY_* variables.
+const EnvChannel int64 = 0
+
+// Channel is one destination with its own filters. Each channel has its own
+// queue, retries and record of what it was already told, so a failing one
+// neither delays nor repeats messages on the others.
+type Channel struct {
+	ID          int64
+	URL         string // never logged: it often embeds a secret
+	Format      string // json | ntfy
+	MinSeverity string
+	KEV         bool
+	FixableOnly bool
+	Groups      []string // empty = every group
+	Operational bool
+	Digest      bool
+}
+
 type Notifier struct {
-	cfg    Config
-	st     *store.Store
-	log    *slog.Logger
-	client *http.Client
+	cfg      Config
+	channels []Channel // the enabled ones
+	st       *store.Store
+	log      *slog.Logger
+	client   *http.Client
 }
 
 func New(cfg Config, st *store.Store, log *slog.Logger) (*Notifier, error) {
@@ -83,14 +105,45 @@ func New(cfg Config, st *store.Store, log *slog.Logger) (*Notifier, error) {
 		return nil, fmt.Errorf("LABWARDEN_NOTIFY_DIGEST_AT must be HH:MM")
 	}
 	cfg.PublicURL = strings.TrimRight(cfg.PublicURL, "/")
-	return &Notifier{cfg: cfg, st: st, log: log, client: &http.Client{Timeout: 15 * time.Second}}, nil
+	n := &Notifier{cfg: cfg, st: st, log: log, client: &http.Client{
+		Timeout: 15 * time.Second,
+		// A redirect could send the alert somewhere the operator never chose.
+		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+	}}
+	if cfg.URL != "" {
+		n.channels = []Channel{{ID: EnvChannel, URL: cfg.URL, Format: cfg.Format, MinSeverity: cfg.MinSeverity,
+			KEV: cfg.KEV, FixableOnly: cfg.FixableOnly, Groups: cfg.Groups,
+			Operational: cfg.Operational, Digest: cfg.Digest != "off"}}
+	}
+	return n, nil
 }
 
-func (n *Notifier) Enabled() bool { return n.cfg.URL != "" }
+func (n *Notifier) Enabled() bool { return len(n.channels) > 0 }
+
+// each runs fn for the given channels at the same time, so one that hangs does
+// not hold up the others, and adds up what they sent.
+func each(chs []Channel, fn func(Channel) (int, error)) (sent int, err error) {
+	counts, errs := make([]int, len(chs)), make([]error, len(chs))
+	var wg sync.WaitGroup
+	for i, ch := range chs {
+		wg.Go(func() { counts[i], errs[i] = fn(ch) })
+	}
+	wg.Wait()
+	for _, c := range counts {
+		sent += c
+	}
+	return sent, errors.Join(errs...)
+}
+
+// operational returns the channels that want operational alerts.
+func (n *Notifier) operational() []Channel {
+	return slices.DeleteFunc(slices.Clone(n.channels), func(c Channel) bool { return !c.Operational })
+}
+
+func (c Channel) wantsGroup(g string) bool { return len(c.Groups) == 0 || slices.Contains(c.Groups, g) }
 
 // Accessors the job scheduler needs.
 func (n *Notifier) Window() time.Duration { return n.cfg.Window }
-func (n *Notifier) Operational() bool     { return n.cfg.Operational }
 func (n *Notifier) Digest() string        { return n.cfg.Digest }
 func (n *Notifier) DigestAt() string      { return n.cfg.DigestAt }
 
@@ -130,34 +183,41 @@ const maxLines = 10
 // flushLimit bounds one flush; a bigger backlog drains over the next windows.
 const flushLimit = 5000
 
-// maxDeliveries is how often a pending alert is retried before it is dropped.
+// maxDeliveries is how often a channel tries a pending alert before dropping it.
 const maxDeliveries = 5
 
-// FlushPending delivers the alerts IngestReport queued since the last run.
-// Everything in the window is coalesced: re-match findings become one
-// message, scan findings one message per host.
+// FlushPending hands the alerts IngestReport queued since the last run to every
+// channel, then lets each channel deliver its own queue.
 func (n *Notifier) FlushPending(ctx context.Context) (sent int, err error) {
-	rows, err := n.st.ListPendingAlerts(ctx, flushLimit)
+	ids := make([]int64, len(n.channels))
+	for i, ch := range n.channels {
+		ids[i] = ch.ID
+	}
+	// Without channels this empties the queue so it never grows unbounded.
+	if err := n.st.RoutePendingAlerts(ctx, ids); err != nil {
+		return 0, err
+	}
+	return each(n.channels, func(ch Channel) (int, error) { return n.flushChannel(ctx, ch) })
+}
+
+// flushChannel delivers one channel's queue. Everything in the window is
+// coalesced: re-match findings become one message, scan findings one message
+// per host.
+func (n *Notifier) flushChannel(ctx context.Context, ch Channel) (sent int, err error) {
+	rows, err := n.st.ListPendingAlerts(ctx, ch.ID, flushLimit)
 	if err != nil || len(rows) == 0 {
 		return 0, err
 	}
-	if !n.Enabled() { // drain the queue anyway so it never grows unbounded
-		return 0, n.st.DeletePendingAlerts(ctx, idsOf(rows))
-	}
-
-	groups := map[string]bool{}
-	for _, g := range n.cfg.Groups {
-		groups[g] = true
-	}
-	minRank := grype.SeverityRank(n.cfg.MinSeverity)
+	log := n.log.With("channel", ch.ID)
+	minRank := grype.SeverityRank(ch.MinSeverity)
 	suppCache := map[[2]int64]map[string]bool{}
 	var keep, drop []store.PendingAlert
 	var dropIDs []int64
 	for _, r := range rows {
 		switch {
-		case len(groups) > 0 && !groups[r.Group]:
-		case n.cfg.FixableOnly && r.FixState != "fixed":
-		case grype.SeverityRank(r.Severity) < minRank && !(n.cfg.KEV && r.KEV):
+		case !ch.wantsGroup(r.Group):
+		case ch.FixableOnly && r.FixState != "fixed":
+		case grype.SeverityRank(r.Severity) < minRank && !(ch.KEV && r.KEV):
 		default:
 			k := [2]int64{r.HostID, r.TargetID}
 			sup, ok := suppCache[k]
@@ -165,7 +225,7 @@ func (n *Notifier) FlushPending(ctx context.Context) (sent int, err error) {
 				var serr error
 				sup, serr = n.st.SuppressedVulnsForTarget(ctx, r.HostID, r.TargetID)
 				if serr != nil {
-					n.log.Warn("notification: read triage", "err", serr)
+					log.Warn("notification: read triage", "err", serr)
 					sup = nil
 				}
 				suppCache[k] = sup
@@ -224,15 +284,32 @@ func (n *Notifier) FlushPending(ctx context.Context) (sent int, err error) {
 		rs := byHost[id]
 		msgs = append(msgs, pendingMsg{n.scanMessage(hostName[id], id, rs), idsOf(rs)})
 	}
+	var down error // set once the receiver times out
 	for _, p := range msgs {
-		if err := n.Send(ctx, p.msg); err != nil {
+		err := down
+		if err == nil {
+			err = n.send(ctx, ch, p.msg)
+		}
+		if err != nil {
+			if ctx.Err() != nil { // the job was stopped: not the receiver's fault
+				return sent, ctx.Err()
+			}
 			dropped, berr := n.st.BumpPendingAlertAttempts(ctx, p.ids, maxDeliveries)
 			if berr != nil {
-				n.log.Warn("notification: bump attempts", "err", berr)
+				log.Warn("notification: bump attempts", "err", berr)
 			}
-			n.log.Warn("notification failed", "host", p.msg.Host, "err", err, "dropped", dropped)
+			if down != nil { // already reported; don't wait for the timeout again
+				if dropped > 0 {
+					log.Warn("notification dropped", "host", p.msg.Host, "dropped", dropped)
+				}
+				continue
+			}
+			log.Warn("notification failed", "host", p.msg.Host, "err", err, "dropped", dropped)
 			_ = n.st.AddEvent(ctx, store.Event{Level: "warn", Source: "system", Host: p.msg.Host,
 				Message: "notification failed: " + err.Error()})
+			if timedOut(err) {
+				down = err
+			}
 			continue
 		}
 		if err := n.st.DeletePendingAlerts(ctx, p.ids); err != nil {
@@ -241,6 +318,11 @@ func (n *Notifier) FlushPending(ctx context.Context) (sent int, err error) {
 		sent++
 	}
 	return sent, nil
+}
+
+func timedOut(err error) bool {
+	var ne net.Error
+	return errors.As(err, &ne) && ne.Timeout()
 }
 
 func idsOf(rows []store.PendingAlert) []int64 {
@@ -344,29 +426,39 @@ func (n *Notifier) scanMessage(host string, hostID int64, rows []store.PendingAl
 }
 
 // CheckOperational sends host-health and outdated-vulnerable-image alerts,
-// each only when the situation changed (notify_op_state).
+// each only when the situation changed since the channel was last told.
 func (n *Notifier) CheckOperational(ctx context.Context) (sent int, err error) {
-	if !n.Enabled() || !n.cfg.Operational {
+	chs := n.operational()
+	if len(chs) == 0 {
 		return 0, nil
-	}
-	hostStates, err := n.st.ListOpState(ctx, "host")
-	if err != nil {
-		return 0, err
-	}
-	imageStates, err := n.st.ListOpState(ctx, "image")
-	if err != nil {
-		return 0, err
-	}
-	groups := map[string]bool{}
-	for _, g := range n.cfg.Groups {
-		groups[g] = true
 	}
 	hosts, err := n.st.HostStatuses(ctx)
 	if err != nil {
-		return sent, err
+		return 0, err
+	}
+	return each(chs, func(ch Channel) (int, error) { return n.checkChannel(ctx, ch, hosts) })
+}
+
+func (n *Notifier) checkChannel(ctx context.Context, ch Channel, hosts []store.HostHealth) (sent int, err error) {
+	hostStates, err := n.st.ListOpState(ctx, ch.ID, "host")
+	if err != nil {
+		return 0, err
+	}
+	imageStates, err := n.st.ListOpState(ctx, ch.ID, "image")
+	if err != nil {
+		return 0, err
+	}
+	// Forget recovered hosts before sending anything: a receiver that times out
+	// ends the check early, and their next outage must still alert.
+	for _, h := range hosts {
+		if h.Status == "ok" && hostStates[h.Name] != "" && ch.wantsGroup(h.Group) {
+			if err := n.st.DeleteOpState(ctx, ch.ID, "host", h.Name); err != nil {
+				return 0, err
+			}
+		}
 	}
 	for _, h := range hosts {
-		if len(groups) > 0 && !groups[h.Group] {
+		if !ch.wantsGroup(h.Group) {
 			continue
 		}
 		prev := hostStates[h.Name]
@@ -381,22 +473,19 @@ func (n *Notifier) CheckOperational(ctx context.Context) (sent int, err error) {
 			}
 			msg := Message{Title: fmt.Sprintf("Host %s is %s", h.Name, h.Status), Host: h.Name,
 				Priority: 4, Lines: []string{fmt.Sprintf("Host %s (%s): %s.", h.Name, h.Group, text)}}
-			if err := n.sendOp(ctx, msg); err != nil {
+			if err := n.sendOp(ctx, ch, msg); err != nil {
+				if timedOut(err) || ctx.Err() != nil {
+					return sent, ctx.Err() // the next check tries again
+				}
 				continue
 			}
-			if err := n.st.SetOpState(ctx, "host", h.Name, h.Status); err != nil {
+			if err := n.st.SetOpState(ctx, ch.ID, "host", h.Name, h.Status); err != nil {
 				return sent, err
 			}
 			sent++
-		default: // ok again: reset so the next outage alerts
-			if prev != "" {
-				if err := n.st.DeleteOpState(ctx, "host", h.Name); err != nil {
-					return sent, err
-				}
-			}
 		}
 	}
-	imgs, err := n.st.OutdatedVulnerableImages(ctx)
+	imgs, err := n.st.OutdatedVulnerableImages(ctx, ch.Groups)
 	if err != nil {
 		return sent, err
 	}
@@ -427,10 +516,13 @@ func (n *Notifier) CheckOperational(ctx context.Context) (sent int, err error) {
 		if n.cfg.PublicURL != "" {
 			msg.Link = n.cfg.PublicURL + "/images"
 		}
-		if err := n.sendOp(ctx, msg); err != nil {
+		if err := n.sendOp(ctx, ch, msg); err != nil {
+			if timedOut(err) || ctx.Err() != nil {
+				return sent, ctx.Err()
+			}
 			continue
 		}
-		if err := n.st.SetOpState(ctx, "image", subject, state); err != nil {
+		if err := n.st.SetOpState(ctx, ch.ID, "image", subject, state); err != nil {
 			return sent, err
 		}
 		sent++
@@ -439,10 +531,10 @@ func (n *Notifier) CheckOperational(ctx context.Context) (sent int, err error) {
 }
 
 // sendOp delivers an operational alert; failures are logged and recorded
-// without a URL (Send strips it) and leave the op state unset for a retry.
-func (n *Notifier) sendOp(ctx context.Context, msg Message) error {
-	if err := n.Send(ctx, msg); err != nil {
-		n.log.Warn("operational alert failed", "err", err)
+// without a URL (send strips it) and leave the op state unset for a retry.
+func (n *Notifier) sendOp(ctx context.Context, ch Channel, msg Message) error {
+	if err := n.send(ctx, ch, msg); err != nil {
+		n.log.Warn("operational alert failed", "channel", ch.ID, "err", err)
 		_ = n.st.AddEvent(ctx, store.Event{Level: "warn", Source: "system", Host: msg.Host,
 			Message: "notification failed: " + err.Error()})
 		return err
@@ -450,54 +542,64 @@ func (n *Notifier) sendOp(ctx context.Context, msg Message) error {
 	return nil
 }
 
-// AlertDBFailure alerts once while the vulnerability DB update keeps failing.
+// AlertDBFailure alerts each channel once while the vulnerability DB update
+// keeps failing.
 func (n *Notifier) AlertDBFailure(ctx context.Context, errMsg string) {
-	if !n.Enabled() || !n.cfg.Operational {
-		return
-	}
-	prev, ok, err := n.st.GetOpState(ctx, "db_update", "grype-db")
-	if err != nil {
-		n.log.Warn("op state read", "err", err)
-		return
-	}
-	if ok && prev == "failing" {
-		return
-	}
 	if len(errMsg) > 500 {
 		errMsg = errMsg[:500] + "…"
 	}
 	msg := Message{Title: "Vulnerability DB update is failing", Priority: 4,
 		Lines: []string{"The daily Grype DB update keeps failing; scans use the previous DB.", errMsg}}
-	if err := n.sendOp(ctx, msg); err != nil {
-		return
-	}
-	if err := n.st.SetOpState(ctx, "db_update", "grype-db", "failing"); err != nil {
-		n.log.Warn("op state write", "err", err)
+	_, err := each(n.operational(), func(ch Channel) (int, error) {
+		prev, _, err := n.st.GetOpState(ctx, ch.ID, "db_update", "grype-db")
+		if err != nil || prev == "failing" {
+			return 0, err
+		}
+		if n.sendOp(ctx, ch, msg) != nil { // logged there
+			return 0, nil
+		}
+		return 1, n.st.SetOpState(ctx, ch.ID, "db_update", "grype-db", "failing")
+	})
+	if err != nil {
+		n.log.Warn("op state", "err", err)
 	}
 }
 
 // ClearDBFailure resets the failure state after a successful DB update.
 func (n *Notifier) ClearDBFailure(ctx context.Context) {
-	if !n.Enabled() || !n.cfg.Operational {
-		return
-	}
-	if _, ok, err := n.st.GetOpState(ctx, "db_update", "grype-db"); err == nil && ok {
-		if err := n.st.DeleteOpState(ctx, "db_update", "grype-db"); err != nil {
-			n.log.Warn("op state delete", "err", err)
+	for _, ch := range n.operational() {
+		if err := n.st.DeleteOpState(ctx, ch.ID, "db_update", "grype-db"); err != nil {
+			n.log.Warn("op state delete", "channel", ch.ID, "err", err)
 		}
 	}
 }
 
-// SendDigest posts the daily or weekly summary.
-func (n *Notifier) SendDigest(ctx context.Context) error {
-	if !n.Enabled() || n.cfg.Digest == "off" {
-		return nil
-	}
+// SendDigest posts the daily or weekly summary to every channel that wants it.
+// run names this digest: a retry with the same run skips the channels that
+// already have it.
+func (n *Notifier) SendDigest(ctx context.Context, run string) error {
+	_, err := each(n.channels, func(ch Channel) (int, error) {
+		if !ch.Digest || n.cfg.Digest == "off" {
+			return 0, nil
+		}
+		prev, _, err := n.st.GetOpState(ctx, ch.ID, "digest", "last")
+		if err != nil || prev == run {
+			return 0, err
+		}
+		if err := n.sendDigest(ctx, ch); err != nil {
+			return 0, fmt.Errorf("digest to channel %d: %w", ch.ID, err)
+		}
+		return 1, n.st.SetOpState(ctx, ch.ID, "digest", "last", run)
+	})
+	return err
+}
+
+func (n *Notifier) sendDigest(ctx context.Context, ch Channel) error {
 	days := 1
 	if n.cfg.Digest == "weekly" {
 		days = 7
 	}
-	d, err := n.st.DigestSummary(ctx, days)
+	d, err := n.st.DigestSummary(ctx, days, ch.Groups)
 	if err != nil {
 		return err
 	}
@@ -519,7 +621,7 @@ func (n *Notifier) SendDigest(ctx context.Context) error {
 	if n.cfg.PublicURL != "" {
 		msg.Link = n.cfg.PublicURL
 	}
-	return n.Send(ctx, msg)
+	return n.send(ctx, ch, msg)
 }
 
 // Alerting returns the findings worth an alert: at or above MinSeverity, or
@@ -547,9 +649,9 @@ func (n *Notifier) Alerting(found []store.NewFinding, suppressed map[string]bool
 	return out
 }
 
-// Test sends a sample alert so the configuration can be checked from the UI.
+// Test sends a sample alert to the environment channel so the configuration can be checked from the UI.
 func (n *Notifier) Test(ctx context.Context) error {
-	if !n.Enabled() {
+	if n.cfg.URL == "" {
 		return errors.New("notifications are not configured (set LABWARDEN_NOTIFY_URL)")
 	}
 	msg := Message{Title: "LabWarden test notification", Priority: 3,
@@ -560,15 +662,20 @@ func (n *Notifier) Test(ctx context.Context) error {
 	return n.Send(ctx, msg)
 }
 
-// Send delivers one message. Errors never contain the webhook URL.
+// Send delivers one message to the environment channel.
 func (n *Notifier) Send(ctx context.Context, msg Message) error {
+	return n.send(ctx, Channel{URL: n.cfg.URL, Format: n.cfg.Format}, msg)
+}
+
+// send delivers one message to a channel. Errors never contain its URL.
+func (n *Notifier) send(ctx context.Context, ch Channel, msg Message) error {
 	text := strings.Join(msg.Lines, "\n")
 	if msg.Link != "" {
 		text += "\n" + msg.Link
 	}
 	var body []byte
 	header := http.Header{}
-	switch n.cfg.Format {
+	switch ch.Format {
 	case "ntfy":
 		body = []byte(text)
 		header.Set("Content-Type", "text/plain; charset=utf-8")
@@ -601,7 +708,7 @@ func (n *Notifier) Send(ctx context.Context, msg Message) error {
 		}
 		header.Set("Content-Type", "application/json")
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, n.cfg.URL, bytes.NewReader(body))
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, ch.URL, bytes.NewReader(body))
 	if err != nil {
 		return errors.New("invalid webhook request")
 	}
@@ -615,7 +722,10 @@ func (n *Notifier) Send(ctx context.Context, msg Message) error {
 		return fmt.Errorf("webhook request: %w", err)
 	}
 	defer resp.Body.Close()
-	if resp.StatusCode >= 300 {
+	if resp.StatusCode >= 300 && resp.StatusCode < 400 {
+		return fmt.Errorf("webhook returned %s: redirects are not followed, use the final URL", resp.Status)
+	}
+	if resp.StatusCode >= 400 {
 		return fmt.Errorf("webhook returned %s", resp.Status)
 	}
 	return nil

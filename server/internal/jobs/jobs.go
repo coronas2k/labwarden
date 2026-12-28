@@ -198,27 +198,22 @@ func Open(ctx context.Context, cfg Config, st *store.Store, sc *scanner.Scanner,
 		periodic = append(periodic, river.NewPeriodicJob(river.PeriodicInterval(nt.Window()),
 			func() (river.JobArgs, *river.InsertOpts) { return NotifyFlushArgs{}, nil },
 			&river.PeriodicJobOpts{ID: "notify_flush", RunOnStart: true}))
-		if nt.Operational() {
-			periodic = append(periodic, river.NewPeriodicJob(river.PeriodicInterval(15*time.Minute),
-				func() (river.JobArgs, *river.InsertOpts) { return OpCheckArgs{}, nil },
-				&river.PeriodicJobOpts{ID: "op_check"}))
+		// Always scheduled: the notifier decides at run time which channels want these.
+		periodic = append(periodic, river.NewPeriodicJob(river.PeriodicInterval(15*time.Minute),
+			func() (river.JobArgs, *river.InsertOpts) { return OpCheckArgs{}, nil },
+			&river.PeriodicJobOpts{ID: "op_check"}))
+		digestAt := DailyAt
+		if nt.Digest() == "weekly" {
+			digestAt = WeeklyAt
 		}
-		if nt.Digest() != "off" {
-			var sched cron.Schedule
-			var err error
-			if nt.Digest() == "weekly" {
-				sched, err = WeeklyAt(nt.DigestAt())
-			} else {
-				sched, err = DailyAt(nt.DigestAt())
-			}
-			if err != nil {
-				db.Close()
-				return nil, err
-			}
-			periodic = append(periodic, river.NewPeriodicJob(sched,
-				func() (river.JobArgs, *river.InsertOpts) { return DigestArgs{}, nil },
-				&river.PeriodicJobOpts{ID: "digest"}))
+		sched, err := digestAt(nt.DigestAt())
+		if err != nil {
+			db.Close()
+			return nil, err
 		}
+		periodic = append(periodic, river.NewPeriodicJob(sched,
+			func() (river.JobArgs, *river.InsertOpts) { return DigestArgs{}, nil },
+			&river.PeriodicJobOpts{ID: "digest"}))
 	}
 	if cfg.ImageChecker != nil {
 		periodic = append(periodic, river.NewPeriodicJob(river.PeriodicInterval(min(imageSweep, q.imageEvery())),
