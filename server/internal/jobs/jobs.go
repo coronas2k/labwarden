@@ -84,6 +84,7 @@ type Config struct {
 
 	ImageChecker    ImageChecker                               // nil turns image update checks off
 	ImageCheckEvery time.Duration                              // how often each running repository is checked (default 24 h)
+	ScanNewerImages bool                                       // also scan the newer images that the checks find
 	FetchEOL        func(context.Context) ([]eol.Cycle, error) // nil for offline installs
 
 	Notifier *notify.Notifier // nil turns notification jobs off
@@ -164,6 +165,7 @@ func Open(ctx context.Context, cfg Config, st *store.Store, sc *scanner.Scanner,
 	river.AddWorker(workers, &packageBackfillWorker{q: q})
 	river.AddWorker(workers, &imageCheckWorker{q: q})
 	river.AddWorker(workers, &imageCheckAllWorker{q: q})
+	river.AddWorker(workers, &imageEffectWorker{q: q})
 	river.AddWorker(workers, &notifyFlushWorker{q: q})
 	river.AddWorker(workers, &opCheckWorker{q: q})
 	river.AddWorker(workers, &digestWorker{q: q})

@@ -39,8 +39,10 @@ db) case "$2" in
 esac
 `
 
-// fakeSyft catalogs every source as an empty image SBOM.
+// fakeSyft catalogs every source as an empty image SBOM and logs it to
+// $FAKE_REPORT.pulls.
 const fakeSyft = `#!/bin/sh
+echo "$2" >> "$FAKE_REPORT.pulls"
 echo '{"artifacts":[],"source":{"type":"image"}}'
 `
 

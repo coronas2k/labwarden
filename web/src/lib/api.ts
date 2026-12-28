@@ -389,6 +389,8 @@ export interface PatchFix {
   kev_clears?: Record<string, number>
   stay_kev_clears?: Record<string, number>
   items: PatchItem[]
+  effect?: { now: number; after: number; added: number } // vulnerabilities before and after; only when the newer image was scanned
+  effect_error?: string // why it could not be scanned
 }
 
 export interface PatchBlock {
@@ -406,6 +408,7 @@ export interface PatchBlock {
   eol?: EOLInfo
   origin?: string // vendor blocks only
   image_status?: ImageStatus // unchecked blocks only; absent when the image's references differ
+  newer_tag?: string // image blocks only: a newer image that was scanned and still has these
 }
 
 export interface PatchSummary {
@@ -612,6 +615,7 @@ export interface SystemInfo {
     registries: string[]
     with_credentials: string[] // registry host names only
     last_checked: string
+    scan_newer: boolean
   }
   metrics?: {
     enabled: boolean

@@ -105,24 +105,11 @@ func (c *Checker) built(ctx context.Context, tag name.Tag) (time.Time, error) {
 	if err != nil {
 		return time.Time{}, err
 	}
-	var img v1.Image
-	if desc.MediaType.IsIndex() {
-		idx, err := desc.ImageIndex()
-		if err != nil {
-			return time.Time{}, err
-		}
-		m, err := idx.IndexManifest()
-		if err != nil {
-			return time.Time{}, err
-		}
-		d, ok := platformImage(m.Manifests)
-		if !ok {
-			return time.Time{}, errNoBuildDate
-		}
-		if img, err = idx.Image(d); err != nil {
-			return time.Time{}, err
-		}
-	} else if img, err = desc.Image(); err != nil {
+	img, err := descImage(desc)
+	if errors.Is(err, errNoPlatform) {
+		return time.Time{}, errNoBuildDate
+	}
+	if err != nil {
 		return time.Time{}, err
 	}
 	m, err := img.Manifest()

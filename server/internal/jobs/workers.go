@@ -115,6 +115,7 @@ type rematchAllWorker struct {
 }
 
 func (w *rematchAllWorker) Work(ctx context.Context, job *river.Job[RematchAllArgs]) error {
+	w.q.enqueueImageEffects(ctx) // first: their old results cannot be compared with new ones
 	n, err := w.q.EnqueueRematches(ctx)
 	if err != nil {
 		return err

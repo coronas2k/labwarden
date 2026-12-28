@@ -743,4 +743,30 @@ CREATE TABLE notify_channels (
 `,
 	// 25: when a queued alert may be tried again (Unix seconds, 0 = now).
 	`ALTER TABLE notify_chan_pending ADD COLUMN next_at INTEGER NOT NULL DEFAULT 0;`,
+	// 26: scans of the newer images on offer, kept apart from the fleet's own
+	// hosts, scans and findings (all of it can be made again).
+	`CREATE TABLE image_candidates (
+  repository TEXT NOT NULL,
+  tag        TEXT NOT NULL,             -- the tag to update to: a newer one, or the running one
+  digest     TEXT NOT NULL DEFAULT '',  -- what it pointed at when last looked up
+  error      TEXT NOT NULL DEFAULT '',  -- why the last attempt did not finish
+  checked_at TEXT NOT NULL,
+  PRIMARY KEY (repository, tag)
+) WITHOUT ROWID;
+CREATE TABLE image_candidate_scans (
+  digest        TEXT PRIMARY KEY,
+  sbom_sha      TEXT NOT NULL,
+  grype_version TEXT NOT NULL,
+  db_built      TEXT NOT NULL,
+  scanned_at    TEXT NOT NULL
+) WITHOUT ROWID;
+CREATE TABLE image_candidate_vulns (
+  digest   TEXT NOT NULL REFERENCES image_candidate_scans(digest) ON DELETE CASCADE,
+  vuln_id  TEXT NOT NULL,
+  sev_rank INTEGER NOT NULL,
+  kev      INTEGER NOT NULL,
+  aliases  TEXT NOT NULL,
+  PRIMARY KEY (digest, vuln_id)
+) WITHOUT ROWID;
+`,
 }

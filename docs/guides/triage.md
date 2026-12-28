@@ -34,6 +34,7 @@ When you create a rule, you can set it to expire after a number of days or on a 
 
 1. **Start with Patch for fixable CISA KEV and Critical/High issues.** On **Patch**, select upgrades to see how many findings each one clears and copy the exact commands per host. The orange diamond marks known-exploited vulnerabilities.
 2. **Inspect unfixable items by cause.** Switch **Patch** to **No fix to install** to separate end-of-life systems, upstream-unfixed packages, and won't-fix advisories so you can triage them deliberately.
+   - **Waiting for a newer image:** no newer image has the fix. With `LABWARDEN_IMAGE_SCAN_NEWER=true`, LabWarden [scans newer images](../concepts/image-updates.md#scan-newer-images-to-see-what-they-fix) to know that.
    - **Newer image not checked:** the fix exists, but LabWarden could not compare the image with its registry. See [Image Update Tracking](../concepts/image-updates.md#what-this-means-on-the-patch-page).
    - **Version not exact:** a workflow uses an action as `v4`, and the fix is `4.1.3`. `v4` follows the newest 4.x release, so it may already include the fix. Pin an exact version or commit to be sure. If another finding of the same action needs a newer major version, both are listed under that upgrade.
    - **Comes with a system package:** a `deb`, `rpm` or `apk` package installed these files, so only its update can fix them. See [Package Inventory](../concepts/package-inventory.md#files-that-belong-to-a-system-package).

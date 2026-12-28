@@ -178,7 +178,7 @@ const SYSTEM = {
   data_version: 1,
   scanner: { available: true, grype_version: "0.90.0", db_built: new Date().toISOString() },
   queue: { queued: 0, running: 0, failed_24h: 0, rematching: 0, next_db_update: "", image_checks: 0 },
-  image_check: { enabled: true, interval_hours: 24, registries: [], with_credentials: [], last_checked: "" },
+  image_check: { enabled: true, interval_hours: 24, registries: [], with_credentials: [], last_checked: "", scan_newer: false },
 } as unknown as SystemInfo
 
 const zeroCounts = (): PatchCounts => ({ critical: 0, high: 0, medium: 0, low: 0, negligible: 0, unknown: 0 })
@@ -1151,6 +1151,32 @@ describe("Main console pages and Shell", () => {
     expect(await screen.findByRole("heading", { name: /Newer image not checked/ })).toBeInTheDocument()
     expect((await screen.findAllByText(text)).length).toBeGreaterThan(0)
     expect(screen.queryByText(/Waiting for a newer image/)).not.toBeInTheDocument()
+  })
+
+  it.each([
+    ["scanned", { unconfirmed: false, effect: { now: 199, after: 13, added: 2 } }, [/^199 now, 13 in 1\.27$/, /^2 of them are not in the image/, /^Clears \d+ vulnerabilit/]],
+    ["not scanned", { unconfirmed: true }, [/^Newer image, effect not checked$/, /^May clear \d+ vulnerabilit/]],
+    ["failed", { unconfirmed: true, effect_error: "its download is larger than 2 GB" }, [/could not be scanned: its download is larger/]],
+  ] as const)("says what a newer image fixes (%s)", async (_, extra, texts) => {
+    const qc = seededClient()
+    const patch = buildTestPatch([IMAGE], FINDINGS)
+    patch.fixes = [{ ...patch.fixes.find((f) => f.kind === "image")!, to: "1.27", ...extra }]
+    qc.setQueryData(["patch", 0, ""], patch)
+    renderWithProviders(<PatchPage />, { queryClient: qc, initialEntries: ["/"] })
+    for (const text of texts) expect((await screen.findAllByText(text)).length).toBeGreaterThan(0)
+  })
+
+  it("says that the newer image still has the vulnerabilities", async () => {
+    const qc = seededClient()
+    const patch = buildTestPatch([IMAGE], FINDINGS)
+    patch.summary.waiting = 1
+    patch.blocks = [{
+      id: "image:1", reason: "image", newer_tag: "1.27", name: "web:1.0", detail: "1.0", host_ids: [HOST.id], packages: ["openssl"],
+      count: 1, kev: 0, vuln_count: 1, counts: { ...zeroCounts(), high: 1 }, by_host: {},
+    }]
+    qc.setQueryData(["patch", 0, ""], patch)
+    renderWithProviders(<PatchPage />, { queryClient: qc, initialEntries: ["/?view=wait"] })
+    expect((await screen.findAllByText(/scanned the newer image \(1\.27\)/)).length).toBeGreaterThan(0)
   })
 
   it("shows retryable error instead of empty list when PatchPage advisory fetch fails", async () => {

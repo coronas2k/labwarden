@@ -66,6 +66,7 @@ All settings go in `.env`. Apply changes with `docker compose up -d`.
 | `LABWARDEN_DB_UPDATE_AT`, `TZ` | When the nightly vulnerability database check runs (default `03:00` UTC). On a small or shared host, see [below](#small-or-shared-hosts). |
 | `LABWARDEN_SCAN_WORKERS` | How many matching jobs run at once (default `2`). Use `1` on a [small or shared host](#small-or-shared-hosts). |
 | `LABWARDEN_IMAGE_CHECK_INTERVAL` | How often the Images page compares running images with their registries (default `24h`). `LABWARDEN_IMAGE_CHECK=false` turns the checks off. |
+| `LABWARDEN_IMAGE_SCAN_NEWER` | Set `true` to download and scan newer images, so the Patch page shows what an update really fixes (default `false`). |
 | `LABWARDEN_IMAGE_REGISTRIES` | Your own registries the image checks may ask, such as `registry.example.com:5000`. Well-known public registries are allowed already. |
 | `LABWARDEN_METRICS`, `LABWARDEN_METRICS_TOKEN` | Set `LABWARDEN_METRICS=bearer` to expose Prometheus metrics on `GET /metrics` behind `Authorization: Bearer` (using a `vxr_` API token from Settings or an optional dedicated `LABWARDEN_METRICS_TOKEN`). |
 | `LABWARDEN_EOL_CHECK` | Weekly OS support date refresh from `endoflife.date` (default `true`). Set `false` for air-gapped installs to use the embedded snapshot only. |

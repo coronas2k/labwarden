@@ -8,6 +8,7 @@ After installation, **agents need no internet access**; only the server contacts
 |---|---|---|---|
 | **Grype DB updates** | Anchore vulnerability DB CDN | *(required for matching)* | Server must have a pre-populated `/data/grype-db` volume |
 | **Image update checks** | Container registries (allowlisted) | `LABWARDEN_IMAGE_CHECK=false` | Images stay `Not compared yet`; zero registry requests |
+| **Scans of newer images** | Same registries (downloads whole images) | Off unless `LABWARDEN_IMAGE_SCAN_NEWER=true` | Image updates say `effect not checked` |
 | **OS EOL refreshes** | `https://endoflife.date/api/v1/products/` | `LABWARDEN_EOL_CHECK=false` | Uses the embedded snapshot (or previously cached dates) offline |
 | **Central registry scans** | Configured registries | `LABWARDEN_SCHEDULER=false` | Disables scheduled central registry scans |
 | **Webhook alerts** | `LABWARDEN_NOTIFY_URL` | Leave unset, and store no notification channels | No outbound alert calls |

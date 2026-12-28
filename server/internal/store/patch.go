@@ -97,6 +97,17 @@ type PatchFix struct {
 	KEVClears     map[string]int          `json:"kev_clears,omitempty"`
 	StayKEVClears map[string]int          `json:"stay_kev_clears,omitempty"`
 	Items         []PatchItem             `json:"items"`
+	// Effect compares the running image with a scan of the newer one. It is
+	// nil until that scan is there; EffectError says why it failed.
+	Effect      *PatchEffect `json:"effect,omitempty"`
+	EffectError string       `json:"effect_error,omitempty"`
+}
+
+// PatchEffect counts open vulnerabilities before and after an image update.
+type PatchEffect struct {
+	Now   int `json:"now"`
+	After int `json:"after"`
+	Added int `json:"added"` // in After, but not in the running image
 }
 
 // PatchBlock groups active findings that have no installable fix yet.
@@ -117,6 +128,8 @@ type PatchBlock struct {
 	// ImageStatus says why an unchecked block's image has no known update. It is
 	// empty when the image's references differ in status.
 	ImageStatus string `json:"image_status,omitempty"`
+	// NewerTag is the newer image that was scanned and still has these.
+	NewerTag string `json:"newer_tag,omitempty"`
 }
 
 // PatchSummary holds exact fleet-wide and per-host active totals.
@@ -241,6 +254,7 @@ type patchImageMeta struct {
 	status        string
 	newestTag     string
 	newestInMajor string
+	effectError   string // why the newer image could not be scanned
 	targetIDs     []int64
 }
 
@@ -249,6 +263,11 @@ func (im *patchImageMeta) newest() string {
 		return im.newestInMajor
 	}
 	return im.newestTag
+}
+
+// updateTo names what an image update moves to.
+func (im *patchImageMeta) updateTo() string {
+	return cmp.Or(im.newest(), "Newer build")
 }
 
 var reCVE = regexp.MustCompile(`CVE-\d{4}-\d+`)
@@ -550,6 +569,7 @@ type patchContext struct {
 	owners         map[patchPlace]patchOwner
 	upgrades       map[patchPlace]bool // see findUpgrades
 	offers         map[int64]*hostOffers
+	effects        map[patchImageTarget]*imageEffect // see loadEffects
 }
 
 // patchPlace is one installed copy of a package on a target.
@@ -648,9 +668,10 @@ func loadPatchContext(ctx context.Context, q *sql.Tx) (*patchContext, error) {
 
 	// All container image groups, linked to target IDs (no 500-row cap, no vuln join).
 	imgQ := `SELECT g.repository, g.tag, g.pinned_digest, g.digest, g.image_id, ` + imageStatusSQL + ` AS status,
-		g.members, COALESCE(u.newest_tag, ''), COALESCE(u.newest_in_major, '')
+		g.members, COALESCE(u.newest_tag, ''), COALESCE(u.newest_in_major, ''), COALESCE(c.error, '')
 		FROM (` + strings.Replace(imageGroupSQL, "%s", "", 1) + `) g
 		LEFT JOIN image_upstream u ON u.repository = g.repository AND u.tag = g.tag
+		LEFT JOIN image_candidates c ON c.repository = g.repository AND c.tag = ` + imageCandidateTagSQL + `
 		ORDER BY g.repository, g.tag, g.digest`
 	iRows, err := q.QueryContext(ctx, imgQ)
 	if err != nil {
@@ -660,7 +681,7 @@ func loadPatchContext(ctx context.Context, q *sql.Tx) (*patchContext, error) {
 		var im patchImageMeta
 		var members string
 		if err := iRows.Scan(&im.repository, &im.tag, &im.pinnedDigest, &im.digest, &im.imageID, &im.status,
-			&members, &im.newestTag, &im.newestInMajor); err != nil {
+			&members, &im.newestTag, &im.newestInMajor, &im.effectError); err != nil {
 			iRows.Close()
 			return nil, err
 		}
@@ -726,18 +747,25 @@ func (c *patchContext) active(f *patchRawFinding) bool {
 // Only an image's findings can have more than one fix: one per image to replace.
 func (c *patchContext) classify(f *patchRawFinding) (fixes []patchFixRef, stuck string) {
 	linked := c.imagesByTarget[f.targetID]
-	switch fixed := f.fixState == "fixed" && f.fixVersions != ""; {
+	fixed := f.fixState == "fixed" && f.fixVersions != ""
+	for _, im := range linked {
+		helps := fixed && (im.status == "outdated" || im.status == "local")
+		if e := c.effect(im, f.targetID); e != nil {
+			helps = e.clears(f.vulnID) // a scan of the newer image beats the guess
+		}
+		if helps {
+			fixes = append(fixes, patchFixRef{"image:" + im.key, im})
+		}
+	}
+	if len(fixes) > 0 {
+		return fixes, ""
+	}
+	switch {
 	case fixed && (len(linked) > 0 || f.hostKind == "central"):
-		for _, im := range linked {
-			if im.status == "outdated" || im.status == "local" {
-				fixes = append(fixes, patchFixRef{"image:" + im.key, im})
-			}
-		}
-		if len(fixes) > 0 {
-			return fixes, ""
-		}
-		// Only a finished comparison can say that no newer image exists.
-		if len(linked) > 0 && !slices.ContainsFunc(linked, func(im *patchImageMeta) bool { return im.status == "current" }) {
+		// Only a finished comparison can say that no newer image has the fix.
+		if len(linked) > 0 && !slices.ContainsFunc(linked, func(im *patchImageMeta) bool {
+			return im.status == "current" || c.effect(im, f.targetID) != nil
+		}) {
 			return nil, "unchecked"
 		}
 		return nil, "image"
@@ -996,6 +1024,9 @@ func (s *Store) computePatchSnapshot(ctx context.Context) (*patchSnapshot, error
 	if err := c.findUpgrades(ctx, tx, findings); err != nil {
 		return nil, err
 	}
+	if err := c.loadEffects(ctx, tx, findings); err != nil {
+		return nil, err
+	}
 
 	weekAgo := time.Now().UTC().Add(-7 * 24 * time.Hour).Format(time.RFC3339)
 	summary := PatchSummary{
@@ -1212,6 +1243,13 @@ func (s *Store) computePatchSnapshot(ctx context.Context) (*patchSnapshot, error
 		if kind == "os" {
 			unconfirmed = c.applyOffers(grouped)
 		}
+		var effect *PatchEffect
+		var effectError string
+		if kind == "image" {
+			if effect, unconfirmed = c.fixEffect(im, fs); effect == nil {
+				effectError = im.effectError
+			}
+		}
 		items := make([]PatchItem, 0, len(grouped))
 		var allPieces []PatchPiece
 		for _, it := range grouped {
@@ -1255,10 +1293,8 @@ func (s *Store) computePatchSnapshot(ctx context.Context) (*patchSnapshot, error
 			}
 			if kind == "rebuild" {
 				to = "Rebuild"
-			} else if nw := im.newest(); nw != "" {
-				to = nw
 			} else {
-				to = "Newer build"
+				to = im.updateTo()
 			}
 		} else {
 			typ = first.pkgType
@@ -1363,6 +1399,8 @@ func (s *Store) computePatchSnapshot(ctx context.Context) (*patchSnapshot, error
 				KEVClears:     kevClears,
 				StayKEVClears: stayKEVClears,
 				Items:         items,
+				Effect:        effect,
+				EffectError:   effectError,
 			},
 			search: buildSearch(name, pkgs, fs, imgName),
 		})
@@ -1420,6 +1458,14 @@ func (s *Store) computePatchSnapshot(ctx context.Context) (*patchSnapshot, error
 		var imageStatus string
 		if first.stuck == "unchecked" {
 			imageStatus = uncheckedStatus(c.imagesByTarget[first.targetID])
+		}
+		var newerTag string
+		if first.stuck == "image" {
+			for _, im := range c.imagesByTarget[first.targetID] {
+				if newerTag == "" && c.effect(im, first.targetID) != nil {
+					newerTag = im.updateTo()
+				}
+			}
 		}
 		name := patchSourceName(first.purl, first.pkgName)
 		if whole {
@@ -1513,6 +1559,7 @@ func (s *Store) computePatchSnapshot(ctx context.Context) (*patchSnapshot, error
 				Origin:    origin,
 
 				ImageStatus: imageStatus,
+				NewerTag:    newerTag,
 			},
 			search: buildSearch(name, pkgs, fs, ""),
 		})
@@ -1613,6 +1660,9 @@ func (s *Store) PatchVulnInfo(ctx context.Context, vulnID string) (PatchVulnInfo
 		return info, err
 	}
 	if err := c.findUpgrades(ctx, tx, findings); err != nil {
+		return info, err
+	}
+	if err := c.loadEffects(ctx, tx, findings); err != nil {
 		return info, err
 	}
 

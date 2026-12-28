@@ -114,9 +114,10 @@ func (s *Store) LiveSBOMTargets(ctx context.Context) ([]int64, error) {
 	return ids, rows.Err()
 }
 
-// SBOMRefs is the set of SBOM files still referenced by a target.
+// SBOMRefs is the set of SBOM files still referenced by a target or a newer
+// image on offer.
 func (s *Store) SBOMRefs(ctx context.Context) (map[string]bool, error) {
-	rows, err := s.r.QueryContext(ctx, `SELECT DISTINCT sha256 FROM target_sboms`)
+	rows, err := s.r.QueryContext(ctx, `SELECT sha256 FROM target_sboms UNION SELECT sbom_sha FROM image_candidate_scans`)
 	if err != nil {
 		return nil, err
 	}

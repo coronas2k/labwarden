@@ -149,11 +149,13 @@ type imageCheck struct {
 	Registries      []string `json:"registries"`
 	WithCredentials []string `json:"with_credentials"`
 	LastChecked     string   `json:"last_checked"`
+	ScanNewer       bool     `json:"scan_newer"` // newer images are scanned too
 }
 
 func (s *Server) imageCheckStatus(r *http.Request) (imageCheck, error) {
 	c, every := s.jobs.ImageChecks()
-	out := imageCheck{Enabled: c != nil, IntervalHours: every.Hours(), Registries: []string{}, WithCredentials: []string{}}
+	out := imageCheck{Enabled: c != nil, IntervalHours: every.Hours(), Registries: []string{}, WithCredentials: []string{},
+		ScanNewer: s.jobs.ScansNewerImages()}
 	if c != nil {
 		out.Registries, out.WithCredentials = c.Registries(), c.Credentials()
 		if out.WithCredentials == nil {

@@ -18,6 +18,9 @@ import (
 type fakeChecker struct {
 	mu    sync.Mutex
 	calls []string
+
+	digestErr error
+	size      int64
 }
 
 func (f *fakeChecker) Check(_ context.Context, repo string, tags []string, _ map[string][]string) map[string]registry.Result {
@@ -30,6 +33,15 @@ func (f *fakeChecker) Check(_ context.Context, repo string, tags []string, _ map
 	}
 	return out
 }
+
+func (f *fakeChecker) Digest(_ context.Context, repo, tag string) (string, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.calls = append(f.calls, "digest "+repo+":"+tag)
+	return "sha256:" + strings.Repeat("c", 64), f.digestErr
+}
+
+func (f *fakeChecker) Size(context.Context, string, string) (int64, error) { return f.size, nil }
 
 func (f *fakeChecker) Registries() []string  { return registry.DefaultRegistries }
 func (f *fakeChecker) Credentials() []string { return nil }

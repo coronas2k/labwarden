@@ -15,6 +15,8 @@ import (
 // ImageChecker asks registries about running images (*registry.Checker).
 type ImageChecker interface {
 	Check(ctx context.Context, repository string, tags []string, pins map[string][]string) map[string]registry.Result
+	Digest(ctx context.Context, repository, tag string) (string, error)
+	Size(ctx context.Context, repository, digest string) (int64, error)
 	Registries() []string
 	Credentials() []string
 }
@@ -79,6 +81,7 @@ func (w *imageCheckWorker) Work(ctx context.Context, job *river.Job[ImageCheckAr
 			return err
 		}
 	}
+	w.q.enqueueImageEffects(save)
 	if ctx.Err() != nil {
 		w.q.log.Warn("image check ran out of time", "repository", repo, "checked", len(results), "tags", len(tags))
 	}
@@ -128,6 +131,7 @@ func (w *imageCheckAllWorker) Work(ctx context.Context, job *river.Job[ImageChec
 	if err != nil {
 		return err
 	}
+	w.q.enqueueImageEffects(ctx)
 	if job.Args.Force {
 		w.q.event(ctx, "info", store.IngestMeta{}, fmt.Sprintf("checking %d image repositories for updates", n))
 	}
