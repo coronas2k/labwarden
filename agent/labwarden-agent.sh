@@ -664,7 +664,7 @@ docker_inventory() {
 					c: ((.Created? | strings) // "" | .[0:64])}' "$WORK/ii.json" >"$_ijson" 2>/dev/null || echo '{"d":[],"c":""}' >"$_ijson"
 			fi
 			jq -nc --slurpfile i "$_ijson" --arg p "$_prefix" --arg id "$_id" --arg ref "${_line#* }" 'input | {
-				container: ($p + ((.Name? | strings) // "" | ltrimstr("/") | split("/") | join("_") | .[0:200])),
+				container: ($p + ((.Name? | strings) // "" | ltrimstr("/") | split("/") | join("_")) | .[0:256]),
 				ref: $ref, image_id: $id, repo_digests: $i[0].d, created: $i[0].c}' "$WORK/ci.json" || _bad=1
 		done <"$WORK/ps.txt" >"$WORK/inventory.ndjson"
 		jq -s -c . "$WORK/inventory.ndjson" || return 1

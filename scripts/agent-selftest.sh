@@ -274,6 +274,9 @@ big=$(awk 'BEGIN { for (i = 0; i < 5000; i++) printf "a" }')
 printf '{"Name":"%s","Image":"sha256:cc","Config":{"Image":"%s"}}' "$big" "$big" >"$WORK/odd"
 awk -v b="$big" 'BEGIN { printf "{\"Created\":\"%s\",\"RepoDigests\":[\"%s\"", b, b; for (i = 0; i < 500; i++) printf ",\"d%d\"", i; print "]}" }' >"$WORK/oddimg"
 check "docker_inventory (jq) cuts long values" 0 test "$(inventory | wc -c)" -lt 2500
+names() { ENGINE_LABEL=$1 inventory | sed 's/.*"container":"\([^"]*\)".*/\1/' | tr -d '\n' | wc -c; }
+check "docker_inventory (jq) keeps a name as long as the dashboard does" 0 test "$(names '')" -eq 256
+check "docker_inventory (jq) counts the engine's label towards that" 0 test "$(names alice)" -eq 256
 printf '{"Name":"n","Image":7,"Config":{"Image":"web"}}' >"$WORK/odd"
 check "docker_inventory (jq) refuses an image ID of the wrong type" 1 inventory
 : >"$WORK/calls"
