@@ -1,6 +1,6 @@
 # Alerts & Digests
 
-LabWarden sends webhook notifications when new vulnerabilities appear, when operational problems arise, or as a daily/weekly fleet summary. You configure one webhook in `.env`, and can add up to 20 more [notification channels](#more-channels) through the API, each with its own filters. Webhook URLs often contain secrets, so they are never shown again or logged.
+LabWarden sends webhook notifications when new vulnerabilities appear, when operational problems arise, or as a daily/weekly fleet summary. You configure one webhook in `.env`, and can add up to 20 more [notification channels](#more-channels) under **Settings → Notifications**, each with its own filters. Webhook URLs often contain secrets, so they are never shown again or logged.
 
 ## How finding alerts work
 
@@ -44,34 +44,28 @@ LabWarden does not follow HTTP redirects, so set `LABWARDEN_NOTIFY_URL` to the f
 
 ### More channels
 
-Besides the webhook in `.env`, you can store up to 20 channels with the admin API. Each has its own severity, group and event filters, and its own retries, so a failing receiver does not hold up the others. Changes apply at once, without a restart. A page for this in Settings will follow.
+Besides the webhook in `.env`, you can add up to 20 channels under **Settings → Notifications**. Each has its own severity, group and event filters, and its own retries, so a failing receiver does not hold up the others. Changes apply at once, without a restart.
 
-Sign in and add a channel. `read -rs` keeps the password out of your shell history:
+1. Click **Add channel**, give it a name and paste the webhook address.
+2. Choose the format, what to send, which findings and which host groups.
+3. Click **Add channel**, then **Test** in its row to check that a message arrives.
 
-```bash
-read -rs PASSWORD
-printf '{"password":"%s"}' "$PASSWORD" | curl -fsS -c cookies.txt \
-  -H 'Content-Type: application/json' -d @- https://labwarden.example.lan/api/v1/auth/login
-curl -fsS -b cookies.txt -H 'Content-Type: application/json' \
-  -d '{"name":"Phone","url":"https://ntfy.sh/your-topic","format":"ntfy","min_severity":"High","groups":["prod"],"events":["scan","rematch","op"]}' \
-  https://labwarden.example.lan/api/v1/notify/channels
-rm cookies.txt
-```
+The switch in a channel's row turns it off and on. Turning it off, or deleting it, drops the alerts still waiting for it. The webhook from `.env` is listed too, but only changes in `.env`.
 
-| Event | Sends |
-|---|---|
-| `scan` | New findings of agent and central scans |
-| `rematch` | New findings after a Grype DB update |
-| `op` | [Operational alerts](#operational-alerts) |
-| `digest` | The [digest](#daily-and-weekly-digests): weekly if `LABWARDEN_NOTIFY_DIGEST=weekly`, otherwise daily, at `LABWARDEN_NOTIFY_DIGEST_AT` |
+| Send | API event | What it sends |
+|---|---|---|
+| **New findings from scans** | `scan` | New findings of agent and central scans |
+| **New findings from database updates** | `rematch` | New findings after a Grype DB update |
+| **Host and server problems** | `op` | [Operational alerts](#operational-alerts) |
+| **Summary** | `digest` | The [digest](#daily-and-weekly-digests): weekly if `LABWARDEN_NOTIFY_DIGEST=weekly`, otherwise daily, at `LABWARDEN_NOTIFY_DIGEST_AT` |
 
-- A new channel gets only what happens from then on, not older findings. With `op`, it does report hosts and images that have a problem now. Turning a channel or its `op` event off and on again does the same.
+- A new channel gets only what happens from then on, not older findings. With **Host and server problems**, it does report hosts and images that have a problem now. Turning a channel or that choice off and on again does the same.
 - All channels share `LABWARDEN_NOTIFY_WINDOW`.
-- URLs are stored encrypted and are never returned: the API shows only the scheme and host. To change a URL, send a new one. See [Security architecture](../security-architecture.md#webhook-urls-and-where-alerts-may-go).
+- URLs are stored encrypted and are never shown again: only the scheme and host are. To change a URL, enter a new one; leave the field empty to keep it. See [Security architecture](../security-architecture.md#webhook-urls-and-where-alerts-may-go).
 - The encryption key is the file `notify.key` in the data volume. [Back it up](./backups-and-upgrades.md#backing-up-the-dashboard) with the database: without it, stored channels stay off until you restore the file or delete them and add them again.
 - With `LABWARDEN_AUTH_DISABLED=true`, channels cannot be added, changed, tested or deleted. Stored ones keep working.
 
-The endpoints are listed in the [API reference](../reference/api.md#admin-session-endpoints-summary).
+Scripts can manage channels too; see the [API reference](../reference/api.md#notification-channels).
 
 ## Operational alerts
 
@@ -97,4 +91,4 @@ With `LABWARDEN_NOTIFY_GROUPS` set, the digest counts only the hosts in those gr
 
 ## Verify delivery
 
-For a stored channel, call `POST /api/v1/notify/channels/{id}/test`. For the webhook in `.env`, open **Settings → Notifications** and click **Send a test message**. LabWarden sends a test notification immediately and reports delivery errors both in the UI and under **Activity → Log**.
+Open **Settings → Notifications** and click **Test** in the row of a channel or of the webhook from `.env`. LabWarden sends a test notification immediately and reports delivery errors both in the UI and under **Activity → Log**.

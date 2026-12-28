@@ -25,6 +25,23 @@ async function ready() {
   throw new Error("dashboard did not start")
 }
 
+// The throwaway dashboard has no channels and, with sign-in off, cannot make
+// any. The notification pages get these samples in the browser instead.
+const CHANNEL = { enabled: true, format: "json", min_severity: "Critical", kev: true, fixable_only: false, groups: [], events: ["scan", "rematch"], has_secret: true, read_only: false }
+const CHANNELS = [
+  { ...CHANNEL, id: 0, name: "LABWARDEN_NOTIFY_URL", target: "https://hooks.example.com/…", read_only: true },
+  { ...CHANNEL, id: 1, name: "Phone", format: "ntfy", min_severity: "High", groups: ["prod", "dmz"], events: ["scan", "rematch", "op"], target: "https://ntfy.example.com/…" },
+  { ...CHANNEL, id: 2, name: "Weekly mail bridge", enabled: false, events: ["digest"], target: "http://bridge.example.lan:8080/…" },
+  { ...CHANNEL, id: 3, name: "Team chat", events: ["scan"], fixable_only: true, target: "https://chat.example.com/…", error: "the key file notify.key is missing" },
+]
+async function sampleChannels(page) {
+  await page.route("**/api/v1/notify/channels", (r) => r.fulfill({ json: { channels: CHANNELS } }))
+  await page.route("**/api/v1/system", async (r) => {
+    const response = await r.fetch()
+    await r.fulfill({ response, json: { ...(await response.json()), auth_enabled: true } })
+  })
+}
+
 async function main() {
   await ready()
   const hosts = (await json("/api/v1/hosts?size=25")).items || []
@@ -50,6 +67,8 @@ async function main() {
     ["settings", "/settings"],
     ["add-host", "/hosts?sheet=add-host"],
     ["add-image", "/settings/registry?sheet=add-image"],
+    ["notifications", "/settings/notifications", sampleChannels],
+    ["notify-sheet", "/settings/notifications?sheet=notify-channel&channel=1", sampleChannels],
   ]
   if (host) routes.push(["host", `/hosts/${host.id}`], ["host-scans", `/hosts/${host.id}?tab=scans`])
   if (dockerHost) routes.push(["host-images", `/hosts/${dockerHost.id}?tab=images`])
@@ -75,7 +94,8 @@ async function main() {
           errors.push(`csp: ${msg.text()}`)
         }
       })
-      for (const [name, path] of routes) {
+      for (const [name, path, prepare] of routes) {
+        if (prepare) await prepare(page)
         await page.goto(BASE + path, { waitUntil: "networkidle" })
         // Data has arrived once no skeleton is left; then let animations settle.
         await page
@@ -93,6 +113,7 @@ async function main() {
         }
         await page.screenshot({ path: `/out/${name}-${scheme}-${width}.png`, fullPage: true })
         if (hidden > 0) await page.setViewportSize({ width, height: HEIGHT })
+        if (prepare) await page.unrouteAll()
       }
       await ctx.close()
       console.log(`${scheme} ${width}px: ${routes.length} pages`)

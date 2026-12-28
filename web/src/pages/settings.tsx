@@ -1,10 +1,12 @@
 import { useState, type ReactNode } from "react"
 import { Link, Navigate, useParams, useSearchParams } from "react-router"
-import { useMutation, useQuery, useQueryClient, type UseQueryResult } from "@tanstack/react-query"
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
 import { Bell, CloudCog, Cpu, KeyRound, LogOut, Play, Plus, RefreshCw, Server, type LucideIcon } from "lucide-react"
 import { toast } from "sonner"
-import { Commands, CopyButton, Empty, Failed, Health, Inspector, Nothing, Notice, Rows, SideSheet, When, Workspace } from "@/components/parts"
+import { Commands, CopyButton, Empty, Health, Inspector, Nothing, Notice, SideSheet, When, Workspace } from "@/components/parts"
+import { Notifications } from "@/components/channels"
 import { readScanner } from "@/components/scanner"
+import { Definition, Env, Group, Loaded, Title } from "@/components/settings"
 import { useSignOut } from "@/components/shell"
 import { Button } from "@/components/ui/button"
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog"
@@ -13,7 +15,6 @@ import { Label } from "@/components/ui/label"
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select"
 import { Switch } from "@/components/ui/switch"
 import { useAction } from "@/hooks"
-import { cn } from "@/lib/utils"
 import { agentSnippets, agentUpdateSnippet, TTL_OPTIONS } from "@/lib/agent"
 import { api, type AgentCredential, type APIToken, type CentralTarget, type Me, type SystemInfo, type Token } from "@/lib/api"
 import { Confirm } from "@/components/confirm"
@@ -26,7 +27,7 @@ const SECTIONS: { id: string; label: string; icon: LucideIcon; note: string; wid
   { id: "enrollment", label: "Enrollment", icon: Server, wide: true, note: "An agent uses a token once, then keeps its own credential. Revoking a token only stops new enrollments.", body: () => <Enrollment /> },
   { id: "api", label: "API tokens", icon: KeyRound, note: "Read-only access for scripts and dashboards. A token cannot change anything or read secrets.", body: () => <ApiTokens /> },
   { id: "registry", label: "Registry scans", icon: CloudCog, note: "Images the server pulls and scans itself. They need no agent.", body: () => <Registry /> },
-  { id: "notifications", label: "Notifications", icon: Bell, note: "Set on the server through its environment, so they show here but do not change here.", body: () => <Notifications /> },
+  { id: "notifications", label: "Notifications", icon: Bell, note: "Webhooks that hear about new findings, problems and summaries. Each has its own filters.", body: () => <Notifications /> },
   { id: "system", label: "Scanner and system", icon: Cpu, note: "One vulnerability database on the server. Each new one is matched against every stored package list.", body: () => <System /> },
 ]
 
@@ -64,14 +65,6 @@ export function SettingsPage() {
       </div>
     </Workspace>
   )
-}
-
-/** Flat editorial section container — no floating card frame. */
-const Group = ({ children, className }: { children: ReactNode; className?: string }) => <div className={cn("overflow-x-auto [&_.tbl_:is(th,td):first-child]:pl-0 [&_.tbl_:is(th,td):last-child]:pr-0", className)}>{children}</div>
-const Title = ({ children, end, id }: { children: ReactNode; end?: ReactNode; id?: string }) => <div id={id} className="mt-9 mb-3 flex min-h-8 scroll-mt-4 items-center justify-between gap-4 first:mt-0"><h3>{children}</h3>{end}</div>
-const Definition = ({ rows }: { rows: [string, ReactNode][] }) => <Group><dl className="divide-y border-y">{rows.map(([k, v]) => <div key={k} className="grid gap-x-4 py-2.5 sm:grid-cols-[12rem_minmax(0,1fr)]"><dt className="text-muted-foreground">{k}</dt><dd className="min-w-0 [overflow-wrap:anywhere]">{v}</dd></div>)}</dl></Group>
-function Loaded<T>({ q, what, children }: { q: UseQueryResult<T>; what: string; children: (d: T) => ReactNode }) {
-  return q.data ? children(q.data) : q.isPending ? <Rows rows={3} /> : <Failed what={what} error={q.error!} onRetry={() => void q.refetch()} />
 }
 
 const state = (t: { revoked_at: string; expires_at: string; max_uses?: number; uses?: number }) => t.revoked_at ? "Revoked" : t.expires_at && Date.parse(t.expires_at) < Date.now() ? "Ended" : t.max_uses && (t.uses ?? 0) >= t.max_uses ? "Used up" : "Active"
@@ -242,25 +235,7 @@ function AddImage({ onDone }: { onDone: () => void }) {
   )
 }
 
-const Env = ({ children }: { children: string }) => <code className="rounded bg-muted px-1 py-0.5 font-mono text-xs">{children}</code>
 const useSys = (body: (s: SystemInfo) => ReactNode) => { const q = useSystem(); return <Loaded q={q} what="The settings">{body}</Loaded> }
-
-function Notifications() {
-  const test = useAction(() => api.post("/notify/test"), "Test message sent", "The test message was not sent", undefined, [])
-  return useSys(({ notify: n }) => n.enabled ? (
-    <>
-      <Definition rows={[
-        ["Sent to", `A ${n.format} webhook`],
-        ["New findings", `${n.min_severity} and worse${n.kev ? ", and everything known to be exploited" : ""}${n.fixable_only ? ", only when a fix exists" : ""}`],
-        ["Groups", n.groups?.length ? n.groups.join(", ") : "All"],
-        ["Bundled", n.window_sec ? `At most one message every ${span(n.window_sec).replace(/^1 /, "")}` : "No"],
-        ["Hosts and server", n.operational ? "On: silent hosts, failed scans, database trouble" : <>Off. <Env>LABWARDEN_NOTIFY_OP=true</Env> turns it on</>],
-        ["Summary", n.digest === "daily" ? `Every day at ${n.digest_at}` : n.digest === "weekly" ? `Mondays at ${n.digest_at}` : <>Off. Set <Env>LABWARDEN_NOTIFY_DIGEST</Env> to daily or weekly</>],
-      ]} />
-      <Button variant="outline" className="mt-4" disabled={test.isPending} onClick={() => test.mutate()}><Bell /> Send a test message</Button>
-    </>
-  ) : <Group><Empty icon={<Bell />} title="Notifications are off">Set <Env>LABWARDEN_NOTIFY_URL</Env> on the server to a webhook address and restart it. New critical and exploited findings are then sent there.</Empty></Group>)
-}
 
 function System() {
   const update = useAction(() => api.post("/db/update"), "Database update is in the queue", "The update did not start", undefined, [["system"]])
