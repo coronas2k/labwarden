@@ -310,6 +310,7 @@ function buildTestPatch(images: ImageRow[], findings: FindingRow[], hostId = 0):
       by_host: byHostSummary,
       fixable_by_host: fixableByHost,
       waiting_by_host: waitingByHost,
+      by_group: {},
     },
     kev_totals: kevTotals,
     fixes,
@@ -1099,6 +1100,70 @@ describe("Main console pages and Shell", () => {
     expect(link.getAttribute("href")).toContain("pkg_name=libssl3")
     expect(link.getAttribute("href")).toContain("group=prod")
     expect(link.getAttribute("href")).toContain("host_id=1")
+  })
+
+  it("scopes the PatchPage headline and its links to the picked group", async () => {
+    const other: HostRow = { ...HOST, id: 2, name: "lab-01", group: "R&D", status: "stale" }
+    const { qc, patch } = seedClientWith([HOST, other], [IMAGE], FINDINGS, VULNS)
+    patch.summary = {
+      ...patch.summary, active: 90, fixable: 60, waiting: 30, kev: 9, fresh_7d: 8,
+      by_group: { "R&D": { active: 7, fixable: 5, waiting: 2, kev: 1, fresh_7d: 3 } },
+    }
+    qc.setQueryData(["patch", 0, ""], patch)
+
+    const lab = renderWithProviders(<PatchPage />, { queryClient: qc, initialEntries: ["/?group=R%26D"] })
+    expect(screen.getByText(/^7 open findings on 1 host\./)).toBeInTheDocument()
+    expect(screen.getByRole("link", { name: "1 vulnerability" })).toHaveAttribute("href", "/findings?kev=true&group=R%26D")
+    expect(screen.getByRole("link", { name: "3 findings" })).toHaveAttribute("href", "/findings?new_days=7&group=R%26D")
+    expect(screen.getByRole("link", { name: "1 host" })).toHaveAttribute("href", "/hosts?status=stale&group=R%26D")
+    expect(screen.getByRole("link", { name: /^Can be fixed now\s*5$/ })).toHaveAttribute("href", "/?group=R%26D")
+    expect(screen.getByRole("link", { name: /^No fix to install\s*2$/ })).toHaveAttribute("href", "/?view=wait&group=R%26D")
+    lab.unmount()
+
+    // A group without open findings has no entry.
+    const clean = renderWithProviders(<PatchPage />, { queryClient: qc, initialEntries: ["/?group=prod"] })
+    expect(screen.getByText(/^0 open findings on 1 host\./)).toBeInTheDocument()
+    clean.unmount()
+
+    renderWithProviders(<PatchPage />, { queryClient: qc, initialEntries: ["/"] })
+    expect(screen.getByText(/^90 open findings on 2 hosts\./)).toBeInTheDocument()
+    expect(screen.getByRole("link", { name: "9 vulnerabilities" })).toHaveAttribute("href", "/findings?kev=true")
+  })
+
+  it("shows the history of one host, one group or the whole fleet", async () => {
+    const asked: string[] = []
+    const point = (day: string, total: number, critical: number) => ({ day, critical, high: 0, medium: 0, low: 0, negligible: 0, unknown: 0, total, fixable: 0, hosts: 1 })
+    const qc = seedClientWith([HOST, { ...HOST, id: 2, name: "lab-01", group: "lab" }], [IMAGE], FINDINGS, VULNS).qc
+    const api = globalThis.fetch
+    vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input instanceof Request ? input.url : input)
+      if (!url.includes("/api/v1/trends")) return api(input, init)
+      asked.push(url.slice(url.indexOf("?")))
+      return new Response(JSON.stringify([point("2026-01-01", 40, 4), point("2026-01-02", 30, 3)]), { status: 200 })
+    }))
+    const show = (path: string) => renderWithProviders(
+      <Routes>
+        <Route path="/hosts/:id" element={<HostPage />} />
+        <Route path="/activity/:view?" element={<ActivityPage />} />
+      </Routes>,
+      { queryClient: qc, initialEntries: [path] },
+    )
+
+    const host = show("/hosts/1?tab=history")
+    expect(await screen.findByRole("heading", { name: /^Findings fell from 40 to 30 since/ })).toBeInTheDocument()
+    expect(screen.getByText(/^Counted from the stored scans, so accepted/)).toBeInTheDocument()
+    expect(screen.getByRole("link", { name: "History" })).toHaveAttribute("aria-current", "page")
+    host.unmount()
+
+    const group = show("/activity?group=lab")
+    expect(await screen.findByRole("heading", { name: /^Findings fell from 40 to 30 since/ })).toBeInTheDocument()
+    expect(screen.getByText(/of the hosts that are in this group now/)).toBeInTheDocument()
+    group.unmount()
+
+    show("/activity")
+    expect(await screen.findByRole("heading", { name: /^Open findings fell from 40 to 30 since/ })).toBeInTheDocument()
+    expect(screen.queryByText(/^Counted from the stored scans/)).not.toBeInTheDocument()
+    expect(asked).toEqual(["?days=30&host_id=1", "?days=30&group=lab", "?days=30"])
   })
 
   it("summarizes scanner status across ready, scanning, updating, and error states", () => {

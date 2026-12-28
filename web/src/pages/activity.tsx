@@ -8,6 +8,7 @@ import {
   Empty,
   Failed,
   FilterTrigger,
+  GroupPick,
   Nothing,
   Paged,
   Pick,
@@ -16,21 +17,21 @@ import {
   RailReset,
   Rows,
   Search,
-  Segments,
   SideSheet,
   Workspace,
 } from "@/components/parts"
+import { Trend } from "@/components/trend"
 import { EventList, fold, LEVEL, ScanSheet, ScanTable, SOURCE } from "@/components/records"
 import { Button } from "@/components/ui/button"
 import { Skeleton } from "@/components/ui/skeleton"
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip"
 import { useFilters, useMedia, usePaged } from "@/hooks"
 import { cn } from "@/lib/utils"
-import { api, type DailyStat, type EventRow, type List, type ScanRow } from "@/lib/api"
+import { api, type EventRow, type List, type ScanRow } from "@/lib/api"
 import { DAY } from "@/lib/model"
 import { useHosts } from "@/lib/queries"
 import { useSheet } from "@/lib/useSheet"
-import { ago, date, exact, num, plural, stamp, time } from "@/lib/format"
+import { ago, exact, num, plural, stamp, time } from "@/lib/format"
 
 type ActivityView = "day" | "scans" | "logs"
 
@@ -138,6 +139,7 @@ const dayScansQuery = queryOptions({ queryKey: ["scans", "day"], queryFn: lastDa
 
 function Day() {
   const [sp] = useSearchParams()
+  const f = useFilters()
   const diff = useSheet("diff", ["scan"])
   const [scan, setScan] = useState<ScanRow | null>(null)
   const scanId = diff.open ? Number(sp.get("scan")) || null : null
@@ -306,91 +308,10 @@ function Day() {
           </div>
         )}
       </section>
-      <Trend />
+      <Trend group={f.get("group")} pick={<GroupPick value={f.get("group")} onChange={(group) => f.set({ group })} />} />
       {!desktop && <div className="border-t">{problems}</div>}
       <ScanSheet scan={scan?.id === scanId ? scan : null} scanId={scanId} onClose={() => { setScan(null); diff.hide() }} />
     </Workspace>
-  )
-}
-
-// Two series, named where they end. The point is the critical one.
-function Trend() {
-  const [days, setDays] = useState<"7" | "30" | "90" | "365">("30")
-  const q = useQuery({ queryKey: ["trends", days], queryFn: () => api.get<DailyStat[]>("/trends", { days }) })
-  const pts = useMemo(() => (q.data ?? []).map((d) => ({ ts: Date.parse(d.day), critical: d.critical, high: d.high, medium: d.medium, all: d.total })), [q.data])
-  const [i, setI] = useState<number | null>(null)
-  if (q.error && !q.data) return <Failed what="The history" error={q.error} onRetry={() => void q.refetch()} />
-  if (q.isPending) return <div className="px-4 py-6 lg:px-5"><Skeleton className="h-4 w-72" /><Skeleton className="mt-5 h-52" /></div>
-  const period = <Segments label="Period" value={days} onChange={setDays} options={[["7", "7 days"], ["30", "30 days"], ["90", "90 days"], ["365", "1 year"]]} />
-  if (pts.length < 2) {
-    return (
-      <section className="px-4 py-6 lg:px-5">
-        <div className="flex flex-wrap items-center justify-between gap-3">
-          <h2 className="text-base">History</h2>
-          {period}
-        </div>
-        <p className="mt-3 text-muted-foreground">The history starts with the second day of scans in this period.</p>
-      </section>
-    )
-  }
-  const step = 10 ** Math.max(1, Math.floor(Math.log10(Math.max(...pts.map((p) => p.all), 1))))
-  const top = Math.ceil(Math.max(...pts.map((p) => p.all), 1) / step) * step
-  const y = (v: number) => 100 - (v / top) * 100
-  const x = (n: number) => (n / (pts.length - 1)) * 100
-  const line = (k: "critical" | "all") => pts.map((p, n) => (n ? `H${x(n)}V${y(p[k])}` : `M0 ${y(p[k])}`)).join("")
-  const at = Math.min(i ?? pts.length - 1, pts.length - 1)
-  const p = pts[at]
-  const [first, last] = [pts[0], pts.at(-1)!]
-  const d = last.all - first.all
-  return (
-    <section className="px-4 py-6 lg:px-5">
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <h2 className="text-base">
-          {d === 0 ? `Open findings held at ${num(last.all)}` : `Open findings ${d > 0 ? "rose" : "fell"} from ${num(first.all)} to ${num(last.all)}`} since {date(first.ts, { day: "numeric", month: "long" })}
-        </h2>
-        {period}
-      </div>
-      <div className="mt-4 grid grid-cols-[2.5rem_1fr_5.5rem]">
-        <div className="relative h-48 text-xs text-muted-foreground wall:h-72">
-          {[0, top / 2, top].map((v) => <span key={v} className="absolute -translate-y-1/2" style={{ top: `${y(v)}%` }}>{num(v)}</span>)}
-        </div>
-        <div
-          className="relative h-48 touch-pan-y wall:h-72"
-          onPointerMove={(e) => {
-            const r = e.currentTarget.getBoundingClientRect()
-            setI(Math.max(0, Math.min(pts.length - 1, Math.round(((e.clientX - r.left) / r.width) * (pts.length - 1)))))
-          }}
-          onPointerLeave={() => setI(null)}
-        >
-          <svg viewBox="0 0 100 100" preserveAspectRatio="none" className="absolute inset-0 size-full overflow-visible" role="img" aria-label={`All open findings from ${first.all} to ${last.all}, critical from ${first.critical} to ${last.critical}`}>
-            {[0, top / 2, top].map((v) => <path key={v} d={`M0 ${y(v)}H100`} className="stroke-border" vectorEffect="non-scaling-stroke" />)}
-            <path d={line("all")} fill="none" className="stroke-muted-foreground" style={{ strokeWidth: "0.095rem" }} vectorEffect="non-scaling-stroke" />
-            <path d={line("critical")} fill="none" className="stroke-critical" style={{ strokeWidth: "0.125rem" }} vectorEffect="non-scaling-stroke" />
-          </svg>
-          {i !== null && (
-            <div className="pointer-events-none absolute inset-y-0 w-px bg-foreground/50" style={{ left: `${x(at)}%` }}>
-              {(["all", "critical"] as const).map((k) => (
-                <span key={k} className={cn("absolute left-1/2 size-2 -translate-1/2 rounded-full ring-2 ring-background", k === "critical" ? "bg-critical" : "bg-muted-foreground")} style={{ top: `${y(p[k])}%` }} />
-              ))}
-              <div className={cn("absolute top-1 rounded bg-popover px-3 py-2 text-xs whitespace-nowrap shadow-float", at > pts.length / 2 ? "right-3" : "left-3")}>
-                <p className="font-semibold">{date(p.ts)}</p>
-                <p>{num(p.all)} open</p>
-                <p className="text-muted-foreground"><span className="text-critical">{num(p.critical)} critical</span>, {num(p.high)} high, {num(p.medium)} medium</p>
-              </div>
-            </div>
-          )}
-        </div>
-        <div className="relative h-48 pl-2.5 wall:h-72">
-          <span className="absolute -translate-y-1/2 font-medium" style={{ top: `${y(last.all)}%` }}>{num(last.all)} open</span>
-          <span className="absolute -translate-y-1/2 font-medium text-critical" style={{ top: `${y(last.critical)}%` }}>{num(last.critical)} critical</span>
-        </div>
-        <div className="col-start-2 mt-2 flex justify-between text-xs text-muted-foreground">
-          <span>{date(first.ts, { day: "numeric", month: "short" })}</span>
-          <span>{date(pts[Math.floor(pts.length / 2)].ts, { day: "numeric", month: "short" })}</span>
-          <span>Today</span>
-        </div>
-      </div>
-    </section>
   )
 }
 

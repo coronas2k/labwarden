@@ -19,9 +19,9 @@ LabWarden is a self-hosted vulnerability dashboard for your homelab. Agents on y
 - **Findings:** view findings by vulnerability (CVE/GHSA), every place (package instance), host, file location, or triage decisions. Search, sort and filter by severity, KEV, fix state, triage status, age, group, host, ecosystem and package version. Triage in bulk and export to CSV.
 - **Vulnerability details:** description, references, CVSS, EPSS, risk, CWEs and affected packages. Acknowledge, ignore or mark as a false positive, globally or for one group, host or target, with an optional expiry.
 - **Packages:** search installed packages across all live hosts, including packages with no findings. See the hosts, targets, installation paths and vulnerability counts for each package version.
-- **Hosts:** health (Reporting, Silent, Scan fails), end-of-life badges, findings, containers, scan history and logs, grouped by group or kind. Admins can download the SBOM of a target as Syft JSON.
+- **Hosts:** health (Reporting, Silent, Scan fails), end-of-life badges, findings, containers, vulnerability trend, scan history and logs, grouped by group or kind. Admins can download the SBOM of a target as Syft JSON.
 - **Images:** the images of running containers, grouped by repository, tag and digest, with build date, vulnerability counts and the containers that use them. LabWarden checks each registry for a newer build or version and shows how long an update has been waiting.
-- **Activity:** 24-hour scan timeline, 7/30/90/365-day vulnerability trends, full scan history with per-scan diffs, and every agent run, warning and error in a live log view.
+- **Activity:** 24-hour scan timeline, 7/30/90/365-day vulnerability trends for the fleet or one host group, full scan history with per-scan diffs, and every agent run, warning and error in a live log view.
 - **Alerts:** webhook alerts for new findings (Slack, Discord, Mattermost, Gotify, ntfy or any endpoint that accepts JSON), optional operational alerts, and daily or weekly digests.
 
 ## Requirements

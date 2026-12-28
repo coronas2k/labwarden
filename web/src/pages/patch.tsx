@@ -12,7 +12,7 @@ import { Button } from "@/components/ui/button"
 import { Checkbox } from "@/components/ui/checkbox"
 import { useFilters, useMedia } from "@/hooks"
 import { cn } from "@/lib/utils"
-import type { HostRow, ImageRow, PatchBlock, PatchBlockReason, PatchHostCell, PatchSummary } from "@/lib/api"
+import type { HostRow, ImageRow, PatchBlock, PatchBlockReason, PatchGroupSummary, PatchHostCell, PatchSummary } from "@/lib/api"
 import { IMAGE_STATUS, NO_FIX_REASON, useSystem } from "@/lib/model"
 import { imagesQuery, patchRunbook, toAdvisory, useChosenPatchFixes, useHosts, useImages, usePatch, usePatchAdvisories, usePatchFiltered, type ChosenPatchFix } from "@/lib/queries"
 import { ago, date, num, plural } from "@/lib/format"
@@ -40,8 +40,16 @@ export function PatchPage() {
   return get("view") === "wait" ? <Waiting /> : <Fixing />
 }
 
-function PatchHead({ children, view, summary, hosts }: { children?: ReactNode; view: "fix" | "wait"; summary: PatchSummary; hosts: HostRow[] }) {
+const NO_FINDINGS: PatchGroupSummary = { active: 0, fixable: 0, waiting: 0, kev: 0, fresh_7d: 0 }
+
+/** The numbers, and the pages they lead to, are those of the picked group. */
+function PatchHead({ children, view, summary: all, hosts, group }: { children?: ReactNode; view: "fix" | "wait"; summary: PatchSummary; hosts: HostRow[]; group: string }) {
   const system = useSystem()
+  const summary = group ? (all.by_group[group] ?? NO_FINDINGS) : all
+  const to = (path: string, query = "") => {
+    const search = [query, group && `group=${encodeURIComponent(group)}`].filter(Boolean).join("&")
+    return search ? `${path}?${search}` : path
+  }
   const kev = summary.kev
   const quiet = hosts.filter((h) => h.status !== "ok").length
   const ended = hosts.reduce((n, h) => n + (h.eol_targets ?? 0) + Number(h.eol?.state === "eol"), 0)
@@ -49,13 +57,13 @@ function PatchHead({ children, view, summary, hosts }: { children?: ReactNode; v
   return (
     <Head
       title="Choose what to patch"
-      note={<>{plural(summary.active, "open finding")} on {plural(hosts.length, "host")}. {kev > 0 && <><Link className="link text-foreground" to="/findings?kev=true">{plural(kev, "vulnerability", "vulnerabilities")}</Link> {kev === 1 ? "is" : "are"} known to be exploited. </>}{fresh > 0 && <><Link className="link text-foreground" to="/findings?new_days=7">{plural(fresh, "finding")}</Link> came in this week. </>}{quiet > 0 && <><Link className="link font-medium text-critical" to={`/hosts?status=${hosts.some((h) => h.status === "stale") ? "stale" : "failing"}`}>{plural(quiet, "host")}</Link> {quiet === 1 ? "does" : "do"} not report as expected. </>}{ended > 0 && <><Link className="link text-foreground" to="/hosts?eol=eol">{plural(ended, "system")}</Link> {ended === 1 ? "gets" : "get"} no more security updates.</>}</>}
+      note={<>{plural(summary.active, "open finding")} on {plural(hosts.length, "host")}. {kev > 0 && <><Link className="link text-foreground" to={to("/findings", "kev=true")}>{plural(kev, "vulnerability", "vulnerabilities")}</Link> {kev === 1 ? "is" : "are"} known to be exploited. </>}{fresh > 0 && <><Link className="link text-foreground" to={to("/findings", "new_days=7")}>{plural(fresh, "finding")}</Link> came in this week. </>}{quiet > 0 && <><Link className="link font-medium text-critical" to={to("/hosts", `status=${hosts.some((h) => h.status === "stale") ? "stale" : "failing"}`)}>{plural(quiet, "host")}</Link> {quiet === 1 ? "does" : "do"} not report as expected. </>}{ended > 0 && <><Link className="link text-foreground" to={to("/hosts", "eol=eol")}>{plural(ended, "system")}</Link> {ended === 1 ? "gets" : "get"} no more security updates.</>}</>}
       end={system.data?.scanner.db_built && <span className="text-xs text-muted-foreground max-2xl:hidden">Vulnerability database from {ago(system.data.scanner.db_built)}</span>}
     >
       {children}
       <Views label="Patch views" items={[
-        { to: "/", label: "Can be fixed now", count: summary.fixable, on: view === "fix" },
-        { to: "/?view=wait", label: "No fix to install", count: summary.waiting, on: view === "wait" },
+        { to: to("/"), label: "Can be fixed now", count: summary.fixable, on: view === "fix" },
+        { to: to("/", "view=wait"), label: "No fix to install", count: summary.waiting, on: view === "wait" },
       ]} />
     </Head>
   )
@@ -135,7 +143,7 @@ function Fixing() {
       label="Selected fix"
       panel={panel}
       head={
-        <PatchHead view="fix" summary={patch.summary} hosts={hosts}>
+        <PatchHead view="fix" summary={patch.summary} hosts={cols} group={group}>
           <Search value={q} onChange={(v) => f.set({ q: v })} label="Package, host or CVE" />
           <Pick label="Sort" value={sort} onChange={(v) => f.set({ sort: v })} idle="urgent" options={Object.entries(SORTS).map(([k, [l]]) => [k, l])} />
           <GroupPick value={group} onChange={(v) => f.set({ group: v })} />
@@ -330,7 +338,7 @@ function Waiting() {
       label="Selected package"
       panel={panel}
       head={
-        <PatchHead view="wait" summary={patch.summary} hosts={hosts}>
+        <PatchHead view="wait" summary={patch.summary} hosts={cols} group={group}>
           <Search value={q} onChange={(v) => f.set({ q: v })} label="Package, host or CVE" />
           <Pick label="Why there is no fix" value={reason || "any"} idle="any" onChange={(v) => f.set({ reason: v === "any" ? "" : v })} options={[["any", "Any reason"], ...present.map((r): [string, string] => [r, NO_FIX_REASON[r]])]} />
           <GroupPick value={group} onChange={(v) => f.set({ group: v })} />

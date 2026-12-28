@@ -182,10 +182,11 @@ func nameCountsQ(ctx context.Context, q sqler, query string) ([]NameCount, error
 type DailyStat struct {
 	Day string `json:"day"`
 	Counts
-	Hosts int `json:"hosts"`
-	KEV   int `json:"kev"`
+	Hosts int  `json:"hosts"`
+	KEV   *int `json:"kev,omitempty"` // unknown (nil) in ScanTrends
 }
 
+// Trends returns the fleet's daily history of findings that still count.
 func (s *Store) Trends(ctx context.Context, days int) ([]DailyStat, error) {
 	if days < 1 || days > 365 {
 		days = 30
