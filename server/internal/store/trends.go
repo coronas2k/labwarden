@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"slices"
 	"strings"
 	"time"
 )
@@ -48,28 +49,32 @@ func (s *Store) ScanTrends(ctx context.Context, hostID int64, groups []string, d
 		n   Counts
 	}
 	type series struct {
+		id        int64
 		host      int64
 		firstSeen string
 		retired   string // the day it stopped running, empty while it runs
 		scans     []dayCount
 	}
 	targets := []*series{}
-	var last int64
 	for rows.Next() {
-		var id, scanID int64
+		var scanID int64
 		var t series
 		var d dayCount
-		if err := rows.Scan(&id, &t.host, &d.day, &t.firstSeen, &t.retired, &scanID,
+		if err := rows.Scan(&t.id, &t.host, &d.day, &t.firstSeen, &t.retired, &scanID,
 			&d.n.Critical, &d.n.High, &d.n.Medium, &d.n.Low, &d.n.Negligible, &d.n.Unknown, &d.n.Total, &d.n.Fixable); err != nil {
 			return nil, err
 		}
-		if len(targets) == 0 || id != last {
-			targets, last = append(targets, &t), id
+		if len(targets) == 0 || targets[len(targets)-1].id != t.id {
+			targets = append(targets, &t)
 		}
 		cur := targets[len(targets)-1]
 		cur.scans = append(cur.scans, d)
 	}
 	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	stops, err := s.targetStops(ctx, scope, args)
+	if err != nil {
 		return nil, err
 	}
 	out := []DailyStat{}
@@ -101,7 +106,8 @@ func (s *Store) ScanTrends(ctx context.Context, hostID int64, groups []string, d
 			for len(t.scans) > 1 && t.scans[1].day <= p.Day {
 				t.scans = t.scans[1:]
 			}
-			if t.scans[0].day > p.Day || (t.retired != "" && t.retired <= p.Day) {
+			if t.scans[0].day > p.Day || (t.retired != "" && t.retired <= p.Day) ||
+				slices.ContainsFunc(stops[t.id], func(s [2]string) bool { return s[0] <= p.Day && p.Day < s[1] }) {
 				continue
 			}
 			c := t.scans[0].n
@@ -121,4 +127,24 @@ func (s *Store) ScanTrends(ctx context.Context, hostID int64, groups []string, d
 		out = append(out, p)
 	}
 	return out, nil
+}
+
+// targetStops returns the days on which targets stopped and came back.
+func (s *Store) targetStops(ctx context.Context, hosts string, args []any) (map[int64][][2]string, error) {
+	rows, err := s.r.QueryContext(ctx, `SELECT p.target_id, substr(p.stopped_at,1,10), substr(p.resumed_at,1,10)
+		FROM target_stops p JOIN targets t ON t.id = p.target_id WHERE t.host_id IN (`+hosts+`)`, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := map[int64][][2]string{}
+	for rows.Next() {
+		var id int64
+		var days [2]string
+		if err := rows.Scan(&id, &days[0], &days[1]); err != nil {
+			return nil, err
+		}
+		out[id] = append(out[id], days)
+	}
+	return out, rows.Err()
 }

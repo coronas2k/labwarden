@@ -1120,10 +1120,12 @@ describe("Main console pages and Shell", () => {
     expect(screen.getByRole("link", { name: /^No fix to install\s*2$/ })).toHaveAttribute("href", "/?view=wait&group=R%26D")
     lab.unmount()
 
-    // A group without open findings has no entry.
-    const clean = renderWithProviders(<PatchPage />, { queryClient: qc, initialEntries: ["/?group=prod"] })
-    expect(screen.getByText(/^0 open findings on 1 host\./)).toBeInTheDocument()
-    clean.unmount()
+    // A group without open findings has no entry, whatever its name.
+    for (const [group, on] of [["prod", "1 host"], ["constructor", "0 hosts"]]) {
+      const clean = renderWithProviders(<PatchPage />, { queryClient: qc, initialEntries: [`/?group=${group}`] })
+      expect(screen.getByText(new RegExp(`^0 open findings on ${on}\\.`))).toBeInTheDocument()
+      clean.unmount()
+    }
 
     renderWithProviders(<PatchPage />, { queryClient: qc, initialEntries: ["/"] })
     expect(screen.getByText(/^90 open findings on 2 hosts\./)).toBeInTheDocument()

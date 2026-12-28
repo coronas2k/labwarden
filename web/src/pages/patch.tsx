@@ -45,7 +45,7 @@ const NO_FINDINGS: PatchGroupSummary = { active: 0, fixable: 0, waiting: 0, kev:
 /** The numbers, and the pages they lead to, are those of the picked group. */
 function PatchHead({ children, view, summary: all, hosts, group }: { children?: ReactNode; view: "fix" | "wait"; summary: PatchSummary; hosts: HostRow[]; group: string }) {
   const system = useSystem()
-  const summary = group ? (all.by_group[group] ?? NO_FINDINGS) : all
+  const summary = !group ? all : Object.hasOwn(all.by_group, group) ? all.by_group[group] : NO_FINDINGS
   const to = (path: string, query = "") => {
     const search = [query, group && `group=${encodeURIComponent(group)}`].filter(Boolean).join("&")
     return search ? `${path}?${search}` : path

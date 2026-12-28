@@ -90,6 +90,60 @@ func TestScanTrends(t *testing.T) {
 	check("unknown host", 99, nil, 30, []point{})
 }
 
+// A target that stopped and came back did not run in between, although its
+// retired_at is empty again.
+func TestScanTrendsReturningTarget(t *testing.T) {
+	ctx := t.Context()
+	s := openTest(t)
+	exec := func(q string, args ...any) {
+		t.Helper()
+		if _, err := s.w.ExecContext(ctx, q, args...); err != nil {
+			t.Fatal(err)
+		}
+	}
+	res, err := s.IngestReport(ctx, IngestMeta{Host: "h", Kind: "docker", Target: "app"}, fixture(t, "app-dir.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	exec(`UPDATE targets SET first_seen=?, retired_at=? WHERE id=?`, trendAt(4), trendAt(3), res.TargetID)
+	exec(`UPDATE scans SET received_at=? WHERE target_id=?`, trendAt(4), res.TargetID)
+	if _, err := s.IngestReport(ctx, IngestMeta{Host: "h", Kind: "docker", Target: "app"}, fixture(t, "app-dir.json")); err != nil {
+		t.Fatal(err)
+	}
+	stops := func() (n int) {
+		t.Helper()
+		if err := s.r.QueryRowContext(ctx, `SELECT COUNT(*) FROM target_stops`).Scan(&n); err != nil {
+			t.Fatal(err)
+		}
+		return n
+	}
+	// Back the same day: no day ended without it, so there is nothing to keep.
+	exec(`UPDATE targets SET retired_at=last_scanned WHERE id=?`, res.TargetID)
+	exec(`UPDATE targets SET retired_at=NULL WHERE id=?`, res.TargetID)
+	if n := stops(); n != 1 {
+		t.Errorf("stored stops = %d, want 1", n)
+	}
+
+	got, err := s.ScanTrends(ctx, res.HostID, nil, 30)
+	if err != nil || len(got) != 5 {
+		t.Fatalf("trend = %+v, %v; want 5 days", got, err)
+	}
+	for i, runs := range []bool{true, false, false, false, true} {
+		if (got[i].Total > 0) != runs {
+			t.Errorf("%s: %d findings, running %v", got[i].Day, got[i].Total, runs)
+		}
+	}
+
+	// Stops go with the scan history.
+	if _, err := s.PruneScans(ctx, 90); err != nil || stops() != 1 {
+		t.Errorf("a recent stop was removed (%v)", err)
+	}
+	exec(`UPDATE target_stops SET resumed_at=?`, trendAt(91))
+	if _, err := s.PruneScans(ctx, 90); err != nil || stops() != 0 {
+		t.Errorf("an old stop was kept (%v)", err)
+	}
+}
+
 func TestPatchSummaryByGroup(t *testing.T) {
 	ctx := t.Context()
 	s := openTest(t)
