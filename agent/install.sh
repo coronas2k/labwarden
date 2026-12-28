@@ -296,6 +296,8 @@ ReadWritePaths=/var/lib/labwarden
 ProtectSystem=strict
 ProtectHome=read-only
 PrivateTmp=yes
+PrivateDevices=yes
+UMask=0077
 NoNewPrivileges=yes
 CapabilityBoundingSet=CAP_DAC_READ_SEARCH CAP_DAC_OVERRIDE
 ProtectKernelTunables=yes
@@ -310,6 +312,13 @@ RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK
 LockPersonality=yes
 MemoryDenyWriteExecute=yes
 SystemCallArchitectures=native
+# What ordinary services call, minus the calls that need privileges. A refused
+# call fails (EPERM) instead of killing the scan. @resources stays allowed: Syft
+# raises its open-files limit. No ProtectProc: the stale-lock check in the agent
+# has to see other processes of root.
+SystemCallFilter=@system-service
+SystemCallFilter=~@privileged
+SystemCallErrorNumber=EPERM
 EOF
 	cat >"$UNIT_DIR/labwarden-agent.timer" <<EOF
 [Unit]
