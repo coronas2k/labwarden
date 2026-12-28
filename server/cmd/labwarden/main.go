@@ -274,7 +274,7 @@ func run(log *slog.Logger) error {
 	defer stopHousekeeping()
 
 	srv := api.New(api.Config{
-		Version: version, AdminPassword: adminPw, SessionKey: key,
+		Version: version, AuthDisabled: authOff, AdminPassword: adminPw, SessionKey: key,
 		CookieSecure: env("LABWARDEN_COOKIE_SECURE", "false") == "true", MaxReportMB: maxMB,
 		TrustedProxies: proxies, PublicURL: os.Getenv("LABWARDEN_PUBLIC_URL"),
 		MetricsMode: metricsMode, MetricsToken: metricsToken, SBOMs: sb,

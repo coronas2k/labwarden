@@ -28,7 +28,10 @@ const (
 	insecureCookieWarnEvery = 10 * time.Minute
 )
 
-func (s *Server) authEnabled() bool { return s.cfg.AdminPassword != "" }
+func (s *Server) authEnabled() bool { return !s.cfg.AuthDisabled }
+
+// passwordLogin: the admin password opens a session.
+func (s *Server) passwordLogin() bool { return s.authEnabled() && s.cfg.AdminPassword != "" }
 
 // passwordFingerprint ties sessions to the admin password they were opened
 // with: change the password and every session ends.
@@ -84,7 +87,7 @@ func (s *Server) setSessionCookie(w http.ResponseWriter, r *http.Request, id str
 
 func (s *Server) validSession(r *http.Request) bool {
 	c, err := r.Cookie(s.sessionCookieName(r))
-	if err != nil {
+	if err != nil || !s.passwordLogin() {
 		return false
 	}
 	ok, err := s.st.ValidSession(r.Context(), c.Value, s.pwFP, SessionIdleTimeout)
@@ -195,6 +198,10 @@ func (s *Server) requireSession(next http.Handler) http.Handler {
 func (s *Server) login(w http.ResponseWriter, r *http.Request) {
 	if !s.authEnabled() {
 		writeJSON(w, http.StatusOK, map[string]any{"authenticated": true, "auth_enabled": false})
+		return
+	}
+	if !s.passwordLogin() {
+		writeErr(w, http.StatusForbidden, "password sign-in is off")
 		return
 	}
 	ip := s.clientIP(r)

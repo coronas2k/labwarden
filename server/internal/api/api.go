@@ -31,7 +31,10 @@ import (
 
 type Config struct {
 	Version       string
-	AdminPassword string // empty disables UI auth
+	// AuthDisabled opens the dashboard to anyone who can reach it. Without it,
+	// no way to sign in means nobody gets in, never that everybody does.
+	AuthDisabled  bool
+	AdminPassword string // empty: no password sign-in
 	SessionKey    []byte
 	CookieSecure  bool
 	MaxReportMB   int64
