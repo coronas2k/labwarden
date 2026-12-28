@@ -128,6 +128,15 @@ func ingest(t *testing.T, st *store.Store, m store.IngestMeta, rep *grype.Report
 	return res
 }
 
+// anyTime is after every pause: ListPendingAlerts then lists the whole queue.
+var anyTime = time.Now().AddDate(10, 0, 0)
+
+// later moves the notifier's clock forward.
+func later(n *Notifier, d time.Duration) {
+	at := n.now().Add(d)
+	n.now = func() time.Time { return at }
+}
+
 func flush(t *testing.T, n *Notifier) int {
 	t.Helper()
 	sent, err := n.FlushPending(context.Background())
@@ -264,14 +273,14 @@ func TestDisabledNotifierDrainsQueue(t *testing.T) {
 	if sent := flush(t, n); sent != 0 {
 		t.Fatalf("sent = %d", sent)
 	}
-	rows, err := st.ListPendingAlerts(context.Background(), EnvChannel, 10)
+	rows, err := st.ListPendingAlerts(context.Background(), EnvChannel, anyTime, 10)
 	if err != nil || len(rows) != 0 {
 		t.Fatalf("pending = %v rows, %v; want empty", len(rows), err)
 	}
 }
 
 func TestFailedDeliveryRetriesThenDrops(t *testing.T) {
-	const wantAttempts = 5
+	const wantAttempts = 30
 	ts, h := receiver(t, http.StatusInternalServerError)
 	secret := ts.URL + "/hooks/s3cr3t-token"
 	n, st := setup(t, Config{URL: secret, MinSeverity: "Low"})
@@ -281,7 +290,7 @@ func TestFailedDeliveryRetriesThenDrops(t *testing.T) {
 		if sent := flush(t, n); sent != 0 {
 			t.Fatalf("flush %d sent %d", i, sent)
 		}
-		rows, err := st.ListPendingAlerts(ctx, EnvChannel, 10)
+		rows, err := st.ListPendingAlerts(ctx, EnvChannel, anyTime, 10)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -292,6 +301,7 @@ func TestFailedDeliveryRetriesThenDrops(t *testing.T) {
 		if len(rows) != wantRows {
 			t.Fatalf("pending rows after attempt %d = %d, want %d", i, len(rows), wantRows)
 		}
+		later(n, time.Hour)
 	}
 	if got := drain(h); got != wantAttempts {
 		t.Fatalf("webhook attempts = %d, want %d", got, wantAttempts)
@@ -306,8 +316,9 @@ func TestFailedDeliveryRetriesThenDrops(t *testing.T) {
 			t.Fatalf("webhook URL leaked into event: %q", e.Message)
 		}
 	}
-	if len(ev.Items) != wantAttempts {
-		t.Fatalf("failure events = %d, want %d", len(ev.Items), wantAttempts)
+	// One for the first failure and one for giving up, not one per try.
+	if len(ev.Items) != 2 || !strings.Contains(ev.Items[0].Message, "gave up on 1 alert(s) after 30 tries") {
+		t.Fatalf("failure events: %+v", ev.Items)
 	}
 }
 
@@ -331,10 +342,11 @@ func TestFailedDeliveryRecoversBeforeLimit(t *testing.T) {
 		if sent := flush(t, n); sent != 0 {
 			t.Fatalf("flush %d sent %d, want 0", i, sent)
 		}
-		rows, err := st.ListPendingAlerts(ctx, EnvChannel, 10)
+		rows, err := st.ListPendingAlerts(ctx, EnvChannel, anyTime, 10)
 		if err != nil || len(rows) != 1 {
 			t.Fatalf("pending rows after failed attempt %d = %d, %v; want 1", i, len(rows), err)
 		}
+		later(n, time.Hour)
 	}
 	if sent := flush(t, n); sent != 1 {
 		t.Fatalf("recovery flush sent %d, want 1", sent)
@@ -342,7 +354,7 @@ func TestFailedDeliveryRecoversBeforeLimit(t *testing.T) {
 	if attempts != 3 {
 		t.Fatalf("webhook attempts = %d, want 3", attempts)
 	}
-	rows, err := st.ListPendingAlerts(ctx, EnvChannel, 10)
+	rows, err := st.ListPendingAlerts(ctx, EnvChannel, anyTime, 10)
 	if err != nil || len(rows) != 0 {
 		t.Fatalf("pending rows after recovery = %d, %v; want 0", len(rows), err)
 	}
@@ -350,8 +362,8 @@ func TestFailedDeliveryRecoversBeforeLimit(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(ev.Items) != 2 {
-		t.Fatalf("failure events = %d, want 2", len(ev.Items))
+	if len(ev.Items) != 1 {
+		t.Fatalf("failure events = %d, want 1", len(ev.Items))
 	}
 }
 

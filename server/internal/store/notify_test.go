@@ -3,9 +3,13 @@ package store
 import (
 	"context"
 	"testing"
+	"time"
 
 	"github.com/coronas2k/labwarden/server/internal/grype"
 )
+
+// anyTime is after every pause: ListPendingAlerts then lists the whole queue.
+var anyTime = time.Now().AddDate(10, 0, 0)
 
 // routed moves the outbox to channel 0 and lists that channel's queue.
 func routed(t *testing.T, s *Store, limit int) ([]PendingAlert, error) {
@@ -13,7 +17,7 @@ func routed(t *testing.T, s *Store, limit int) ([]PendingAlert, error) {
 	if err := s.RoutePendingAlerts(t.Context(), []int64{0}); err != nil {
 		t.Fatal(err)
 	}
-	return s.ListPendingAlerts(t.Context(), 0, limit)
+	return s.ListPendingAlerts(t.Context(), 0, anyTime, limit)
 }
 
 func TestPendingAlertsQueueListAndDrop(t *testing.T) {
@@ -38,10 +42,10 @@ func TestPendingAlertsQueueListAndDrop(t *testing.T) {
 	}
 	// Attempts bump: after 2 bumps with max 2 the rows are gone.
 	ids := []int64{rows[0].ID}
-	if n, err := s.BumpPendingAlertAttempts(ctx, ids, 2); err != nil || n != 0 {
+	if n, err := s.BumpPendingAlertAttempts(ctx, ids, time.Now(), 2); err != nil || n != 0 {
 		t.Fatalf("bump = %d dropped, %v", n, err)
 	}
-	if n, err := s.BumpPendingAlertAttempts(ctx, ids, 2); err != nil || n != 1 {
+	if n, err := s.BumpPendingAlertAttempts(ctx, ids, time.Now(), 2); err != nil || n != 1 {
 		t.Fatalf("second bump = %d dropped, %v; want 1", n, err)
 	}
 	if err := s.DeletePendingAlerts(ctx, []int64{rows[1].ID}); err != nil {
@@ -131,7 +135,7 @@ func TestPendingAlertsLargeBatchExceedsSQLiteVarLimit(t *testing.T) {
 	for i := range ids {
 		ids[i] = int64(i + 1)
 	}
-	if _, err := s.BumpPendingAlertAttempts(ctx, ids, 3); err != nil {
+	if _, err := s.BumpPendingAlertAttempts(ctx, ids, time.Now(), 3); err != nil {
 		t.Fatalf("BumpPendingAlertAttempts(%d ids): %v", len(ids), err)
 	}
 	if err := s.DeletePendingAlerts(ctx, ids); err != nil {
@@ -183,7 +187,7 @@ func TestRoutePendingAlertsPerChannel(t *testing.T) {
 	total := len(res.NewFindings)
 	count := func(ch int64) int {
 		t.Helper()
-		rows, err := s.ListPendingAlerts(ctx, ch, 5000)
+		rows, err := s.ListPendingAlerts(ctx, ch, anyTime, 5000)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -200,7 +204,7 @@ func TestRoutePendingAlertsPerChannel(t *testing.T) {
 	if count(0) != total || count(7) != total {
 		t.Fatalf("queued %d and %d, want %d each", count(0), count(7), total)
 	}
-	rows, err := s.ListPendingAlerts(ctx, 7, 5000)
+	rows, err := s.ListPendingAlerts(ctx, 7, anyTime, 5000)
 	if err != nil {
 		t.Fatal(err)
 	}

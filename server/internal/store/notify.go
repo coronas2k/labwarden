@@ -15,6 +15,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/coronas2k/labwarden/server/internal/registry"
 )
@@ -38,6 +39,7 @@ type PendingAlert struct {
 	FixVersions string
 	Attempts   int
 	CreatedAt  string
+	Resolved   bool // tried before, and the target no longer has the vulnerability in any package
 }
 
 // routeBatch bounds one routing transaction, so a big backlog does not keep
@@ -92,11 +94,15 @@ func (s *Store) routeBatch(ctx context.Context, channels string) (int, error) {
 	return n, tx.Commit()
 }
 
-// ListPendingAlerts returns the oldest alerts queued for a channel, up to limit.
-func (s *Store) ListPendingAlerts(ctx context.Context, channel int64, limit int) ([]PendingAlert, error) {
+// ListPendingAlerts returns the oldest alerts queued for a channel that may be
+// tried at the given time, up to limit.
+func (s *Store) ListPendingAlerts(ctx context.Context, channel int64, at time.Time, limit int) ([]PendingAlert, error) {
 	rows, err := s.r.QueryContext(ctx, `SELECT p.id, p.host_id, p.host, h.grp, p.target_id, p.target, p.kind,
-		p.vuln_id, p.severity, p.kev, p.pkg_name, p.pkg_version, p.fix_state, p.fix_versions, p.attempts, p.created_at
-		FROM notify_chan_pending p JOIN hosts h ON h.id = p.host_id WHERE p.channel_id = ? ORDER BY p.id LIMIT ?`, channel, limit)
+		p.vuln_id, p.severity, p.kev, p.pkg_name, p.pkg_version, p.fix_state, p.fix_versions, p.attempts, p.created_at,
+		p.attempts > 0 AND NOT EXISTS (SELECT 1 FROM targets t JOIN findings f ON f.scan_id = t.latest_scan_id
+			WHERE t.id = p.target_id AND f.vuln_id = p.vuln_id)
+		FROM notify_chan_pending p JOIN hosts h ON h.id = p.host_id
+		WHERE p.channel_id = ? AND p.next_at <= ? ORDER BY p.id LIMIT ?`, channel, at.Unix(), limit)
 	if err != nil {
 		return nil, err
 	}
@@ -107,7 +113,7 @@ func (s *Store) ListPendingAlerts(ctx context.Context, channel int64, limit int)
 		var kev int
 		if err := rows.Scan(&a.ID, &a.HostID, &a.Host, &a.Group, &a.TargetID, &a.Target, &a.Kind,
 			&a.VulnID, &a.Severity, &kev, &a.PkgName, &a.PkgVersion, &a.FixState, &a.FixVersions,
-			&a.Attempts, &a.CreatedAt); err != nil {
+			&a.Attempts, &a.CreatedAt, &a.Resolved); err != nil {
 			return nil, err
 		}
 		a.KEV = kev != 0
@@ -132,7 +138,9 @@ func (s *Store) DeletePendingAlerts(ctx context.Context, ids []int64) error {
 
 // BumpPendingAlertAttempts records a failed delivery on every listed row and
 // deletes the ones that reached maxAttempts; dropped is how many were deleted.
-func (s *Store) BumpPendingAlertAttempts(ctx context.Context, ids []int64, maxAttempts int) (dropped int64, err error) {
+// The others wait 1 minute after the first failure, then twice as long each
+// time, up to an hour.
+func (s *Store) BumpPendingAlertAttempts(ctx context.Context, ids []int64, at time.Time, maxAttempts int) (dropped int64, err error) {
 	if len(ids) == 0 {
 		return 0, nil
 	}
@@ -145,7 +153,8 @@ func (s *Store) BumpPendingAlertAttempts(ctx context.Context, ids []int64, maxAt
 		return 0, err
 	}
 	defer tx.Rollback()
-	if _, err := tx.ExecContext(ctx, `UPDATE notify_chan_pending SET attempts=attempts+1 WHERE id IN (SELECT value FROM json_each(?))`, string(raw)); err != nil {
+	if _, err := tx.ExecContext(ctx, `UPDATE notify_chan_pending SET next_at = ? + min(60 << min(attempts, 6), 3600), attempts = attempts+1
+		WHERE id IN (SELECT value FROM json_each(?))`, at.Unix(), string(raw)); err != nil {
 		return 0, err
 	}
 	res, err := tx.ExecContext(ctx, `DELETE FROM notify_chan_pending WHERE attempts>=? AND id IN (SELECT value FROM json_each(?))`,
@@ -155,6 +164,12 @@ func (s *Store) BumpPendingAlertAttempts(ctx context.Context, ids []int64, maxAt
 	}
 	dropped, _ = res.RowsAffected()
 	return dropped, tx.Commit()
+}
+
+// WakePendingAlerts ends the pause of every alert queued for a channel.
+func (s *Store) WakePendingAlerts(ctx context.Context, channel int64) error {
+	_, err := s.w.ExecContext(ctx, `UPDATE notify_chan_pending SET next_at=0 WHERE channel_id=? AND next_at>0`, channel)
+	return err
 }
 
 // GetOpState returns what a channel was last told about a subject
