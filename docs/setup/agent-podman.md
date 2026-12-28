@@ -66,6 +66,8 @@ Set `LABWARDEN_DOCKER_SOCK` to the sockets you want, separated by spaces. The ag
 sudo LABWARDEN_DOCKER_SOCK="/run/podman/podman.sock /run/user/1000/podman/podman.sock" sh lw-install.sh
 ```
 
+If you name just one socket, its containers get no user name in front, whoever owns it.
+
 `LABWARDEN_SCAN_DOCKER=false` turns container scanning off altogether.
 
 ## Agent in a container
@@ -96,14 +98,16 @@ The [options of the Docker agent](agent-docker.md#options) apply here too. To up
 
 - **A Podman socket is full control over that Podman**, even when it is mounted read-only. Root's socket is therefore root on the host. A user's socket gives no more than that user already has.
 - **The command turns SELinux separation off for the agent's container** (`label=disable`). SELinux otherwise keeps containers from using a socket of the host. The Linux agent doesn't need this.
-- **Users decide what their Podman answers.** The Linux agent runs as root, so it treats a user's Podman as untrusted: it only uses a socket that belongs to that user and is not a link, limits the time and size of each answer and reads images only as an exported file. A user can still hide or invent containers of their own. They always appear under the user's name.
-- **A user's broken Podman shows up as a failed run.** If a socket answers with an error, the run reports it and the dashboard keeps the host's last container list. To stop reading that user's Podman, set `LABWARDEN_DOCKER_SOCK` as above.
+- **Users decide what their Podman answers.** The Linux agent runs as root, so it treats a user's Podman as untrusted: it only uses a socket that belongs to that user and is not a link, and reads images only as an exported file. An answer may take 60 seconds and 4 MiB, an image 15 minutes and 20 GiB. All users together get one hour of a run, after root's containers are done.
+- **A user can report false things about their own containers.** They can hide or invent containers, which always appear under their name. The Images page has one row per image and tag for all hosts, so an invented container that names an image root also runs can add findings to that row or make its build date older. It can't remove findings.
+- **A user's broken Podman shows up as a failed run.** If a socket answers with an error, takes too long or lists too much, the run reports it and the dashboard keeps the host's last container list, root's part included. Root's images are still scanned. To stop reading that user's Podman, set `LABWARDEN_DOCKER_SOCK` as above.
 
 ## If containers are missing
 
 | What you see | What to do |
 |---|---|
 | No containers of one user | Turn on their socket and lingering, as above. Without lingering, the socket goes away when they log out. |
-| `jq is not installed` in the log | Install `jq` on the host. |
+| `jq is not installed` in the log | Install `jq` on the host. Until then the agent leaves Podman out and scans the rest. |
+| `took too long` in the log | The users' containers together need more than an hour. Read fewer of them with `LABWARDEN_DOCKER_SOCK` or `LABWARDEN_DOCKER_LABEL`. |
 | `more than 200 containers` in the log | The agent reads up to 200 running containers per user. Limit them with `LABWARDEN_DOCKER_LABEL`. |
 | Permission denied on the socket, agent in a container | Keep `--security-opt label=disable`, and run the agent as the user who owns the socket. |

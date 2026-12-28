@@ -95,10 +95,18 @@ check_shell() {
   echo "== shell"
   docker run --rm -v "$ROOT:/mnt:ro" -w /mnt koalaman/shellcheck:stable -s sh -S warning \
     agent/labwarden-agent.sh agent/install.sh agent/docker/entrypoint.sh testbed/vm/entrypoint.sh testbed/podman/entrypoint.sh scripts/*.sh
+  # The agent's jq filters run in the real jq, a static binary from its image.
+  jq_image=ghcr.io/jqlang/jq:1.8.1@sha256:4f34c6d23f4b1372ac789752cc955dc67c2ae177eb1b5860b75cdc5091ce6f91
+  jq_dir=$(mktemp -d)
+  jq_ctr=$(docker create "$jq_image")
+  docker cp -q "$jq_ctr:/jq" "$jq_dir/jq"
+  docker rm "$jq_ctr" >/dev/null
+  chmod 755 "$jq_dir"
   for img in alpine:3.24 debian:12-slim; do
-    docker run --rm -v "$ROOT:/mnt:ro" "$img" sh /mnt/scripts/agent-selftest.sh >/dev/null ||
-      { docker run --rm -v "$ROOT:/mnt:ro" "$img" sh /mnt/scripts/agent-selftest.sh | grep -v '^ok'; exit 1; }
+    docker run --rm -v "$ROOT:/mnt:ro" -v "$jq_dir:/opt/jq:ro" "$img" sh /mnt/scripts/agent-selftest.sh >"$jq_dir/out" 2>&1 ||
+      { grep -v '^ok' "$jq_dir/out"; rm -rf "$jq_dir"; exit 1; }
   done
+  rm -rf "$jq_dir"
   echo "agent and installer self-test passed (busybox, debian)"
 }
 

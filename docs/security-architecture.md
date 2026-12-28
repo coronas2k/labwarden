@@ -188,7 +188,7 @@ You have two options:
 
 Access to the Docker socket is effectively root on that host, even when it is mounted read-only. To limit this, a Docker agent can read Docker through a **socket proxy** instead of the socket itself. The Compose snippet in **Add host → Docker Compose** sets this up with `tecnativa/docker-socket-proxy`, allowing only reading containers, images and general engine information (`CONTAINERS=1 IMAGES=1 INFO=1 POST=0`). Engine information includes details such as the host name, kernel version and configured registries; the agent keeps only the name of the operating system. Point the agent at it with `LABWARDEN_DOCKER_URL`.
 
-Podman's root socket is just as powerful. A [rootless Podman](setup/agent-podman.md#security) socket belongs to an ordinary user, who decides what it answers. The Linux agent, which runs as root, treats it as untrusted: it only uses a socket owned by that user, never a link to another one, limits the time and size of its answers, and scans images only from an exported file. What it finds is always labelled with the user's name, so one user can't stand in for another or for root.
+Podman's root socket is just as powerful. A [rootless Podman](setup/agent-podman.md#security) socket belongs to an ordinary user, who decides what it answers. The Linux agent, which runs as root, treats it as untrusted: it only uses a socket owned by that user, never a link to another one, limits the time and size of its answers, and scans images only from an exported file. What it finds is labelled with the user's name, so one user can't stand in for another or for root. If you point the agent at a single socket, there is nothing to tell apart and the label is left out.
 
 ## The containers themselves
 

@@ -75,6 +75,10 @@ export SYFT_FILE_METADATA_SELECTION
 # on a large filesystem for about a seventh more CPU. Only Syft gets it.
 SYFT_GOGC=${GOGC:-50}
 
+# Users' engines share this many seconds of a run, after root's are done; the
+# systemd unit ends a run after two hours.
+USER_ENGINES_SEC=3600
+
 RUN_ID="$(date +%s)-$$"
 WORK=$(mktemp -d "${TMPDIR:-/tmp}/labwarden.XXXXXX") || exit 1
 LOCK="$LABWARDEN_STATE/agent.lock"
@@ -396,17 +400,28 @@ run_status() {
 		"$(json_str "$LABWARDEN_HOST")" "$(json_str "$KIND")" "$(json_str "$LABWARDEN_GROUP")" "$(json_str "$HOST_OS")" \
 		"$(json_str "$(uname -m)")" "$(json_str "$HOST_IP")" "$(json_str "$AGENT_VERSION")" "$LABWARDEN_INTERVAL" \
 		"$(json_str "$RUN_ID")" "$(json_str "$1")" "$(json_str "$2")" "${3:-[]}" "$_imgs" "$_repos" >"$WORK/run.json"
-	_code=$(api /api/v1/ingest/run application/json "$WORK/run.json" -o /dev/null -w '%{http_code}') && return 0
+	: >"$WORK/run.resp"
+	_code=$(api /api/v1/ingest/run application/json "$WORK/run.json" --no-fail -o "$WORK/run.resp" -w '%{http_code}')
+	case "$_code" in 2??) return 0 ;; 400) ;; *) return 1 ;; esac
+	_why=$(printable "$WORK/run.resp")
 	# A dashboard older than this agent refuses the fields it does not know.
-	if [ "$_code" = 400 ] && [ -n "$_repos" ]; then
-		log warn "the dashboard does not accept the package versions this host can install (upgrade it); reporting the run without them"
+	case "$_why" in *"unknown field"*images*)
+		if [ -n "$_imgs" ]; then
+			log warn "the dashboard does not accept the container list yet (upgrade it); reporting the run without it"
+			run_status "$1" "$2" "${3:-[]}"
+			return
+		fi
+		;;
+	esac
+	if [ -n "$_repos" ]; then
+		log warn "the dashboard does not accept the package versions this host can install (upgrade it if it is older than this agent); reporting the run without them: $_why"
 		run_status "$1" "$2" "${3:-[]}" "${4:-}"
 		return
 	fi
-	if [ "$_code" = 400 ] && [ -n "$_imgs" ]; then
-		log warn "the dashboard does not accept the container list yet (upgrade it); reporting the run without it"
-		run_status "$1" "$2" "${3:-[]}"
-		return
+	# Not a matter of age: without its list this run must not pass for a good one.
+	if [ -n "$_imgs" ] || [ "$1" = ok ]; then
+		event error "the dashboard refused the report of this run: $_why"
+		run_status error "$2; the dashboard refused the report: $_why"
 	fi
 	return 1
 }
@@ -414,10 +429,11 @@ run_status() {
 # docker_socks: the sockets to read, one per line. Unless configured: Docker's,
 # Podman's (often what docker.sock links to, then listed once) and Podman's of
 # every user. A user owns /run/user/<uid>, so only a socket of that same user
-# counts there, not a link to someone else's.
+# counts there, not a link to someone else's. Podman is only read with jq; what
+# is left out for want of it leaves $WORK/no-jq.
 docker_socks() {
 	if [ -n "$LABWARDEN_DOCKER_SOCK" ]; then
-		printf '%s' "$LABWARDEN_DOCKER_SOCK" | tr -s ' ' '\n' | sed '/^$/d'
+		printf '%s\n' "$LABWARDEN_DOCKER_SOCK" | tr -s ' ' '\n' | sed '/^$/d'
 		return
 	fi
 	_seen=" "
@@ -438,6 +454,13 @@ docker_socks() {
 			_rc=0
 			curl -s --unix-socket "$_s" --max-time 10 -o /dev/null http://localhost/_ping || _rc=$?
 			[ "$_rc" -ne 7 ] || continue
+			;;
+		esac
+		case "$_s" in */podman.sock)
+			command -v jq >/dev/null 2>&1 || {
+				: >"$WORK/no-jq"
+				continue
+			}
 			;;
 		esac
 		printf '%s\n' "$_s"
@@ -464,7 +487,9 @@ docker_enabled() {
 # docker_engines: "<label> <trust> <socket>" per engine. Two engines can run
 # containers of the same name and hold different images under the same
 # reference, so all but the first of root's get a label: the user name for a
-# rootless socket, podman or docker for another one of root's. "-" is none.
+# rootless socket, podman or docker for another one of root's. "-" is none. A
+# user's gets none either where it stands for the host's only or main engine:
+# as the one configured socket, or at Docker's own path.
 # trust is "user" when an unprivileged user controls what the socket answers,
 # and "unknown" when nobody owns it because it is not there: never read.
 docker_engines() {
@@ -475,7 +500,9 @@ docker_engines() {
 	# With container scans off no Podman is woken up; only host_os may ask Docker.
 	_socks=""
 	[ "$LABWARDEN_SCAN_DOCKER" = false ] || _socks=$(docker_socks)
-	_labels=" " _first=1
+	_labels=" "
+	# shellcheck disable=SC2086 # one socket per word
+	_only=$(set -- $LABWARDEN_DOCKER_SOCK && [ $# -eq 1 ] && echo 1)
 	for _s in ${_socks:-/var/run/docker.sock}; do
 		# A user can swap what is in their own directory at any moment, for a link
 		# to root's socket too: there the path says whose it is, not the file.
@@ -487,13 +514,13 @@ docker_engines() {
 		"" | 0 | "$(id -u)")
 			_trust=root
 			[ -n "$_u" ] || _trust=unknown
-			if [ "$_first" -eq 1 ]; then _l=-; else case "$_s" in *podman*) _l=podman ;; *) _l=docker ;; esac; fi
-			_first=0
+			case "$_labels" in *" - "*) case "$_s" in *podman*) _l=podman ;; *) _l=docker ;; esac ;; *) _l=- ;; esac
 			;;
 		*)
 			_trust=user
 			_l=$({ getent passwd "$_u" 2>/dev/null || awk -F: -v u="$_u" '$3 == u' /etc/passwd; } | head -n1 | cut -d: -f1)
 			case "$_l" in "" | -* | *[!A-Za-z0-9._-]*) _l="uid$_u" ;; esac
+			case "$_only$_s$_labels" in 1* | "/var/run/docker.sock ") _l=- ;; esac
 			;;
 		esac
 		_n=2 _base=$_l
@@ -505,12 +532,18 @@ docker_engines() {
 	done
 }
 
-# use_engine <label> <trust> <socket>: the one the docker_* functions talk to.
+# use_engine <label> <trust> <socket> [seconds]: the one the docker_* functions
+# talk to, and how long it may take when it is a user's.
 # Syft's docker: source and the docker CLI reach it through DOCKER_HOST.
 use_engine() {
+	ENGINE_DEADLINE=$(($(date +%s) + ${4:-60}))
 	ENGINE_LABEL=${1#-} ENGINE_TRUST=$2 ENGINE_SOCK=$3
 	if [ -n "$LABWARDEN_DOCKER_URL" ]; then DOCKER_HOST=$LABWARDEN_DOCKER_URL; else DOCKER_HOST="unix://$ENGINE_SOCK"; fi
 	export DOCKER_HOST
+}
+
+engine_time() { # seconds left for a user's engine
+	echo $((ENGINE_DEADLINE - $(date +%s)))
 }
 
 docker_api() { # docker_api <path> [curl args]: Docker Engine API over the socket or the proxy
@@ -521,29 +554,51 @@ docker_api() { # docker_api <path> [curl args]: Docker Engine API over the socke
 		return 7
 	fi
 	# A user must not be able to hang the run or fill the disk with an endless
-	# answer. Later options win, so a caller can allow more.
-	[ "$ENGINE_TRUST" = user ] && set -- --max-time 60 --max-filesize 16777216 "$@"
+	# answer. curl before 8.4 holds an answer without a length to no
+	# --max-filesize, so the shell limits the files (in 512-byte blocks).
+	_blocks=""
+	if [ "$ENGINE_TRUST" = user ]; then
+		_time=60 _blocks=8192 # 4 MiB
+		case "$_p" in /images/*/get) _time=900 _blocks=41943040 ;; esac # 20 GiB
+		_left=$(engine_time)
+		if [ "$_left" -le 0 ]; then
+			echo "this user's containers took too long" >&2
+			return 28
+		fi
+		[ "$_left" -ge "$_time" ] || _time=$_left
+		set -- --max-time "$_time" "$@"
+	fi
 	_arc=0
 	docker_curl "$@" >"$WORK/answer" || _arc=$?
 	# Podman's service exits when idle; a request in that moment gets no answer
 	# (52) or a reset (56), and the next one starts it again.
-	case $_arc in
-	52 | 56) ;;
-	*)
-		cat "$WORK/answer"
-		return $_arc
+	case $_arc in 52 | 56)
+		sleep 1
+		_arc=0
+		docker_curl "$@" >"$WORK/answer" || _arc=$? # drops what came before the reset
 		;;
 	esac
-	sleep 1 # what came before the reset is dropped
-	docker_curl "$@"
+	cat "$WORK/answer"
+	return $_arc
 }
 
-docker_curl() { # docker_curl [curl args]: one request for $_p
-	if [ -n "$LABWARDEN_DOCKER_URL" ]; then
-		curl -fsS --proto =http "$@" "http://${LABWARDEN_DOCKER_URL#tcp://}$_p"
-	else
-		curl -fsS --unix-socket "$ENGINE_SOCK" "$@" "http://localhost$_p"
-	fi
+docker_curl() { # docker_curl [curl args]: one request for $_p, files up to $_blocks
+	(
+		if [ -n "$_blocks" ]; then
+			trap '' XFSZ # curl then fails to write instead of being killed
+			ulimit -f "$_blocks" || exit 1
+		fi
+		if [ -n "$LABWARDEN_DOCKER_URL" ]; then
+			curl -fsS --globoff --proto =http "$@" "http://${LABWARDEN_DOCKER_URL#tcp://}$_p"
+		else
+			curl -fsS --globoff --unix-socket "$ENGINE_SOCK" "$@" "http://localhost$_p"
+		fi
+	)
+}
+
+valid_id() { # valid_id <container or image ID without sha256:>: nothing that changes a URL or a path
+	case "$1" in "" | *[!A-Za-z0-9]*) return 1 ;; esac
+	[ ${#1} -le 64 ]
 }
 
 # docker_inventory: a JSON array with every running container of the current
@@ -554,6 +609,8 @@ docker_curl() { # docker_curl [curl args]: one request for $_p
 # Fails when any container cannot be inspected: the dashboard replaces the
 # host's list with what it gets, so a partial list would drop containers that
 # still run. images.raw then has the others. The next run tries again.
+# One value of the wrong type would make the dashboard refuse the whole report,
+# so the jq filters take one document per answer, only strings, and cut them.
 docker_inventory() {
 	: >"$WORK/images.raw"
 	_prefix=${ENGINE_LABEL:+$ENGINE_LABEL/}
@@ -562,7 +619,7 @@ docker_inventory() {
 		_filter=""
 		[ -n "$LABWARDEN_DOCKER_LABEL" ] && _filter="?filters=$(urlenc "{\"label\":[$(json_str "$LABWARDEN_DOCKER_LABEL")]}")"
 		docker_api "/containers/json$_filter" >"$WORK/ps.json" || return 1
-		jq -r '.[].Id' "$WORK/ps.json" >"$WORK/ps.txt" || return 1
+		jq -nr 'input | .[].Id' "$WORK/ps.json" >"$WORK/ps.txt" || return 1
 		# The dashboard takes 1000 containers per host; one user cannot use them all up.
 		if [ "$ENGINE_TRUST" = user ] && [ "$(wc -l <"$WORK/ps.txt")" -gt 200 ]; then
 			echo "more than 200 containers" >&2
@@ -570,6 +627,10 @@ docker_inventory() {
 		fi
 		rm -rf "$WORK/img" && mkdir -p "$WORK/img"
 		while read -r _c; do
+			valid_id "$_c" || {
+				_bad=1
+				continue
+			}
 			# Config.Image from the inspect, not the list: the list shows an
 			# image ID once the tag has moved on to a newer image.
 			_code=$(docker_api "/containers/$_c/json" -o "$WORK/ci.json" -w '%{http_code}' 2>/dev/null) || {
@@ -577,22 +638,29 @@ docker_inventory() {
 				continue
 			}
 			# Only printable characters: a line is one record.
-			_line=$(jq -r '[.Image, .Id, .Config.Image] | map(. // "" | explode | map(select(. > 32 and . < 127)) | implode) | join(" ")' "$WORK/ci.json") || {
+			_line=$(jq -nr 'input | [.Image, .Config.Image] | map(. // "" | explode | map(select(. > 32 and . < 127)) | .[0:512] | implode) | join(" ")' "$WORK/ci.json") || {
 				_bad=1
 				continue
 			}
 			_id=${_line%% *}
 			# Podman: the infra container of a pod, or one from a bare directory.
 			case "$_id" in "" | sha256:) continue ;; esac
-			printf '%s\n' "$_line" >>"$WORK/images.raw"
-			_ikey=${_id#sha256:}
-			case "$_ikey" in "" | *[!a-zA-Z0-9._-]*) _ijson="$WORK/ii.json"; _cached=0 ;; *) _ijson="$WORK/img/$_ikey.json"; _cached=1 ;; esac
-			# A removed image still runs: list the container without digests.
-			if [ "$_cached" -eq 0 ] || [ ! -f "$_ijson" ]; then
-				docker_api "/images/$_id/json" >"$_ijson" 2>/dev/null || echo '{}' >"$_ijson"
+			valid_id "${_id#sha256:}" || {
+				_bad=1
+				continue
+			}
+			printf '%s %s %s\n' "$_id" "$_c" "${_line#* }" >>"$WORK/images.raw"
+			_ijson="$WORK/img/${_id#sha256:}.json"
+			if [ ! -f "$_ijson" ]; then
+				# A removed image still runs: list the container without digests.
+				docker_api "/images/$_id/json" >"$WORK/ii.json" 2>/dev/null || echo '{}' >"$WORK/ii.json"
+				jq -nc 'input | {
+					d: [(.RepoDigests? | arrays)[] | strings | .[0:512]][0:64],
+					c: ((.Created? | strings) // "" | .[0:64])}' "$WORK/ii.json" >"$_ijson" 2>/dev/null || echo '{"d":[],"c":""}' >"$_ijson"
 			fi
-			jq -c --slurpfile i "$_ijson" --arg p "$_prefix" '{container: ($p + (.Name | ltrimstr("/"))), ref: .Config.Image, image_id: .Image,
-				repo_digests: ($i[0].RepoDigests // []), created: ($i[0].Created // "")}' "$WORK/ci.json" || _bad=1
+			jq -nc --slurpfile i "$_ijson" --arg p "$_prefix" --arg id "$_id" --arg ref "${_line#* }" 'input | {
+				container: ($p + ((.Name? | strings) // "" | ltrimstr("/") | split("/") | join("_") | .[0:200])),
+				ref: $ref, image_id: $id, repo_digests: $i[0].d, created: $i[0].c}' "$WORK/ci.json" || _bad=1
 		done <"$WORK/ps.txt" >"$WORK/inventory.ndjson"
 		jq -s -c . "$WORK/inventory.ndjson" || return 1
 	elif [ "$ENGINE_TRUST" = root ] && command -v docker >/dev/null 2>&1; then
@@ -632,10 +700,11 @@ docker_inventory() {
 
 # image_target <image-id> <ref>: the name of its scan. The dashboard links the
 # container <label>/<name> to "<ref> (<label>)" and cuts names at 512 bytes; the
-# label must survive that, or a user's scan would pass for root's.
+# label must survive that, or a user's scan would pass for root's. No image
+# reference starts with "/", but the name of a scanned directory does.
 image_target() {
 	_name=$2
-	case "$_name" in "" | sha256:*) _name=$(printf '%.12s' "${1#sha256:}") ;; esac
+	case "$_name" in "" | sha256:* | /*) _name=$(printf '%.12s' "${1#sha256:}") ;; esac
 	if [ -n "$ENGINE_LABEL" ]; then
 		_max=$((509 - ${#ENGINE_LABEL}))
 		_name="$(printf "%.${_max}s" "$_name") ($ENGINE_LABEL)"
@@ -653,11 +722,7 @@ image_id_of() { # image_id_of <name>: current image ID behind a tag
 
 save_image() { # save_image <image-id> <file>
 	if command -v jq >/dev/null 2>&1; then
-		if [ "$ENGINE_TRUST" = user ]; then
-			docker_api "/images/$1/get" -o "$2" --max-time 900 --max-filesize 21474836480
-		else
-			docker_api "/images/$1/get" -o "$2"
-		fi
+		docker_api "/images/$1/get" -o "$2"
 	else
 		docker save -o "$2" "$1" </dev/null
 	fi
@@ -810,10 +875,21 @@ scan() {
 	_start=$(date +%s)
 	set -f # keep exclude globs literal
 	_excl=""
+	# What a user's image holds must not hold up the run either.
+	_limit=""
+	case "$_src" in docker-archive:*)
+		if [ "$ENGINE_TRUST" = user ]; then
+			_left=$(engine_time)
+			[ "$_left" -gt 0 ] || _left=1 # 0 would be no limit
+			_limit="timeout -k 10 $_left"
+		fi
+		;;
+	esac
 	case "$_src" in dir:*) for e in $LABWARDEN_EXCLUDES; do _excl="$_excl --exclude $e"; done ;; esac
 	# shellcheck disable=SC2086
-	if ! GOGC=$SYFT_GOGC $LOWER "$SYFT" scan "$_src" -o syft-json -q $_excl >"$WORK/sbom.json" 2>"$WORK/syft.err"; then
+	if ! GOGC=$SYFT_GOGC $_limit $LOWER "$SYFT" scan "$_src" -o syft-json -q $_excl >"$WORK/sbom.json" 2>"$WORK/syft.err"; then
 		set +f
+		[ -z "$_limit" ] || [ "$(engine_time)" -gt 0 ] || echo "this user's containers took too long" >>"$WORK/syft.err"
 		event error "syft failed on $_name: $(tail -c 800 "$WORK/syft.err")"
 		return 1
 	fi
@@ -908,11 +984,28 @@ main() {
 	done
 
 	images=""
+	[ ! -f "$WORK/no-jq" ] || event warn "this host runs Podman, but jq is not installed; Podman's containers are not scanned"
 	if docker_enabled; then
-		_listed=1
+		_listed=1 _count=0 _bytes=0
+		_users=$(grep -c ' user ' "$WORK/engines") _until=0
 		while read -r label trust sock <&3; do
-			use_engine "$label" "$trust" "$sock"
+			_share=0
+			if [ "$trust" = user ]; then
+				# Each gets an equal part of what the ones before it left.
+				[ "$_until" -ne 0 ] || _until=$(($(date +%s) + USER_ENGINES_SEC))
+				_share=$(((_until - $(date +%s)) / _users))
+				_users=$((_users - 1))
+			fi
+			use_engine "$label" "$trust" "$sock" "$_share"
 			if docker_inventory >"$WORK/inventory.json" 2>"$WORK/inventory.err"; then
+				_count=$((_count + $(wc -l <"$WORK/images.raw"))) _bytes=$((_bytes + $(wc -c <"$WORK/inventory.json")))
+				# More than the dashboard takes: then it would refuse root's list too.
+				if [ "$trust" = user ] && { [ "$_count" -gt 1000 ] || [ "$_bytes" -gt 500000 ]; }; then
+					event error "could not list the containers of ${DOCKER_HOST}: too many or too long for one report"
+					failed=$((failed + 1))
+					_listed=0
+					continue
+				fi
 				_inv=$(sed -e 's/^\[//' -e 's/\]$//' "$WORK/inventory.json")
 				[ -z "$_inv" ] || images="$images${images:+,}$_inv"
 			else
@@ -925,6 +1018,11 @@ main() {
 			while read -r id cid ref; do
 				name=$(image_target "$id" "$ref")
 				add_target "$name"
+				if [ "$trust" = user ] && [ "$(engine_time)" -le 0 ]; then
+					event error "the containers of ${DOCKER_HOST} took too long; $name and the images after it were not scanned"
+					failed=$((failed + 1))
+					break
+				fi
 				if scan_image "$id" "$cid" "$ref" "$name"; then scanned=$((scanned + 1)); else failed=$((failed + 1)); fi
 			done <"$WORK/images.txt"
 		done 3<"$WORK/engines"
