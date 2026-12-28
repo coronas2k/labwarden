@@ -47,9 +47,9 @@ How it works:
 - Images are compared by vulnerability, not by package. If the newer image has the same vulnerability in any package, it counts as not fixed. Vulnerabilities that you [ignored or marked as false positives](../guides/triage.md) do not count.
 - The scans are kept apart: they never change your hosts, findings, trends or alerts.
 - One image is scanned at a time, after uploaded reports and central scans. The server keeps the package list, not the image, so a new vulnerability database needs no new download.
-- A tag is looked up again every `LABWARDEN_IMAGE_CHECK_INTERVAL`, and the image is downloaded again only if it changed. Each new image counts as pulls against the registry's rate limit.
+- A tag is looked up again every `LABWARDEN_IMAGE_CHECK_INTERVAL`, or as soon as an update check sees that it moved, and the image is downloaded again only if it changed. Each new image counts as pulls against the registry's rate limit.
 - An image with a download larger than 2 GB is skipped, and so is one that does not fit on the server's free disk space. The Patch page shows the reason.
-- Of a multi-platform image, the server scans the build for its own platform. Results for hosts with another CPU type can differ slightly.
+- Of a multi-platform image, the server scans the build for its own CPU type, or the amd64 one if there is none. Results for hosts with another CPU type can differ slightly.
 
 Turning the setting off deletes the stored comparisons at the next start.
 

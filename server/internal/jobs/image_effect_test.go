@@ -87,8 +87,8 @@ func TestImageEffect(t *testing.T) {
 	if n, err := run(ctx); err != nil || n != 2 {
 		t.Fatalf("run = %d, %v; want one image and an empty round", n, err)
 	}
-	if got := pulls(t); len(got) != 1 || got[0] != "registry:docker.io/library/nginx@"+digest {
-		t.Errorf("pulled %v", got)
+	if got := pulls(t); len(got) != 1 || got[0] != "registry:docker.io/library/nginx@sha256:"+strings.Repeat("d", 64) {
+		t.Errorf("pulled %v; want the build whose size was checked", got)
 	}
 	// The fake grype finds the same in every image, so 9.9 fixes nothing.
 	if f := imageFix(t, st); f != nil {

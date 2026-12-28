@@ -38,15 +38,18 @@ type ImageCandidate struct {
 // DueImageCandidate returns the next newer image to look up, scan or match
 // again, or nil when there is none. It is due when it was not looked up since
 // before (RFC 3339), or when its scan is not of this Grype version and DB. One
-// whose last attempt failed waits for its next lookup.
+// whose last attempt failed waits for its next lookup. An update check that saw
+// its tag move since makes it due at once.
 func (s *Store) DueImageCandidate(ctx context.Context, before, grypeVersion, dbBuilt string) (*ImageCandidate, error) {
 	var c ImageCandidate
 	err := s.r.QueryRowContext(ctx, `SELECT w.repository, w.tag, COALESCE(c.digest, ''),
-		  c.checked_at IS NULL OR c.checked_at < ?1 OR c.digest = '' AS stale
+		  c.checked_at IS NULL OR c.checked_at < ?1 OR c.digest = '' OR moved.tag IS NOT NULL AS stale
 		FROM (`+imageCandidatesSQL+`) w
 		LEFT JOIN image_candidates c ON c.repository = w.repository AND c.tag = w.tag
 		LEFT JOIN image_candidate_scans s ON s.digest = c.digest
-		WHERE c.checked_at IS NULL OR c.checked_at < ?1
+		LEFT JOIN image_upstream moved ON moved.repository = c.repository AND moved.tag = c.tag
+		  AND moved.digest <> c.digest AND moved.digest_since > c.checked_at
+		WHERE c.checked_at IS NULL OR c.checked_at < ?1 OR moved.tag IS NOT NULL
 		  OR (c.error = '' AND (s.digest IS NULL OR s.grype_version <> ?2 OR s.db_built <> ?3))
 		ORDER BY s.digest IS NULL, c.checked_at, w.repository, w.tag LIMIT 1`, before, grypeVersion, dbBuilt).
 		Scan(&c.Repository, &c.Tag, &c.Digest, &c.Stale)
@@ -221,7 +224,8 @@ type effectVuln struct {
 // loadEffects must run before findings are classified. It compares the
 // targets of the findings with the scans of their newer images. A newer image
 // matched against an older DB than the target is left out: a vulnerability
-// that DB did not know yet would look cleared.
+// that DB did not know yet would look cleared. So is one whose tag was seen to
+// point at another build since.
 func (c *patchContext) loadEffects(ctx context.Context, tx *sql.Tx, findings []*patchRawFinding) error {
 	type pair struct {
 		im     *patchImageMeta
@@ -245,7 +249,9 @@ func (c *patchContext) loadEffects(ctx context.Context, tx *sql.Tx, findings []*
 	type scan struct{ digest, dbBuilt string }
 	scans := map[[2]string]scan{} // by repository and tag
 	rows, err := tx.QueryContext(ctx, `SELECT c.repository, c.tag, s.digest, s.db_built
-		FROM image_candidates c JOIN image_candidate_scans s ON s.digest = c.digest`)
+		FROM image_candidates c JOIN image_candidate_scans s ON s.digest = c.digest
+		WHERE NOT EXISTS (SELECT 1 FROM image_upstream u WHERE u.repository = c.repository AND u.tag = c.tag
+		  AND u.digest <> c.digest AND u.digest_since >= c.checked_at)`)
 	if err != nil {
 		return err
 	}

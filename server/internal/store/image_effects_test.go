@@ -270,3 +270,49 @@ func TestImageCandidates(t *testing.T) {
 		}
 	}
 }
+
+// A tag that moved on after its build was scanned: the counts describe a build
+// it no longer offers, so they are not shown and the tag is looked up again.
+func TestImageCandidateTagMoved(t *testing.T) {
+	ctx := context.Background()
+	s := openTest(t)
+	const repo, past = "docker.io/library/nginx", "2000-01-01T00:00:00Z"
+	rebuilt := registry.Result{Outcome: registry.OK, Digest: digestOf("b"), Listed: true}
+	runImage(t, s, rebuilt, "CVE-1 zlib High fixed")
+	scanNewer(t, s, "1.27", newDB)
+	effect := func() *PatchFix {
+		t.Helper()
+		p, err := s.Patch(ctx, 0, "")
+		if err != nil || len(p.Fixes) != 1 {
+			t.Fatalf("fixes = %+v, %v", p.Fixes, err)
+		}
+		return &p.Fixes[0]
+	}
+	if f := effect(); f.Unconfirmed || f.Effect == nil {
+		t.Fatalf("scanned build: %+v; want it confirmed", f)
+	}
+	if _, err := s.w.ExecContext(ctx, `UPDATE image_candidates SET checked_at = '2026-01-01T00:00:00Z'`); err != nil {
+		t.Fatal(err)
+	}
+	rebuilt.Digest = digestOf("c")
+	if err := s.SaveImageCheck(ctx, repo, "1.27", rebuilt); err != nil {
+		t.Fatal(err)
+	}
+	if f := effect(); !f.Unconfirmed || f.Effect != nil {
+		t.Errorf("after the tag moved: %+v; want it unconfirmed", f)
+	}
+	if c, err := s.DueImageCandidate(ctx, past, "1", newDB); err != nil || c == nil || !c.Stale {
+		t.Errorf("due = %+v, %v; want a new lookup", c, err)
+	}
+	// A lookup newer than the last update check wins over it.
+	if _, err := s.w.ExecContext(ctx, `UPDATE image_candidates SET checked_at = '2999-01-01T00:00:00Z'`); err != nil {
+		t.Fatal(err)
+	}
+	s.bumpGen()
+	if f := effect(); f.Unconfirmed {
+		t.Errorf("a newer lookup: %+v; want it confirmed", f)
+	}
+	if c, err := s.DueImageCandidate(ctx, past, "1", newDB); err != nil || c != nil {
+		t.Errorf("due = %+v, %v; want nothing", c, err)
+	}
+}

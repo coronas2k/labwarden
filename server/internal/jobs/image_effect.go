@@ -129,7 +129,7 @@ func (w *imageEffectWorker) scan(ctx context.Context, c *store.ImageCandidate, s
 			return err
 		}
 	}
-	size, err := q.cfg.ImageChecker.Size(ctx, c.Repository, c.Digest)
+	build, size, err := q.cfg.ImageChecker.Build(ctx, c.Repository, c.Digest)
 	if err != nil {
 		return fmt.Errorf("could not read its size: %w", err)
 	}
@@ -143,7 +143,7 @@ func (w *imageEffectWorker) scan(ctx context.Context, c *store.ImageCandidate, s
 	if free < q.cfg.MinFreeBytes+uint64(size)*unpackFactor {
 		return errors.New("not enough free disk space on the server")
 	}
-	if sha, err = q.sc.Catalog(ctx, c.Repository+"@"+c.Digest); err != nil {
+	if sha, err = q.sc.Catalog(ctx, c.Repository+"@"+build); err != nil {
 		return err
 	}
 	return q.matchNewer(ctx, c.Digest, sha)

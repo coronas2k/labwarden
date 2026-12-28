@@ -105,7 +105,7 @@ func (c *Checker) built(ctx context.Context, tag name.Tag) (time.Time, error) {
 	if err != nil {
 		return time.Time{}, err
 	}
-	img, err := descImage(desc)
+	img, err := descImage(desc, "amd64")
 	if errors.Is(err, errNoPlatform) {
 		return time.Time{}, errNoBuildDate
 	}
@@ -130,18 +130,28 @@ func (c *Checker) built(ctx context.Context, tag name.Tag) (time.Time, error) {
 	return cfg.Created.Time, nil
 }
 
-func platformImage(ms []v1.Descriptor) (v1.Hash, bool) {
-	var first *v1.Descriptor
+// platformImage picks the Linux build for arch, or else for amd64, or else the
+// first real one.
+func platformImage(ms []v1.Descriptor, arch string) (v1.Hash, bool) {
+	var amd64, first *v1.Descriptor
 	for i, d := range ms {
 		if !d.MediaType.IsImage() || (d.Platform != nil && d.Platform.OS == "unknown") {
 			continue // attestations are listed as unknown/unknown
 		}
-		if d.Platform != nil && d.Platform.OS == "linux" && d.Platform.Architecture == "amd64" {
-			return d.Digest, true
+		if d.Platform != nil && d.Platform.OS == "linux" {
+			if d.Platform.Architecture == arch {
+				return d.Digest, true
+			}
+			if d.Platform.Architecture == "amd64" && amd64 == nil {
+				amd64 = &ms[i]
+			}
 		}
 		if first == nil {
 			first = &ms[i]
 		}
+	}
+	if amd64 != nil {
+		return amd64.Digest, true
 	}
 	if first == nil {
 		return v1.Hash{}, false

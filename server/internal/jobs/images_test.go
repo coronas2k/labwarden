@@ -41,7 +41,9 @@ func (f *fakeChecker) Digest(_ context.Context, repo, tag string) (string, error
 	return "sha256:" + strings.Repeat("c", 64), f.digestErr
 }
 
-func (f *fakeChecker) Size(context.Context, string, string) (int64, error) { return f.size, nil }
+func (f *fakeChecker) Build(context.Context, string, string) (string, int64, error) {
+	return "sha256:" + strings.Repeat("d", 64), f.size, nil
+}
 
 func (f *fakeChecker) Registries() []string  { return registry.DefaultRegistries }
 func (f *fakeChecker) Credentials() []string { return nil }

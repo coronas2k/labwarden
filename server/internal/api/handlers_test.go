@@ -252,9 +252,11 @@ func (stubChecker) Check(context.Context, string, []string, map[string][]string)
 	return nil
 }
 func (stubChecker) Digest(context.Context, string, string) (string, error) { return "", nil }
-func (stubChecker) Size(context.Context, string, string) (int64, error)    { return 0, nil }
-func (stubChecker) Registries() []string                                   { return []string{"docker.io", "ghcr.io"} }
-func (stubChecker) Credentials() []string                                  { return nil }
+func (stubChecker) Build(context.Context, string, string) (string, int64, error) {
+	return "", 0, nil
+}
+func (stubChecker) Registries() []string  { return []string{"docker.io", "ghcr.io"} }
+func (stubChecker) Credentials() []string { return nil }
 
 func TestCheckImagesEnabled(t *testing.T) {
 	st, err := store.Open(filepath.Join(t.TempDir(), "labwarden.db"))

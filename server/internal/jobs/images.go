@@ -16,7 +16,7 @@ import (
 type ImageChecker interface {
 	Check(ctx context.Context, repository string, tags []string, pins map[string][]string) map[string]registry.Result
 	Digest(ctx context.Context, repository, tag string) (string, error)
-	Size(ctx context.Context, repository, digest string) (int64, error)
+	Build(ctx context.Context, repository, digest string) (build string, size int64, err error)
 	Registries() []string
 	Credentials() []string
 }

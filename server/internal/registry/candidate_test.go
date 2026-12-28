@@ -2,6 +2,7 @@ package registry
 
 import (
 	"errors"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -11,9 +12,10 @@ import (
 	"github.com/google/go-containerregistry/pkg/v1/mutate"
 	"github.com/google/go-containerregistry/pkg/v1/random"
 	"github.com/google/go-containerregistry/pkg/v1/remote"
+	"github.com/google/go-containerregistry/pkg/v1/types"
 )
 
-func TestDigestAndSize(t *testing.T) {
+func TestDigestAndBuild(t *testing.T) {
 	ctx := t.Context()
 	host := testRegistry(t, nil)
 	want := push(t, host, "app", "2")
@@ -22,18 +24,28 @@ func TestDigestAndSize(t *testing.T) {
 	if err != nil || got != want {
 		t.Fatalf("Digest = %q, %v; want %q", got, err, want)
 	}
-	single, err := c.Size(ctx, host+"/app", got)
-	if err != nil || single < 64 {
-		t.Errorf("Size = %d, %v; want at least the 64-byte layer", single, err)
+	build, single, err := c.Build(ctx, host+"/app", got)
+	if err != nil || build != got || single < 64 {
+		t.Errorf("Build = %s, %d, %v; want the image itself and at least its 64-byte layer", build, single, err)
 	}
 
-	// Of an index it is the size of the amd64 build, not of all of them.
+	// Of an index it is one build: its own digest with its own size.
 	idx := v1.ImageIndex(empty.Index)
-	for arch, size := range map[string]int64{"arm64": 9000, "amd64": 3000} {
+	own := ""
+	for _, arch := range []string{"other", runtime.GOARCH} {
+		size := int64(9000)
+		if arch == runtime.GOARCH {
+			size = 3000
+		}
 		img, err := random.Image(size, 1)
 		if err != nil {
 			t.Fatal(err)
 		}
+		d, err := img.Digest()
+		if err != nil {
+			t.Fatal(err)
+		}
+		own = d.String()
 		idx = mutate.AppendManifests(idx, mutate.IndexAddendum{Add: img,
 			Descriptor: v1.Descriptor{Platform: &v1.Platform{OS: "linux", Architecture: arch}}})
 	}
@@ -48,8 +60,8 @@ func TestDigestAndSize(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if n, err := c.Size(ctx, host+"/multi", digest); err != nil || n < 3000 || n >= 9000 {
-		t.Errorf("Size of an index = %d, %v; want that of its amd64 build", n, err)
+	if b, n, err := c.Build(ctx, host+"/multi", digest); err != nil || b != own || n < 3000 || n >= 9000 {
+		t.Errorf("Build of an index = %s, %d, %v; want this server's build %s and its size", b, n, err, own)
 	}
 
 	if _, err := c.Digest(ctx, host+"/app", "3"); err == nil || !strings.Contains(err.Error(), "not found") {
@@ -58,7 +70,30 @@ func TestDigestAndSize(t *testing.T) {
 	if _, err := c.Digest(ctx, "registry.internal/app", "2"); !errors.Is(err, ErrNotAllowed) {
 		t.Errorf("Digest off the allowlist: %v", err)
 	}
-	if _, err := c.Size(ctx, "registry.internal/app", want); !errors.Is(err, ErrNotAllowed) {
-		t.Errorf("Size off the allowlist: %v", err)
+	if _, _, err := c.Build(ctx, "registry.internal/app", want); !errors.Is(err, ErrNotAllowed) {
+		t.Errorf("Build off the allowlist: %v", err)
+	}
+}
+
+func TestPlatformImage(t *testing.T) {
+	build := func(os, arch, hex string) v1.Descriptor {
+		return v1.Descriptor{MediaType: types.OCIManifestSchema1, Digest: v1.Hash{Algorithm: "sha256", Hex: hex},
+			Platform: &v1.Platform{OS: os, Architecture: arch}}
+	}
+	attestation, windows := build("unknown", "unknown", "att"), build("windows", "arm64", "win")
+	amd, arm, s390 := build("linux", "amd64", "amd"), build("linux", "arm64", "arm"), build("linux", "s390x", "s390")
+	for _, tc := range []struct {
+		name string
+		ms   []v1.Descriptor
+		want string
+	}{
+		{"own CPU type", []v1.Descriptor{attestation, windows, amd, arm}, "arm"},
+		{"else amd64", []v1.Descriptor{s390, amd}, "amd"},
+		{"else the first", []v1.Descriptor{attestation, s390}, "s390"},
+		{"none", []v1.Descriptor{attestation}, ""},
+	} {
+		if d, ok := platformImage(tc.ms, "arm64"); d.Hex != tc.want || ok != (tc.want != "") {
+			t.Errorf("%s: %q, %v; want %q", tc.name, d.Hex, ok, tc.want)
+		}
 	}
 }
