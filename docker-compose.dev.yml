@@ -75,6 +75,25 @@ services:
     volumes:
       - testbed-docker-state:/var/lib/labwarden
 
+  # Root's and a user's Podman, scanned by the Linux agent. Privileged only
+  # because it runs containers in a container.
+  testbed-podman:
+    profiles: [testbed]
+    build: testbed/podman
+    hostname: testbed-podman
+    depends_on: [labwarden]
+    privileged: true
+    environment:
+      LABWARDEN_URL: http://labwarden:8080
+      LABWARDEN_TOKEN: ${LABWARDEN_INGEST_TOKEN:?run scripts/dev-env.sh first}
+      LABWARDEN_HOST: testbed-podman
+      LABWARDEN_GROUP: testbed
+      LABWARDEN_SCAN_PATHS: ""
+      LABWARDEN_INTERVAL: "21600"
+    volumes:
+      - testbed-podman-state:/var/lib/labwarden
+
 volumes:
   testbed-vm-state: {}
+  testbed-podman-state: {}
   testbed-docker-state: {}

@@ -41,7 +41,7 @@ Project rules for coding agents. `CLAUDE.md` holds the same rules. Change both f
 | Coalesced finding alerts, operational alerts and daily/weekly digests; stored channels (URLs encrypted with `notify.key` in the data directory) and the webhook destination policy | `server/internal/notify` |
 | React UI (Vite, Tailwind CSS v4, shadcn/ui, TanStack Query), embedded into the binary | `web/` |
 | Agent script, installer, Docker agent image | `agent/` |
-| Proving ground (vulnerable "VM" + docker agent) | `testbed/` |
+| Proving ground (vulnerable "VM", docker agent, Podman host with root and rootless containers) | `testbed/` |
 | End-user Compose file: published dashboard image, hardening | `docker-compose.yml` |
 | Development override: source build and testbed, loaded through `COMPOSE_FILE` | `docker-compose.dev.yml` |
 | Security model, how to report a vulnerability | `README.md` (Security model), `docs/security-architecture.md` (for users), `SECURITY.md` |

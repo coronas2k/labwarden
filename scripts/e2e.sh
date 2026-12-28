@@ -170,6 +170,24 @@ workload_listed() {
 }
 wait_for 120 "running containers reach the Images page" workload_listed
 
+echo "== Podman, root's and a user's"
+podman_host() { docker compose --profile testbed exec -T testbed-podman "$@"; }
+wait_for 300 "testbed-podman agent installed" podman_host test -e /run/testbed-ready
+out=$(podman_host labwarden-agent 2>&1) || { printf '%s\n' "$out" | tail -n 20 >&2; fail "agent run on testbed-podman"; }
+# Both engines hold the same image under the same reference: two containers, two
+# separate targets.
+podman_listed() {
+  api "$URL/api/v1/images?q=web" | jqr -e \
+    '[.items[].hosts[] | select(.name == "testbed-podman") | .containers[]] | sort == ["alice/web", "web"]'
+}
+wait_for 60 "containers of both Podman engines reach the Images page" podman_listed
+wait_for 120 "testbed-podman reported findings" host_id testbed-podman
+PID=$(host_id testbed-podman)
+podman_targets() { # podman_targets <jq test on a target>: holds for exactly the two expected targets
+  api "$URL/api/v1/hosts/$PID" | jqr -e "[.targets[] | select($1) | .name] | sort == [\"docker.io/library/alpine:3.14\", \"docker.io/library/alpine:3.14 (alice)\"]"
+}
+wait_for 120 "each engine's image is matched on its own" podman_targets '.total > 0 and .retired_at == ""'
+
 # Upstream checks: only that one ran, not what it found. On the classic image
 # store the workload is a local build and never checked; on the containerd
 # store it has a repo digest, so Docker Hub is asked and says not found.

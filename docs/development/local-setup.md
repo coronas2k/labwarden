@@ -31,7 +31,7 @@ docker compose up -d --build
 # Password:  grep LABWARDEN_ADMIN_PASSWORD .env
 ```
 
-To start the proving ground alongside the dashboard (a deliberately vulnerable Debian 12 "VM" plus a Docker agent watching an outdated Alpine container):
+To start the proving ground alongside the dashboard (a deliberately vulnerable Debian 12 "VM" a Docker agent watching an outdated Alpine container, and a Podman host with the same container for root and for a user; the last one runs privileged):
 
 ```bash
 docker compose --profile testbed up -d --build
