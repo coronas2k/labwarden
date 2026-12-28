@@ -465,19 +465,28 @@ docker_enabled() {
 # containers of the same name and hold different images under the same
 # reference, so all but the first of root's get a label: the user name for a
 # rootless socket, podman or docker for another one of root's. "-" is none.
-# trust is "user" when an unprivileged user controls what the socket answers.
+# trust is "user" when an unprivileged user controls what the socket answers,
+# and "unknown" when nobody owns it because it is not there: never read.
 docker_engines() {
 	if [ -n "$LABWARDEN_DOCKER_URL" ]; then
 		echo "- root -"
 		return
 	fi
-	_socks=$(docker_socks)
+	# With container scans off no Podman is woken up; only host_os may ask Docker.
+	_socks=""
+	[ "$LABWARDEN_SCAN_DOCKER" = false ] || _socks=$(docker_socks)
 	_labels=" " _first=1
 	for _s in ${_socks:-/var/run/docker.sock}; do
-		_u=$(sock_uid "$_s")
-		case "${_u:-0}" in
-		0 | "$(id -u)")
+		# A user can swap what is in their own directory at any moment, for a link
+		# to root's socket too: there the path says whose it is, not the file.
+		case "$_s" in
+		/run/user/* | /var/run/user/*) _u=${_s#*/run/user/} _u=${_u%%/*} ;;
+		*) _u=$(sock_uid "$_s") ;;
+		esac
+		case "$_u" in
+		"" | 0 | "$(id -u)")
 			_trust=root
+			[ -n "$_u" ] || _trust=unknown
 			if [ "$_first" -eq 1 ]; then _l=-; else case "$_s" in *podman*) _l=podman ;; *) _l=docker ;; esac; fi
 			_first=0
 			;;
@@ -507,15 +516,25 @@ use_engine() {
 docker_api() { # docker_api <path> [curl args]: Docker Engine API over the socket or the proxy
 	_p=$1
 	shift
+	if [ "$ENGINE_TRUST" = unknown ]; then
+		echo "no socket at $ENGINE_SOCK" >&2
+		return 7
+	fi
 	# A user must not be able to hang the run or fill the disk with an endless
 	# answer. Later options win, so a caller can allow more.
 	[ "$ENGINE_TRUST" = user ] && set -- --max-time 60 --max-filesize 16777216 "$@"
 	_arc=0
-	docker_curl "$@" || _arc=$?
+	docker_curl "$@" >"$WORK/answer" || _arc=$?
 	# Podman's service exits when idle; a request in that moment gets no answer
 	# (52) or a reset (56), and the next one starts it again.
-	case $_arc in 52 | 56) ;; *) return $_arc ;; esac
-	sleep 1
+	case $_arc in
+	52 | 56) ;;
+	*)
+		cat "$WORK/answer"
+		return $_arc
+		;;
+	esac
+	sleep 1 # what came before the reset is dropped
 	docker_curl "$@"
 }
 
@@ -604,11 +623,24 @@ docker_inventory() {
 		done <"$WORK/ps.txt"
 		printf '%s]' "$_inv"
 	else
-		echo "jq is not installed" >&2
+		if [ "$ENGINE_TRUST" = unknown ]; then echo "no socket at $ENGINE_SOCK"; else echo "jq is not installed"; fi >&2
 		return 1
 	fi
 	[ "$_bad" -eq 0 ] || echo "a container could not be inspected" >&2
 	return "$_bad"
+}
+
+# image_target <image-id> <ref>: the name of its scan. The dashboard links the
+# container <label>/<name> to "<ref> (<label>)" and cuts names at 512 bytes; the
+# label must survive that, or a user's scan would pass for root's.
+image_target() {
+	_name=$2
+	case "$_name" in "" | sha256:*) _name=$(printf '%.12s' "${1#sha256:}") ;; esac
+	if [ -n "$ENGINE_LABEL" ]; then
+		_max=$((509 - ${#ENGINE_LABEL}))
+		_name="$(printf "%.${_max}s" "$_name") ($ENGINE_LABEL)"
+	fi
+	printf '%s' "$_name"
 }
 
 image_id_of() { # image_id_of <name>: current image ID behind a tag
@@ -891,10 +923,7 @@ main() {
 			fi
 			sort -u -k1,1 "$WORK/images.raw" >"$WORK/images.txt"
 			while read -r id cid ref; do
-				name=$ref
-				case "$name" in "" | sha256:*) name=$(printf '%.12s' "${id#sha256:}") ;; esac
-				# The dashboard links <label>/<container> to "<ref> (<label>)".
-				if [ -n "$ENGINE_LABEL" ]; then name="$(printf '%.255s' "$name") ($ENGINE_LABEL)"; fi
+				name=$(image_target "$id" "$ref")
 				add_target "$name"
 				if scan_image "$id" "$cid" "$ref" "$name"; then scanned=$((scanned + 1)); else failed=$((failed + 1)); fi
 			done <"$WORK/images.txt"

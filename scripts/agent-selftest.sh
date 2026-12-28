@@ -281,20 +281,24 @@ rm -rf "$WORK"
 eval "$(sed -n '/^docker_api()/,/^}/p; /^docker_curl()/,/^}/p' agent/labwarden-agent.sh)"
 export LABWARDEN_DOCKER_URL='' ENGINE_SOCK=/run/x.sock ENGINE_TRUST=root
 CALLS=$(mktemp)
+WORK=$(mktemp -d)
 sleep() { :; }
 curl() {
 	echo "$*" >>"$CALLS"
-	[ "$(wc -l <"$CALLS")" -gt "$DROPS" ] || return "$DROP_RC"
+	[ "$(wc -l <"$CALLS")" -gt "$DROPS" ] || { printf '%s' "${PARTIAL:-}"; return "$DROP_RC"; }
 	echo answer
 }
 api_try() { : >"$CALLS" && docker_api /info; } # DROPS=<n> DROP_RC=<curl exit code> api_try
 check "docker_api asks again after a dropped request" 0 test "$(DROPS=1 DROP_RC=56 api_try)" = answer
+check "docker_api drops what a broken answer had sent" 0 test "$(PARTIAL='[{"Id"' DROPS=1 DROP_RC=56 api_try)" = answer
+check "docker_api keeps the status code of a refused request" 0 test "$(PARTIAL=404 DROPS=1 DROP_RC=22 api_try)" = 404
 check "docker_api asks again after an empty reply" 0 test "$(DROPS=1 DROP_RC=52 api_try)" = answer
 check "docker_api gives up after the second drop" 1 eval 'DROPS=2 DROP_RC=52 api_try'
 check "docker_api does not repeat a refused request" 1 eval 'DROPS=1 DROP_RC=22 api_try'
+check "docker_api does not read a socket without an owner" 1 eval 'DROPS=0 ENGINE_TRUST=unknown api_try'
 DROPS=0 ENGINE_TRUST=user api_try >/dev/null
 check "docker_api bounds a user's answers" 0 grep -q -- '--max-time 60 --max-filesize' "$CALLS"
-rm -f "$CALLS"
+rm -rf "$CALLS" "$WORK"
 unset -f curl sleep
 
 # Which engines are read. Plain files stand in for sockets, in the /run of this
@@ -306,7 +310,7 @@ curl() { case "$4$3" in *"${REFUSED:-none}"*) return 7 ;; esac; }
 engines() { docker_engines | tr '\n' ';'; }
 sock() { mkdir -p "${1%/*}" && : >"$1" && chown "$2" "$1"; }
 check "engines: none without a socket" 1 docker_enabled
-check "engines: Docker's socket is the one to report when forced" 0 test "$(engines)" = "- root /var/run/docker.sock;"
+check "engines: Docker's socket is the one to report when forced" 0 test "$(engines)" = "- unknown /var/run/docker.sock;"
 sock /run/podman/podman.sock 0
 check "engines: Podman alone gets no label" 0 test "$(engines)" = "- root /run/podman/podman.sock;"
 check "engines: Podman's socket is enough" 0 docker_enabled
@@ -327,15 +331,37 @@ all="- root /var/run/docker.sock;podman root /run/podman/podman.sock;alice user 
 check "engines: each gets its own label, foreign sockets and links do not count" 0 test "$(engines)" = "$all"
 check "engines: a Podman socket that is switched off does not count" 0 test "$(REFUSED=/1000/ engines)" = "- root /var/run/docker.sock;podman root /run/podman/podman.sock;uid1001 user /run/user/1001/podman/podman.sock;"
 check "engines: Docker's always counts" 0 test "$(REFUSED=/run/ engines)" = "- root /var/run/docker.sock;"
+PINGS=$(mktemp)
+curl() { echo "$*" >>"$PINGS"; }
+check "engines: nothing is asked when container scans are off" 0 test "$(LABWARDEN_SCAN_DOCKER=false engines)$(cat "$PINGS")" = "- root /var/run/docker.sock;"
+rm -f "$PINGS"
+# A user swaps the socket once the discovery has accepted it.
+curl() { case "$4$3" in */1000/*) rm -f /run/user/1000/podman/podman.sock ;; esac; }
+check "engines: a user's socket that vanishes is still the user's" 0 test "$(engines)" = "$all"
+curl() { case "$4$3" in */1000/*) ln -sf /run/docker.sock /run/user/1000/podman/podman.sock ;; esac; }
+sock /run/user/1000/podman/podman.sock 1000
+check "engines: a user's socket that becomes a link is still the user's" 0 test "$(engines)" = "$all"
+rm -f /run/user/1000/podman/podman.sock
+sock /run/user/1000/podman/podman.sock 1000
+curl() { :; }
 LABWARDEN_DOCKER_SOCK="/run/user/1000/podman/podman.sock  /run/podman/podman.sock /run/user/1000/podman/podman.sock"
 check "engines: configured sockets only, unique labels" 0 test "$(engines)" = "alice user /run/user/1000/podman/podman.sock;- root /run/podman/podman.sock;alice-2 user /run/user/1000/podman/podman.sock;"
 LABWARDEN_DOCKER_SOCK=/run/none.sock
 check "engines: a configured socket that does not exist is not enough" 1 docker_enabled
+check "engines: without an owner there is no trust" 0 test "$(engines)" = "- unknown /run/none.sock;"
 LABWARDEN_DOCKER_URL=tcp://proxy:2375
 check "engines: a proxy replaces all sockets" 0 test "$(engines)" = "- root -;"
 check "engines: Syft reaches the proxy" 0 test "$(use_engine - root - && echo "$DOCKER_HOST")" = tcp://proxy:2375
 LABWARDEN_DOCKER_URL='' LABWARDEN_DOCKER_SOCK=''
 check "engines: Syft reaches the current socket" 0 test "$(use_engine - root /run/podman/podman.sock && echo "$DOCKER_HOST")" = unix:///run/podman/podman.sock
+
+# Names the dashboard can link: the whole reference, and always the label.
+eval "$(sed -n '/^image_target()/,/^}/p' agent/labwarden-agent.sh)"
+long=$(awk 'BEGIN { for (i = 0; i < 456; i++) printf "a" }')
+check "image_target keeps a long reference whole" 0 test "$(ENGINE_LABEL=alice image_target sha256:1 "$long")" = "$long (alice)"
+check "image_target keeps the label within 512 bytes" 0 test "$(ENGINE_LABEL=alice image_target sha256:1 "$long$long" | tail -c 10)" = "aa (alice)"
+check "image_target cuts at 512 bytes" 0 test "$(ENGINE_LABEL=alice image_target sha256:1 "$long$long" | wc -c)" -eq 512
+check "image_target names an untagged image by its ID" 0 test "$(ENGINE_LABEL='' image_target sha256:0123456789abcdef sha256:0123456789abcdef)" = 0123456789ab
 
 # A user's engine must not get Syft to talk to it: only an export is scanned.
 eval "$(sed -n '/^scan_image()/,/^}/p' agent/labwarden-agent.sh)"
