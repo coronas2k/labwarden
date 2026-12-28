@@ -2,7 +2,7 @@
 
 Sign in to LabWarden with your own identity provider: Authelia, Authentik, Keycloak, Pocket ID, Dex, Zitadel or any other that speaks OpenID Connect. It can work next to the admin password or replace it.
 
-Everyone you let in is an admin. LabWarden has no roles, so add only people who may change everything.
+Everyone you let in is an admin. LabWarden has no roles, so let in only people who may change everything.
 
 ## Set it up
 
@@ -29,13 +29,40 @@ Everyone you let in is an admin. LabWarden has no roles, so add only people who 
    LABWARDEN_OIDC_ALLOWED_EMAILS=you@example.com
    ```
 
+   The last line says who may sign in. You can also [let the provider decide](#let-the-provider-decide).
+
    The issuer must be written exactly as the provider names itself: open `<issuer>/.well-known/openid-configuration` and copy the `issuer` value, including a trailing slash if there is one.
 
 4. **Apply** with `docker compose up -d`. The sign-in page now has a **Sign in with single sign-on** button.
 
 ## Who may sign in
 
-Nobody, until you fill in at least one list. Each is comma-separated, and matching **one entry of any list** is enough.
+Nobody, until you choose: let the provider decide, or keep a list in LabWarden.
+
+### Let the provider decide
+
+```ini
+LABWARDEN_OIDC_ALLOW_ANY_USER=true
+```
+
+Everyone the provider signs in for LabWarden gets in. You manage access in one place, and need no groups, extra scopes or confirmed email addresses.
+
+::: warning Limit the client at the provider first
+Most providers let every account use a new client until you restrict it, and everyone who gets in is an admin. Never use this with a provider where strangers have or can create an account, such as Google or GitLab.com.
+:::
+
+| Provider | Where to limit who may use LabWarden |
+|---|---|
+| Authelia | The client's `authorization_policy`, with a policy that names the users or groups |
+| Authentik | Bindings on the application |
+| Keycloak | No simple switch: it takes a sign-in flow of its own for the client. A list in LabWarden is easier. |
+| Pocket ID | Allowed user groups on the client |
+
+This setting and the lists below exclude each other: with both set, the server does not start.
+
+### Keep a list in LabWarden
+
+Each list is comma-separated, and matching **one entry of any list** is enough.
 
 | Variable | Matches |
 |---|---|

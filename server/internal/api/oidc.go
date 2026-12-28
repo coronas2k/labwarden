@@ -34,7 +34,8 @@ const (
 )
 
 // OIDCConfig is one identity provider and who may sign in through it. A user
-// needs to match one entry of any list; with all lists empty nobody gets in.
+// needs to match one entry of any list; with all lists empty nobody gets in,
+// unless AllowAnyUser leaves the choice to the provider.
 type OIDCConfig struct {
 	Issuer          string
 	ClientID        string
@@ -44,6 +45,7 @@ type OIDCConfig struct {
 	AllowedEmails   []string
 	AllowedGroups   []string
 	AllowedSubjects []string
+	AllowAnyUser    bool // instead of the lists
 	DisablePassword bool
 }
 
@@ -64,14 +66,16 @@ func OIDCFromEnv(getenv func(string) string) (*OIDCConfig, error) {
 	c := &OIDCConfig{Issuer: get("ISSUER"), ClientID: get("CLIENT_ID"), ClientSecret: get("CLIENT_SECRET"),
 		Scopes:        strings.Fields(cmp.Or(get("SCOPES"), oidcDefaultScope)),
 		AllowedEmails: list("ALLOWED_EMAILS"), AllowedGroups: list("ALLOWED_GROUPS"), AllowedSubjects: list("ALLOWED_SUBJECTS")}
-	switch v := get("DISABLE_PASSWORD"); v {
-	case "true":
-		c.DisablePassword = true
-	case "", "false":
-	default:
-		return nil, errors.New("LABWARDEN_OIDC_DISABLE_PASSWORD must be true or false")
+	for name, flag := range map[string]*bool{"DISABLE_PASSWORD": &c.DisablePassword, "ALLOW_ANY_USER": &c.AllowAnyUser} {
+		switch get(name) {
+		case "true":
+			*flag = true
+		case "", "false":
+		default:
+			return nil, errors.New("LABWARDEN_OIDC_" + name + " must be true or false")
+		}
 	}
-	if c.Issuer == "" && c.ClientID == "" && c.ClientSecret == "" && get("SCOPES") == "" && !c.hasAllowlist() && !c.DisablePassword {
+	if c.Issuer == "" && c.ClientID == "" && c.ClientSecret == "" && get("SCOPES") == "" && !c.hasAllowlist() && !c.AllowAnyUser && !c.DisablePassword {
 		return nil, nil
 	}
 	if c.Issuer == "" || c.ClientID == "" {
@@ -79,6 +83,9 @@ func OIDCFromEnv(getenv func(string) string) (*OIDCConfig, error) {
 	}
 	if getenv("LABWARDEN_AUTH_DISABLED") == "true" {
 		return nil, errors.New("LABWARDEN_AUTH_DISABLED=true and LABWARDEN_OIDC_ISSUER are both set: unset one of them")
+	}
+	if c.AllowAnyUser && c.hasAllowlist() {
+		return nil, errors.New("LABWARDEN_OIDC_ALLOW_ANY_USER=true and a LABWARDEN_OIDC_ALLOWED_* list are both set: unset one of them")
 	}
 	if !slices.Contains(c.Scopes, oidc.ScopeOpenID) {
 		return nil, errors.New("LABWARDEN_OIDC_SCOPES must include openid")
@@ -104,8 +111,10 @@ func (c *OIDCConfig) hasAllowlist() bool {
 // LogWarnings points out settings that start but are probably not meant.
 func (c *OIDCConfig) LogWarnings(log *slog.Logger) {
 	log.Info("sign-in through an identity provider is on", "issuer", c.Issuer, "callback", c.callbackURL(), "password_login", !c.DisablePassword)
-	if !c.hasAllowlist() {
-		log.Warn("nobody can sign in through the identity provider: set LABWARDEN_OIDC_ALLOWED_EMAILS, LABWARDEN_OIDC_ALLOWED_GROUPS or LABWARDEN_OIDC_ALLOWED_SUBJECTS")
+	if c.AllowAnyUser {
+		log.Warn("LABWARDEN_OIDC_ALLOW_ANY_USER=true: everyone the identity provider signs in for this client is an admin; limit who may use it there")
+	} else if !c.hasAllowlist() {
+		log.Warn("nobody can sign in through the identity provider: set LABWARDEN_OIDC_ALLOWED_EMAILS, LABWARDEN_OIDC_ALLOWED_GROUPS or LABWARDEN_OIDC_ALLOWED_SUBJECTS, or LABWARDEN_OIDC_ALLOW_ANY_USER=true")
 	}
 	if strings.HasPrefix(c.Issuer, "http:") || strings.HasPrefix(c.PublicURL, "http:") {
 		log.Warn("the identity provider or the dashboard uses plain http: others on the network can take over a sign-in; use https for both")
@@ -141,7 +150,7 @@ func (o *oidcLogin) mac(purpose, value string) string {
 // fingerprint ties sessions to the provider and the allowlists that let them
 // in: change those and every session of the provider ends.
 func (o *oidcLogin) fingerprint() string {
-	b, _ := json.Marshal([]any{o.Issuer, o.ClientID, o.AllowedEmails, o.AllowedGroups, o.AllowedSubjects}) // strings only: cannot fail
+	b, _ := json.Marshal([]any{o.Issuer, o.ClientID, o.AllowedEmails, o.AllowedGroups, o.AllowedSubjects, o.AllowAnyUser}) // plain values: cannot fail
 	return o.mac("oidc-session", string(b))
 }
 
@@ -232,7 +241,7 @@ func asciiLower(s string) string {
 }
 
 func (c *OIDCConfig) allowed(subject string, cl oidcClaims) bool {
-	if slices.Contains(c.AllowedSubjects, subject) {
+	if c.AllowAnyUser || slices.Contains(c.AllowedSubjects, subject) {
 		return true
 	}
 	if cl.Email != "" && cl.Verified != nil && bool(*cl.Verified) &&

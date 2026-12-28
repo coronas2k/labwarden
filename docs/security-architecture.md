@@ -22,7 +22,7 @@ There are four kinds of secret, each with a narrow job:
 
 | Secret | Who holds it | What it can do | What it cannot do |
 |---|---|---|---|
-| Admin password, or a listed account at your identity provider | You | Everything in the web UI | — |
+| Admin password, or an account you let in through your identity provider | You | Everything in the web UI | — |
 | Enrollment token (`vxe_…`) | You, briefly, while installing an agent | Register a *new* host, within its expiry and use limit | Read anything, or report for any host |
 | Host credential (`vxa_…`) | One agent, created at enrollment | Report SBOMs, events and run status for **its own host only** | Read the dashboard, or speak for any other host |
 | API token (`vxr_…`) | A tool you choose (dashboard, scraper, CLI) | `GET` the read-only dashboard endpoints, within its expiry | Change anything, or read secrets, the event log or system status |
@@ -33,7 +33,7 @@ There are four kinds of secret, each with a narrow job:
 
 **Guessing is slowed down.** After 5 wrong passwords from one address, that address is locked out, and the lockout grows by 30 seconds with each further failure. The server also counts failures across *all* addresses. If more than 30 fail within 10 minutes, addresses that have already failed are paused, and the event appears under **Activity → Log**. You can still sign in from an address that hasn't failed. This stops an attacker from spreading guesses over many addresses.
 
-**Single sign-on is closed by default.** With an [identity provider](guides/single-sign-on.md) set up, being able to sign in there is not enough: LabWarden lets in only the email addresses, groups or subjects you list, and nobody while the lists are empty. An email address counts only if the provider confirms it. Each login uses the Authorization Code flow with PKCE, works once, within 10 minutes, and only in the browser that started it, and the provider's answer must be signed, meant for LabWarden and match that login. LabWarden stores no token from the provider and never logs one. The rest of a login is as strong as the provider: use HTTPS for both.
+**Single sign-on is closed by default.** With an [identity provider](guides/single-sign-on.md) set up, being able to sign in there is not enough: LabWarden lets in only the email addresses, groups or subjects you list, and nobody while the lists are empty. If you would rather decide at the provider, `LABWARDEN_OIDC_ALLOW_ANY_USER=true` lets in everyone it signs in for LabWarden; the server warns about that at every start. An email address counts only if the provider confirms it. Each login uses the Authorization Code flow with PKCE, works once, within 10 minutes, and only in the browser that started it, and the provider's answer must be signed, meant for LabWarden and match that login. LabWarden stores no token from the provider and never logs one. The rest of a login is as strong as the provider: use HTTPS for both.
 
 **Your real address is used, not one a client claims.** Requests can carry an `X-Forwarded-For` header that names an address, and anyone can forge it. LabWarden ignores it unless the request comes from a reverse proxy you listed in `LABWARDEN_TRUSTED_PROXIES`, so the lockout can't be dodged by inventing addresses. If a listed proxy sends an entry that is not an IP address, LabWarden uses the proxy's own address and logs a warning naming the proxy, at most once an hour per proxy.
 
@@ -207,7 +207,7 @@ The dashboard runs as an unprivileged user (uid 10001).
 
 ## Your checklist
 
-1. Use a strong admin password: keep the generated one, or set your own long random `LABWARDEN_ADMIN_PASSWORD`. With [single sign-on](guides/single-sign-on.md), list only people who may change everything, and require a second factor at the provider.
+1. Use a strong admin password: keep the generated one, or set your own long random `LABWARDEN_ADMIN_PASSWORD`. With [single sign-on](guides/single-sign-on.md), let in only people who may change everything, and require a second factor at the provider.
 2. Serve the dashboard over HTTPS, either directly or through a reverse proxy with `LABWARDEN_TRUSTED_PROXIES` and `LABWARDEN_PUBLIC_URL` set.
 3. Give enrollment tokens a short expiry and a host limit, and revoke them when you're done.
 4. Give read-only API tokens (`vxr_…`) an expiry, keep them over HTTPS, and revoke unused ones in Settings.

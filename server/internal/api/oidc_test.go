@@ -224,6 +224,7 @@ func TestOIDCWhoMaySignIn(t *testing.T) {
 		return m
 	}
 	email := func(c *OIDCConfig) { c.AllowedEmails = []string{"sam@example.com"} }
+	anyone := func(c *OIDCConfig) { c.AllowAnyUser = true }
 	group := func(c *OIDCConfig) { c.AllowedGroups = []string{"admins"} }
 	for _, tc := range []struct {
 		name     string
@@ -254,6 +255,14 @@ func TestOIDCWhoMaySignIn(t *testing.T) {
 		{"odd groups", group, info("groups", map[string]any{"admins": true}), info("sub", "u1"), nil, "refused"},
 		{"subject", func(c *OIDCConfig) { c.AllowedSubjects = []string{"u1"} }, info("preferred_username", nil), nil, nil, "ok"},
 		{"any list is enough", func(c *OIDCConfig) { c.AllowedSubjects = []string{"u9"}; group(c); email(c) }, info("groups", []string{}), nil, nil, "ok"},
+		{"any user", anyone, info("email", "eve@example.com", "email_verified", false), nil, nil, "ok"},
+		{"any user, only a subject", anyone, info("email", nil, "email_verified", nil, "preferred_username", nil), nil, nil, "ok"},
+		{"any user, wrong nonce", anyone, info("nonce", "x"), nil, nil, "failed"},
+		{"any user, wrong audience", anyone, info("aud", "other"), nil, nil, "failed"},
+		{"any user, wrong issuer", anyone, info("iss", "https://evil.example"), nil, nil, "failed"},
+		{"any user, expired", anyone, info("exp", time.Now().Add(-time.Hour).Unix()), nil, nil, "failed"},
+		{"any user, wrong key", anyone, nil, nil, other, "failed"},
+		{"any user, no subject", anyone, info("sub", nil), nil, nil, "failed"},
 		{"wrong nonce", email, info("nonce", "x"), nil, nil, "failed"},
 		{"no nonce", email, info("nonce", nil), nil, nil, "failed"},
 		{"wrong audience", email, info("aud", "other"), nil, nil, "failed"},
@@ -484,6 +493,7 @@ func TestSessionsAcrossConfigChanges(t *testing.T) {
 		{"password sign-in off", func(c *Config, _ *OIDCConfig) { c.AdminPassword = "" }, true, false},
 		{"new client secret", func(_ *Config, o *OIDCConfig) { o.ClientSecret = "new" }, true, true},
 		{"new allowlist", func(_ *Config, o *OIDCConfig) { o.AllowedEmails = []string{"c@d"} }, false, true},
+		{"any user instead of the list", func(_ *Config, o *OIDCConfig) { o.AllowedEmails, o.AllowAnyUser = nil, true }, false, true},
 		{"new issuer", func(_ *Config, o *OIDCConfig) { o.Issuer = "https://other" }, false, true},
 		{"no identity provider", func(c *Config, _ *OIDCConfig) { c.OIDC = nil }, false, true},
 	} {
@@ -516,6 +526,9 @@ func TestOIDCFromEnv(t *testing.T) {
 		{"only an allowlist", map[string]string{"LABWARDEN_OIDC_ISSUER": "", "LABWARDEN_OIDC_CLIENT_ID": "", "LABWARDEN_OIDC_ALLOWED_EMAILS": "a@b"}, "need both"},
 		{"open dashboard", map[string]string{"LABWARDEN_AUTH_DISABLED": "true"}, "both set"},
 		{"unclear flag", map[string]string{"LABWARDEN_OIDC_DISABLE_PASSWORD": "yes"}, "true or false"},
+		{"only any user", map[string]string{"LABWARDEN_OIDC_ISSUER": "", "LABWARDEN_OIDC_CLIENT_ID": "", "LABWARDEN_OIDC_ALLOW_ANY_USER": "true"}, "need both"},
+		{"any user and a list", map[string]string{"LABWARDEN_OIDC_ALLOW_ANY_USER": "true", "LABWARDEN_OIDC_ALLOWED_GROUPS": "a"}, "both set"},
+		{"unclear any user", map[string]string{"LABWARDEN_OIDC_ALLOW_ANY_USER": "1"}, "true or false"},
 		{"no openid", map[string]string{"LABWARDEN_OIDC_SCOPES": "email"}, "openid"},
 		{"odd issuer", map[string]string{"LABWARDEN_OIDC_ISSUER": "id.example"}, "ISSUER"},
 		{"no public url", map[string]string{"LABWARDEN_PUBLIC_URL": ""}, "PUBLIC_URL"},
@@ -538,6 +551,13 @@ func TestOIDCFromEnv(t *testing.T) {
 		t.Errorf("nothing set: %+v, %v", c, err)
 	}
 	env := maps.Clone(base)
+	for v, want := range map[string]bool{"": false, "false": false, "true": true} {
+		env["LABWARDEN_OIDC_ALLOW_ANY_USER"] = v
+		if c, err := OIDCFromEnv(func(k string) string { return env[k] }); err != nil || c.AllowAnyUser != want {
+			t.Errorf("any user %q: %+v, %v", v, c, err)
+		}
+	}
+	delete(env, "LABWARDEN_OIDC_ALLOW_ANY_USER")
 	env["LABWARDEN_OIDC_ALLOWED_GROUPS"] = " b, a,,b "
 	if c, err := OIDCFromEnv(func(k string) string { return env[k] }); err != nil || !slices.Equal(c.AllowedGroups, []string{"a", "b"}) {
 		t.Errorf("groups: %+v, %v", c, err)
