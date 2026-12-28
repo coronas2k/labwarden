@@ -656,7 +656,11 @@ export interface NotifyChannel {
 export interface Me {
   authenticated: boolean
   auth_enabled: boolean
-  version?: string // only when authenticated
+  password_login: boolean
+  oidc_url?: string // starts a login at the identity provider
+  oidc_issuer?: string // these three only when authenticated
+  user?: string // who signed in, unknown for the password
+  version?: string
 }
 
 export class ApiError extends Error {

@@ -785,4 +785,19 @@ BEGIN
   INSERT INTO target_stops(target_id, stopped_at, resumed_at) VALUES (NEW.id, OLD.retired_at, NEW.last_scanned);
 END;
 `,
+	// 28: sign-in through an identity provider (OIDC). pw_fp then fingerprints
+	// the provider and its allowlists, so changing those ends its sessions.
+	// oidc_states holds the logins under way, each usable once.
+	`ALTER TABLE sessions ADD COLUMN auth_method TEXT NOT NULL DEFAULT 'password'; -- password | oidc
+ALTER TABLE sessions ADD COLUMN issuer TEXT NOT NULL DEFAULT '';
+ALTER TABLE sessions ADD COLUMN subject_hash TEXT NOT NULL DEFAULT '';
+ALTER TABLE sessions ADD COLUMN display TEXT NOT NULL DEFAULT '';
+CREATE TABLE oidc_states (
+  id         INTEGER PRIMARY KEY,
+  state_hash TEXT NOT NULL UNIQUE,
+  nonce      TEXT NOT NULL,
+  verifier   TEXT NOT NULL,
+  expires_at TEXT NOT NULL
+);
+`,
 }

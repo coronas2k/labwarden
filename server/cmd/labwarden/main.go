@@ -152,8 +152,19 @@ func run(log *slog.Logger) error {
 		return err
 	}
 	authOff := env("LABWARDEN_AUTH_DISABLED", "false") == "true"
-	// Never log the password itself: only where to find it.
-	adminPw, fromFile, err := resolveAdminPassword(dataDir, os.Getenv("LABWARDEN_ADMIN_PASSWORD"), authOff)
+	oidcCfg, err := api.OIDCFromEnv(os.Getenv)
+	if err != nil {
+		return err
+	}
+	if oidcCfg != nil {
+		oidcCfg.LogWarnings(log)
+	} else if err := st.DeleteOIDCSessions(ctx); err != nil {
+		return err
+	}
+	// Never log the password itself: only where to find it. With sign-in only
+	// through the identity provider it is left alone, for when that is undone.
+	ssoOnly := oidcCfg != nil && oidcCfg.DisablePassword
+	adminPw, fromFile, err := resolveAdminPassword(dataDir, os.Getenv("LABWARDEN_ADMIN_PASSWORD"), authOff || ssoOnly)
 	if err != nil {
 		return err
 	}
@@ -161,7 +172,9 @@ func run(log *slog.Logger) error {
 		p := filepath.Join(dataDir, adminPasswordFile)
 		log.Info("admin password is in " + p + "; show it with: docker compose exec labwarden cat " + p)
 	}
-	if err := api.CheckAuthConfig(adminPw, authOff); err != nil {
+	if ssoOnly {
+		adminPw = ""
+	} else if err := api.CheckAuthConfig(adminPw, authOff); err != nil {
 		return err
 	}
 	proxies, err := api.ParseTrustedProxies(os.Getenv("LABWARDEN_TRUSTED_PROXIES"))
@@ -274,7 +287,7 @@ func run(log *slog.Logger) error {
 	defer stopHousekeeping()
 
 	srv := api.New(api.Config{
-		Version: version, AuthDisabled: authOff, AdminPassword: adminPw, SessionKey: key,
+		Version: version, AuthDisabled: authOff, AdminPassword: adminPw, OIDC: oidcCfg, SessionKey: key,
 		CookieSecure: env("LABWARDEN_COOKIE_SECURE", "false") == "true", MaxReportMB: maxMB,
 		TrustedProxies: proxies, PublicURL: os.Getenv("LABWARDEN_PUBLIC_URL"),
 		MetricsMode: metricsMode, MetricsToken: metricsToken, SBOMs: sb,

@@ -57,8 +57,9 @@ All settings go in `.env`. Apply changes with `docker compose up -d`.
 | Setting | What it does |
 |---|---|
 | `LABWARDEN_ADMIN_PASSWORD` | Admin password, at least 12 characters. If unset, the server generates one in `/data/admin-password`. Setting it deletes that file. Changing it signs out every session. |
+| `LABWARDEN_OIDC_ISSUER` and more | Sign in through your own identity provider. See [Single Sign-On](../guides/single-sign-on.md). |
 | `LABWARDEN_PORT` | Where the dashboard is published on the host. `8080` listens on every interface. `127.0.0.1:8080` limits it to the host itself, which is what you want behind a reverse proxy. |
-| `LABWARDEN_PUBLIC_URL` | The address you use to open the dashboard, such as `https://labwarden.example.lan`. Used for links in alerts and for the cross-site request check behind a proxy. |
+| `LABWARDEN_PUBLIC_URL` | The address you use to open the dashboard, such as `https://labwarden.example.lan`. Used for links in alerts, for single sign-on, and for the cross-site request check behind a proxy. |
 | `LABWARDEN_TRUSTED_PROXIES` | The address of your reverse proxy, so login protection sees real client addresses. See the [Caddy](reverse-proxy-caddy.md) and [nginx](reverse-proxy-nginx.md) guides. |
 | `LABWARDEN_TLS_CERT`, `LABWARDEN_TLS_KEY` | Let the dashboard serve HTTPS itself (see below). |
 | `LABWARDEN_INGEST_TOKEN` | Optional bootstrap enrollment token that never expires. Short-lived tokens created in Settings are safer. |

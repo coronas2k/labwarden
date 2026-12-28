@@ -16,29 +16,31 @@ LabWarden has three parts, and each one is only trusted as far as it needs to be
 
 - **The dashboard** is the only place that holds vulnerability data and the only place you sign in to.
 - **Agents** run on your VMs and Docker hosts. They only *push* package lists to the dashboard. The dashboard never connects to an agent and never sends it commands, so even a compromised dashboard cannot run anything on your hosts.
-- **You**, the admin, use a single password to reach the dashboard.
+- **You**, the admin, use a single password to reach the dashboard, or your own [identity provider](guides/single-sign-on.md).
 
 There are four kinds of secret, each with a narrow job:
 
 | Secret | Who holds it | What it can do | What it cannot do |
 |---|---|---|---|
-| Admin password | You | Everything in the web UI | — |
+| Admin password, or a listed account at your identity provider | You | Everything in the web UI | — |
 | Enrollment token (`vxe_…`) | You, briefly, while installing an agent | Register a *new* host, within its expiry and use limit | Read anything, or report for any host |
 | Host credential (`vxa_…`) | One agent, created at enrollment | Report SBOMs, events and run status for **its own host only** | Read the dashboard, or speak for any other host |
 | API token (`vxr_…`) | A tool you choose (dashboard, scraper, CLI) | `GET` the read-only dashboard endpoints, within its expiry | Change anything, or read secrets, the event log or system status |
 
 ## Signing in to the dashboard
 
-**A password is required.** The admin password must have at least 12 characters, and the placeholder `change-me` is rejected. If you don't set `LABWARDEN_ADMIN_PASSWORD`, the server generates a random one on first start. It stores it in the data volume as `admin-password`, readable only by the server (mode 0600), and never writes it to the log. Unlike a password in `.env`, it does not appear in `docker inspect`. Show it with `docker compose exec labwarden cat /data/admin-password`. If you set your own password, the server deletes the generated file. If you really want an open dashboard on a network you fully trust, you have to say so with `LABWARDEN_AUTH_DISABLED=true`, and the server repeats a warning about it every hour.
+**Signing in is required.** The admin password must have at least 12 characters, and the placeholder `change-me` is rejected. If you don't set `LABWARDEN_ADMIN_PASSWORD`, the server generates a random one on first start. It stores it in the data volume as `admin-password`, readable only by the server (mode 0600), and never writes it to the log. Unlike a password in `.env`, it does not appear in `docker inspect`. Show it with `docker compose exec labwarden cat /data/admin-password`. If you set your own password, the server deletes the generated file. If you really want an open dashboard on a network you fully trust, you have to say so with `LABWARDEN_AUTH_DISABLED=true`, and the server repeats a warning about it every hour.
 
 **Guessing is slowed down.** After 5 wrong passwords from one address, that address is locked out, and the lockout grows by 30 seconds with each further failure. The server also counts failures across *all* addresses. If more than 30 fail within 10 minutes, addresses that have already failed are paused, and the event appears under **Activity → Log**. You can still sign in from an address that hasn't failed. This stops an attacker from spreading guesses over many addresses.
+
+**Single sign-on is closed by default.** With an [identity provider](guides/single-sign-on.md) set up, being able to sign in there is not enough: LabWarden lets in only the email addresses, groups or subjects you list, and nobody while the lists are empty. An email address counts only if the provider confirms it. Each login uses the Authorization Code flow with PKCE, works once, within 10 minutes, and only in the browser that started it, and the provider's answer must be signed, meant for LabWarden and match that login. LabWarden stores no token from the provider and never logs one. The rest of a login is as strong as the provider: use HTTPS for both.
 
 **Your real address is used, not one a client claims.** Requests can carry an `X-Forwarded-For` header that names an address, and anyone can forge it. LabWarden ignores it unless the request comes from a reverse proxy you listed in `LABWARDEN_TRUSTED_PROXIES`, so the lockout can't be dodged by inventing addresses. If a listed proxy sends an entry that is not an IP address, LabWarden uses the proxy's own address and logs a warning naming the proxy, at most once an hour per proxy.
 
 **Sessions live on the server and can be ended.** Signing in creates a session that the server tracks. It ends:
 - when you sign out
 - after 24 hours without use, and after 7 days in any case
-- for every session at once when you click **Sign out everywhere** under **Settings → Scanner and system**, or change the admin password
+- for every session at once when you click **Sign out everywhere** under **Settings → Scanner and system**, or change the admin password (sessions opened with it) or who may use single sign-on (sessions opened with that)
 
 **The session cookie is locked down.**
 - Page scripts cannot read it.
@@ -133,7 +135,7 @@ Because a channel makes the server call an address someone typed in, the destina
 - **Some addresses are always refused:** link-local ones (which serve cloud credentials on many hosts), multicast and unspecified addresses. Receivers on your LAN are allowed; set `LABWARDEN_NOTIFY_BLOCK_PRIVATE=true` to refuse private and loopback addresses too.
 - **The check happens when connecting,** on the address the name resolved to, so a DNS name cannot be pointed elsewhere after the check. If you run the server behind an HTTP proxy (`HTTPS_PROXY`), the proxy resolves names, so only addresses written in the URL are checked.
 - **Redirects are not followed,** and each request ends after 15 seconds.
-- **It needs a password.** Read-only API tokens cannot see channels. With `LABWARDEN_AUTH_DISABLED=true` nobody can add, change, test or delete one, because anyone on the network could then send your alerts elsewhere.
+- **It needs sign-in.** Read-only API tokens cannot see channels. With `LABWARDEN_AUTH_DISABLED=true` nobody can add, change, test or delete one, because anyone on the network could then send your alerts elsewhere.
 
 ### Links are checked
 
@@ -205,7 +207,7 @@ The dashboard runs as an unprivileged user (uid 10001).
 
 ## Your checklist
 
-1. Use a strong admin password: keep the generated one, or set your own long random `LABWARDEN_ADMIN_PASSWORD`.
+1. Use a strong admin password: keep the generated one, or set your own long random `LABWARDEN_ADMIN_PASSWORD`. With [single sign-on](guides/single-sign-on.md), list only people who may change everything, and require a second factor at the provider.
 2. Serve the dashboard over HTTPS, either directly or through a reverse proxy with `LABWARDEN_TRUSTED_PROXIES` and `LABWARDEN_PUBLIC_URL` set.
 3. Give enrollment tokens a short expiry and a host limit, and revoke them when you're done.
 4. Give read-only API tokens (`vxr_…`) an expiry, keep them over HTTPS, and revoke unused ones in Settings.

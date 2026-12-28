@@ -29,7 +29,7 @@ Project rules for coding agents. `CLAUDE.md` holds the same rules. Change both f
 | Go server entrypoint | `server/cmd/labwarden` |
 | Grype JSON parser (fixtures in `testdata/`) | `server/internal/grype` |
 | SQLite store, schema, queries | `server/internal/store` |
-| HTTP API (`/api/v1`), auth, ingest | `server/internal/api` |
+| HTTP API (`/api/v1`), auth (password, and OIDC in `oidc.go`), ingest | `server/internal/api` |
 | Scanner (runs the grype binary) and the single Grype DB | `server/internal/scanner` |
 | Image references (parsed with `distribution/reference`), the upstream checker (go-containerregistry: tag list and `HEAD`, build dates when only a suffix number differs, a registry allowlist enforced in its transport, credentials from `DOCKER_CONFIG` inline auths and `SYFT_REGISTRY_AUTH_*`) and newer-tag picking for the Images page | `server/internal/registry` |
 | Job queue (River on `queue.db`): SBOM matching, package indexing, central scans, re-matches, DB update, image update checks (`registry` queue, one worker), weekly EOL refresh, alert flush, operational checks, digests and unused-SBOM cleanup, optional scans of newer images (`image_effect.go`; compared in `store/image_effects.go`) | `server/internal/jobs` |

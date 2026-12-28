@@ -7,9 +7,9 @@ import (
 	"github.com/coronas2k/labwarden/server/internal/notify"
 )
 
-// requirePassword refuses a request while the dashboard has no password.
+// requireSignIn refuses a request while anyone can open the dashboard.
 // Channels stored earlier keep working; LABWARDEN_NOTIFY_* always does.
-func (s *Server) requirePassword(next http.Handler) http.Handler {
+func (s *Server) requireSignIn(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if !s.authEnabled() {
 			writeErr(w, http.StatusForbidden, "notification channels can only be changed while sign-in is on; without it, use the LABWARDEN_NOTIFY_* variables")

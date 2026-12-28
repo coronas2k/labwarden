@@ -85,16 +85,20 @@ func (s *Server) setSessionCookie(w http.ResponseWriter, r *http.Request, id str
 		HttpOnly: true, SameSite: http.SameSiteStrictMode, Secure: s.secureCookie(r)})
 }
 
-func (s *Server) validSession(r *http.Request) bool {
+func (s *Server) validSession(r *http.Request) bool { return s.session(r) != nil }
+
+// session returns the live session of r, or nil.
+func (s *Server) session(r *http.Request) *store.Session {
 	c, err := r.Cookie(s.sessionCookieName(r))
-	if err != nil || !s.passwordLogin() {
-		return false
+	if err != nil {
+		return nil
 	}
-	ok, err := s.st.ValidSession(r.Context(), c.Value, s.pwFP, SessionIdleTimeout)
+	who, err := s.st.ValidSession(r.Context(), c.Value, s.fps, SessionIdleTimeout)
 	if err != nil {
 		s.log.Error("check session", "err", err)
+		return nil
 	}
-	return ok
+	return who
 }
 
 // strictBearer extracts a Bearer token, requiring the explicit "Bearer " scheme.
@@ -233,7 +237,7 @@ func (s *Server) login(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.limiter.reset(ip)
-	id, err := s.st.CreateSession(r.Context(), ip, r.UserAgent(), s.pwFP, sessionMaxAge)
+	id, err := s.st.CreateSession(r.Context(), ip, r.UserAgent(), store.Session{Method: store.AuthPassword}, s.fps[store.AuthPassword], sessionMaxAge)
 	if err != nil {
 		s.log.Error("create session", "err", err)
 		writeErr(w, http.StatusInternalServerError, "could not start a session")
@@ -270,11 +274,23 @@ func (s *Server) logoutAll(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]int64{"ended": n})
 }
 
-// me tells the UI whether to show the login page. The version, which would
+// me tells the UI whether to show the login page, and with which ways to sign
+// in. oidc_url is absolute: a login has to start on the address the identity
+// provider returns to, or its cookie is missing there. The version, which would
 // help an attacker pick exploits, is only for signed-in users.
 func (s *Server) me(w http.ResponseWriter, r *http.Request) {
-	authed := !s.authEnabled() || s.validSession(r)
-	out := map[string]any{"authenticated": authed, "auth_enabled": s.authEnabled()}
+	who := s.session(r)
+	authed := !s.authEnabled() || who != nil
+	out := map[string]any{"authenticated": authed, "auth_enabled": s.authEnabled(), "password_login": s.passwordLogin()}
+	if s.oidc != nil {
+		out["oidc_url"] = s.oidc.startURL()
+	}
+	if who != nil && who.Display != "" {
+		out["user"] = who.Display
+	}
+	if authed && s.oidc != nil {
+		out["oidc_issuer"] = s.oidc.Issuer
+	}
 	if authed {
 		out["version"] = s.cfg.Version
 	}

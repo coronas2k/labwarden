@@ -6,7 +6,7 @@ LabWarden exposes a JSON REST API under `/api/v1` plus `/healthz` and `/metrics`
 
 | Credential | Header / mechanism | Access scope |
 |---|---|---|
-| **Admin session** | Session cookie from `POST /api/v1/auth/login` | Full read and write access to all dashboard endpoints, settings, logs, and raw SBOM export |
+| **Admin session** | Session cookie from `POST /api/v1/auth/login` or single sign-on | Full read and write access to all dashboard endpoints, settings, logs, and raw SBOM export |
 | **Read-only API token (`vxr_…`)** | `Authorization: Bearer vxr_…` | A fixed list of 25 read-only `GET /api/v1/*` endpoints (below) plus `GET /metrics` when `LABWARDEN_METRICS=bearer`. Cannot mutate state or read secrets, logs, system status, or raw SBOMs (`401`). |
 | **Enrollment token (`vxe_…`)** | `Authorization: Bearer vxe_…` | `POST /api/v1/ingest/enroll` only |
 | **Host credential (`vxa_…`)** | `Authorization: Bearer vxa_…` | `/api/v1/ingest/{run,sbom,event}` for its own bound host only (`403` for any other host) |
@@ -120,7 +120,7 @@ curl -fsS \
 
 All mutating operations and sensitive reads require an admin session cookie. Requests that come from another site are refused.
 
-- **Auth:** `POST /api/v1/auth/login`, `POST /api/v1/auth/logout`, `GET /api/v1/auth/me`, `POST /api/v1/auth/logout-all`
+- **Auth:** `POST /api/v1/auth/login`, `POST /api/v1/auth/logout`, `GET /api/v1/auth/me`, `POST /api/v1/auth/logout-all`. Browsers start [single sign-on](../guides/single-sign-on.md) at `GET /api/v1/auth/oidc/start` and come back to `GET /api/v1/auth/oidc/callback`.
 - **Triage:** `PUT /api/v1/vulnerabilities/{id}/triage`, `POST /api/v1/triage` (bulk), `DELETE /api/v1/triage/{id}`
 - **Hosts & SBOMs:** `PATCH /api/v1/hosts/{id}`, `DELETE /api/v1/hosts/{id}`, `DELETE /api/v1/hosts/{id}/credential`, `GET /api/v1/targets/{id}/sbom`
 - **Tokens & credentials:** `GET|POST /api/v1/tokens`, `DELETE /api/v1/tokens/{id}`, `GET /api/v1/agent-credentials`, `GET|POST /api/v1/api-tokens`, `DELETE /api/v1/api-tokens/{id}`
@@ -144,6 +144,6 @@ All mutating operations and sensitive reads require an admin session cookie. Req
 | `groups` | `[]` (all) | Host groups |
 | `events` | `["scan","rematch"]` | `scan`, `rematch`, `op`, `digest` |
 
-An `error` in the answer says why a channel cannot send, for example because `notify.key` is missing. A failed test answers `502` with the reason. Without a dashboard password (`LABWARDEN_AUTH_DISABLED=true`), everything but `GET` answers `403`.
+An `error` in the answer says why a channel cannot send, for example because `notify.key` is missing. A failed test answers `502` with the reason. While sign-in is off (`LABWARDEN_AUTH_DISABLED=true`), everything but `GET` answers `403`.
 
 JSON and CSV responses under `/api/v1` support `Accept-Encoding: gzip` compression.

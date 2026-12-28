@@ -262,7 +262,7 @@ function System() {
         <Title>Server</Title>
         <Definition rows={[
           ["LabWarden", s.version],
-          ["Sign-in", s.auth_enabled ? "Password required" : <span className="font-medium text-critical">Off: LABWARDEN_AUTH_DISABLED is set</span>],
+          ["Sign-in", s.auth_enabled ? me?.oidc_issuer ? <>{me.password_login ? "Password or identity provider" : "Identity provider only"}<span className="block [overflow-wrap:anywhere] text-muted-foreground">{me.oidc_issuer}</span></> : "Password required" : <span className="font-medium text-critical">Off: LABWARDEN_AUTH_DISABLED is set</span>],
           ["Agent it hands out", s.agent_version],
           ["Largest report", `${s.max_report_mb} MB`],
           ["Image checks", s.image_check.enabled ? <>Every {span(s.image_check.interval_hours * 3600).replace(/^1 /, "")}, last {ago(s.image_check.last_checked)}<span className="block text-muted-foreground">{s.image_check.registries.join(", ")}</span><span className="block text-muted-foreground">{s.image_check.with_credentials.length ? `Signed in to ${s.image_check.with_credentials.join(", ")}` : "No registry credentials"}</span><span className="block text-muted-foreground">{s.image_check.scan_newer ? "Newer images are scanned to show what they fix" : <>Newer images are not scanned. <Env>LABWARDEN_IMAGE_SCAN_NEWER=true</Env> turns it on</>}</span></> : <>Off. <Env>LABWARDEN_IMAGE_CHECK=true</Env> turns them on</>],
@@ -270,7 +270,7 @@ function System() {
           ["Prometheus metrics", s.metrics?.enabled ? <>On at <Env>/metrics</Env>, with a bearer{s.metrics.dedicated_token ? " or dedicated" : ""} token</> : <>Off. <Env>LABWARDEN_METRICS=bearer</Env> turns them on</>],
         ]} />
         <Title>Access</Title>
-        {me?.auth_enabled === false ? <Notice title="Sign-in is off">Anyone who can reach this address can read and change everything. Remove LABWARDEN_AUTH_DISABLED to require the password.</Notice> : (
+        {me?.auth_enabled === false ? <Notice title="Sign-in is off">Anyone who can reach this address can read and change everything. Remove LABWARDEN_AUTH_DISABLED to require sign-in.</Notice> : (
           <Group><div className="flex flex-wrap items-center justify-between gap-4 px-5 py-3"><div><p className="font-medium">Sign out everywhere</p><p className="text-muted-foreground">Ends every session, this one included. Agents and API tokens keep working.</p></div><Button variant="outline" disabled={everywhere.isPending} onClick={() => everywhere.mutate()}><LogOut /> Sign out everywhere</Button></div></Group>
         )}
       </>
