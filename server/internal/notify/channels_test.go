@@ -234,6 +234,25 @@ func TestWaitingAlertsGoOutOnceTheReceiverIsBack(t *testing.T) {
 	}
 }
 
+// One alert stands for every package with the vulnerability on a target, so
+// fixing one of them must not drop it.
+func TestRetryKeepsVulnerabilityLeftInAnotherPackage(t *testing.T) {
+	url, down, _ := switchable(t)
+	n, st := setup(t, Config{URL: url, MinSeverity: "Low"})
+	a, b := match("CVE-A", "Critical", "pkg-a", "fixed", false), match("CVE-A", "Critical", "pkg-b", "fixed", false)
+	down.Store(true)
+	ingest(t, st, store.IngestMeta{Host: "vm-1"}, synth(a, b))
+	ingest(t, st, store.IngestMeta{Host: "vm-2"}, synth(a, b))
+	flush(t, n)
+	ingest(t, st, store.IngestMeta{Host: "vm-1"}, synth(b))
+	ingest(t, st, store.IngestMeta{Host: "vm-2"}, synth(a))
+	down.Store(false)
+	later(n, time.Hour)
+	if sent := flush(t, n); sent != 2 {
+		t.Fatalf("sent = %d, want 2: both hosts are still affected", sent)
+	}
+}
+
 func TestOperationalStatePerChannel(t *testing.T) {
 	ts, h := receiver(t, http.StatusOK)
 	n, st := setup(t, Config{URL: ts.URL, Operational: true})

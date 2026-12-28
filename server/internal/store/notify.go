@@ -39,7 +39,7 @@ type PendingAlert struct {
 	FixVersions string
 	Attempts   int
 	CreatedAt  string
-	Resolved   bool // tried before, and no longer found on the target
+	Resolved   bool // tried before, and the target no longer has the vulnerability in any package
 }
 
 // routeBatch bounds one routing transaction, so a big backlog does not keep
@@ -100,7 +100,7 @@ func (s *Store) ListPendingAlerts(ctx context.Context, channel int64, at time.Ti
 	rows, err := s.r.QueryContext(ctx, `SELECT p.id, p.host_id, p.host, h.grp, p.target_id, p.target, p.kind,
 		p.vuln_id, p.severity, p.kev, p.pkg_name, p.pkg_version, p.fix_state, p.fix_versions, p.attempts, p.created_at,
 		p.attempts > 0 AND NOT EXISTS (SELECT 1 FROM targets t JOIN findings f ON f.scan_id = t.latest_scan_id
-			WHERE t.id = p.target_id AND f.vuln_id = p.vuln_id AND f.pkg_name = p.pkg_name)
+			WHERE t.id = p.target_id AND f.vuln_id = p.vuln_id)
 		FROM notify_chan_pending p JOIN hosts h ON h.id = p.host_id
 		WHERE p.channel_id = ? AND p.next_at <= ? ORDER BY p.id LIMIT ?`, channel, at.Unix(), limit)
 	if err != nil {
