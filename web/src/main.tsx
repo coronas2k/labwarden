@@ -1,5 +1,5 @@
 import "@/index.css"
-import { StrictMode } from "react"
+import { StrictMode, useEffect } from "react"
 import { createRoot } from "react-dom/client"
 import { createBrowserRouter, Navigate, RouterProvider, useLocation, useParams } from "react-router"
 import { QueryClient, QueryClientProvider, useQuery } from "@tanstack/react-query"
@@ -11,6 +11,7 @@ import { TooltipProvider } from "@/components/ui/tooltip"
 import { Toaster } from "@/components/ui/sonner"
 import { api, setUnauthorizedHandler, type Me } from "@/lib/api"
 import { movedTarget } from "@/lib/legacy"
+import { clearLoginResult } from "@/lib/login-result"
 
 const client = new QueryClient({ defaultOptions: { queries: { staleTime: 15_000, retry: 1 } } })
 setUnauthorizedHandler(() => void client.invalidateQueries({ queryKey: ["me"] }))
@@ -46,10 +47,12 @@ const router = createBrowserRouter([
 
 function App() {
   const me = useQuery({ queryKey: ["me"], queryFn: () => api.get<Me>("/auth/me"), staleTime: 60_000 })
+  const authenticated = me.data?.authenticated
+  useEffect(() => { if (authenticated) clearLoginResult() }, [authenticated])
   if (me.isPending) return <div className="h-dvh bg-background" />
   if (!me.data) return <main className="grid min-h-dvh place-items-center"><Failed what="LabWarden" error={me.error!} onRetry={() => void me.refetch()} /></main>
   // Signing in keeps the address, so a shared link still opens its page.
-  return me.data.authenticated ? <RouterProvider router={router} /> : <LoginPage />
+  return me.data.authenticated ? <RouterProvider router={router} /> : <LoginPage me={me.data} />
 }
 
 createRoot(document.getElementById("root")!).render(

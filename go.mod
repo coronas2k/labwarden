@@ -3,6 +3,7 @@ module github.com/coronas2k/labwarden
 go 1.27
 
 require (
+	github.com/coreos/go-oidc/v3 v3.22.0
 	github.com/distribution/reference v0.6.0
 	github.com/docker/cli v29.10.2+incompatible
 	github.com/go-chi/chi/v5 v5.5.0
@@ -12,12 +13,14 @@ require (
 	github.com/riverqueue/river/riverdriver/riversqlite v0.51.3
 	github.com/riverqueue/river/rivertype v0.51.3
 	github.com/robfig/cron/v3 v3.0.1
+	golang.org/x/oauth2 v0.38.0
 	modernc.org/sqlite v1.64.0
 )
 
 require (
 	github.com/docker/docker-credential-helpers v0.9.3 // indirect
 	github.com/dustin/go-humanize v1.1.0 // indirect
+	github.com/go-jose/go-jose/v4 v4.1.8 // indirect
 	github.com/google/uuid v1.6.0 // indirect
 	github.com/klauspost/compress v1.20.2 // indirect
 	github.com/mattn/go-isatty v0.0.24 // indirect

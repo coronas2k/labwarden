@@ -20,11 +20,11 @@ const adminPasswordFile = "admin-password"
 // read from <dataDir>/admin-password, or generated there on first start (mode
 // 0600, written to a temp file and renamed, so a crash leaves no short file).
 // fromFile tells the caller to point the admin at that file. With
-// authentication off the file is never read or created; envPw comes back as
+// authentication or password sign-in off the file is never read or created; envPw comes back as
 // it is, so api.CheckAuthConfig still refuses both being set.
-func resolveAdminPassword(dataDir, envPw string, authOff bool) (pw string, fromFile bool, err error) {
+func resolveAdminPassword(dataDir, envPw string, unused bool) (pw string, fromFile bool, err error) {
 	p := filepath.Join(dataDir, adminPasswordFile)
-	if authOff {
+	if unused {
 		return envPw, false, nil
 	}
 	if envPw != "" {

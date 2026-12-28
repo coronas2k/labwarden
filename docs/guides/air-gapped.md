@@ -12,6 +12,7 @@ After installation, **agents need no internet access**; only the server contacts
 | **OS EOL refreshes** | `https://endoflife.date/api/v1/products/` | `LABWARDEN_EOL_CHECK=false` | Uses the embedded snapshot (or previously cached dates) offline |
 | **Central registry scans** | Configured registries | `LABWARDEN_SCHEDULER=false` | Disables scheduled central registry scans |
 | **Webhook alerts** | `LABWARDEN_NOTIFY_URL` | Leave unset, and store no notification channels | No outbound alert calls |
+| **Single sign-on** | `LABWARDEN_OIDC_ISSUER` | Leave unset | Sign-in with the password only |
 
 ## Recommended `.env` for restricted servers
 

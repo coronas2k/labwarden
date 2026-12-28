@@ -174,6 +174,49 @@ func (b *failBudget) spend() (warn bool) {
 	return false
 }
 
+// clientBudget gives every client its own token bucket. Like loginLimiter it
+// is bounded and refuses new clients while it is full.
+type clientBudget struct {
+	mu      sync.Mutex
+	clients map[string]*failBudget
+	n       int
+	window  time.Duration
+	max     int
+	now     func() time.Time
+}
+
+func newClientBudget(n int, window time.Duration) *clientBudget {
+	return &clientBudget{clients: map[string]*failBudget{}, n: n, window: window, max: maxTrackedClients, now: time.Now}
+}
+
+// allow spends one token of the client, and reports whether it had one.
+func (c *clientBudget) allow(ip string) bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	key := limitKey(ip)
+	b, ok := c.clients[key]
+	if !ok {
+		if len(c.clients) >= c.max {
+			for k, b := range c.clients {
+				if c.now().Sub(b.last) >= c.window { // full again
+					delete(c.clients, k)
+				}
+			}
+			if len(c.clients) >= c.max {
+				return false
+			}
+		}
+		b = newFailBudget(c.n, c.window)
+		b.now = c.now
+		c.clients[key] = b
+	}
+	if b.wait() > 0 {
+		return false
+	}
+	b.spend()
+	return true
+}
+
 // eventGate lets through one event per client every `every`, so requests
 // nobody has authenticated cannot flood the event log. Like loginLimiter it
 // is bounded and never starts over.

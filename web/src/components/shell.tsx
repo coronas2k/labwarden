@@ -179,6 +179,7 @@ export function Shell() {
             </TooltipTrigger>
             <TooltipContent side="bottom">{themeLabel}</TooltipContent>
           </Tooltip>
+          {me?.user && <span className="hidden max-w-36 truncate text-muted-foreground xl:block" title={`Signed in as ${me.user}`}>{me.user}</span>}
           {me?.auth_enabled && (
             <Tooltip>
               <TooltipTrigger asChild>
@@ -234,6 +235,7 @@ export function Shell() {
             })}
           </nav>
           <div className="mt-auto grid gap-2 border-t p-4">
+            {me?.user && <p className="truncate text-muted-foreground">Signed in as {me.user}</p>}
             <Button variant="outline" size="lg" className="justify-start" onClick={() => { setMenu(false); setCommand(true) }}>
               <Search className="size-4" aria-hidden="true" />
               Search everything

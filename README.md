@@ -23,6 +23,7 @@ LabWarden is a self-hosted vulnerability dashboard for your homelab. Agents on y
 - **Images:** the images of running containers, grouped by repository, tag and digest, with build date, vulnerability counts and the containers that use them. LabWarden checks each registry for a newer build or version and shows how long an update has been waiting.
 - **Activity:** 24-hour scan timeline, 7/30/90/365-day vulnerability trends for the fleet or one host group, full scan history with per-scan diffs, and every agent run, warning and error in a live log view.
 - **Alerts:** webhook alerts for new findings (Slack, Discord, Mattermost, Gotify, ntfy or any endpoint that accepts JSON), optional operational alerts, and daily or weekly digests.
+- **Single sign-on:** sign in through your own OpenID Connect provider, next to the admin password or instead of it.
 
 ## Requirements
 
@@ -92,7 +93,7 @@ Full documentation: **[coronas2k.github.io/labwarden](https://coronas2k.github.i
 | Topic | Pages |
 |---|---|
 | Install | [Quick Start](docs/getting-started/quick-start.md), [Setup guides](docs/setup/README.md) |
-| Operate | [Alerts](docs/guides/alerts-and-digests.md), [Triage](docs/guides/triage.md), [Private registries](docs/guides/private-registries.md), [Backups and upgrades](docs/guides/backups-and-upgrades.md), [Troubleshooting](docs/guides/troubleshooting.md) |
+| Operate | [Alerts](docs/guides/alerts-and-digests.md), [Triage](docs/guides/triage.md), [Single sign-on](docs/guides/single-sign-on.md), [Private registries](docs/guides/private-registries.md), [Backups and upgrades](docs/guides/backups-and-upgrades.md), [Troubleshooting](docs/guides/troubleshooting.md) |
 | Reference | [Server configuration](docs/reference/server-configuration.md), [Agent configuration](docs/reference/agent-configuration.md), [HTTP API](docs/reference/api.md), [Metrics](docs/reference/metrics.md) |
 | Security | [Security architecture](docs/security-architecture.md) |
 
@@ -102,7 +103,7 @@ LabWarden is built for a home lab or a small trusted network. Don't expose it to
 
 | Credential | What it can do |
 |---|---|
-| Admin password | Everything in the web UI. Sessions can be ended from Settings, and logins are rate limited. |
+| Admin password, or an account you let in through your [identity provider](docs/guides/single-sign-on.md) | Everything in the web UI. Sessions can be ended from Settings, and password logins are rate limited. |
 | Read-only API token (`vxr_…`) | Read a fixed list of dashboard endpoints (and `/metrics` when enabled) until it expires. It cannot change anything or read secrets, logs, system status or raw SBOMs. |
 | Enrollment token (`vxe_…`) | Only enroll new hosts, within its expiry and host limit. |
 | Host credential (`vxa_…`) | Send reports for its own host only. If one is stolen, reset it on the host's page and revoke the token that enrolled the host. |
@@ -110,7 +111,7 @@ LabWarden is built for a home lab or a small trusted network. Don't expose it to
 - **Use HTTPS.** Without TLS, the admin password, tokens, credentials and SBOMs cross your network in clear text.
 - **Check the installer.** It runs as root. Download it, compare its SHA-256 with the one shown in the dashboard, then run it.
 - **Protect the Docker socket.** Access to it is root on that host, even when mounted read-only. Use the Docker Compose agent with its socket proxy.
-- **Know the outbound calls.** Apart from the vulnerability database download, the server contacts allowed container registries and `endoflife.date`, plus your alert webhooks if you set any. See [Restricted networks](docs/guides/air-gapped.md) to turn them off.
+- **Know the outbound calls.** Apart from the vulnerability database download, the server contacts allowed container registries and `endoflife.date`, plus your alert webhooks and identity provider if you set any. See [Restricted networks](docs/guides/air-gapped.md) to turn them off.
 - **Verify images.** Images are pinned by tag and digest, and releases from v0.2.1 carry signed build provenance:
 
   ```sh

@@ -179,3 +179,19 @@ func TestSecureSessionIsAccepted(t *testing.T) {
 		t.Fatalf("summary over HTTPS after login: status %d", got)
 	}
 }
+
+// A server without a password and without AuthDisabled is closed, not open.
+func TestNoPasswordFailsClosed(t *testing.T) {
+	ts, _ := newTestServerWith(t, func(c *Config) { c.AdminPassword = "" })
+	if got := getJSON(t, http.DefaultClient, ts.URL+"/api/v1/summary", nil); got != http.StatusUnauthorized {
+		t.Errorf("summary: status %d, want 401", got)
+	}
+	resp, err := http.Post(ts.URL+"/api/v1/auth/login", "application/json", strings.NewReader(`{"password":""}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusForbidden {
+		t.Errorf("login with an empty password: status %d, want 403", resp.StatusCode)
+	}
+}

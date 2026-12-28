@@ -30,8 +30,12 @@ import (
 )
 
 type Config struct {
-	Version       string
-	AdminPassword string // empty disables UI auth
+	Version string
+	// AuthDisabled opens the dashboard to anyone who can reach it. Without it,
+	// no way to sign in means nobody gets in, never that everybody does.
+	AuthDisabled  bool
+	AdminPassword string      // empty: no password sign-in
+	OIDC          *OIDCConfig // nil: no sign-in through an identity provider
 	SessionKey    []byte
 	CookieSecure  bool
 	MaxReportMB   int64
@@ -72,9 +76,12 @@ type Server struct {
 	// NAT-friendly semantics as agentLimiter.
 	tokenLimiter *loginLimiter
 	tokenEvents  *eventGate
-	cookieWarn   *eventGate // see warnSecureCookieOverHTTP
-	pwFP         string     // see passwordFingerprint
-	public       *url.URL   // cfg.PublicURL, nil when unset or unusable
+	cookieWarn   *eventGate        // see warnSecureCookieOverHTTP
+	oidcEvents   *eventGate        // failed and refused oidc logins
+	oidcStarts   *clientBudget     // oidc logins started per client
+	fps          map[string]string // fingerprint per way to sign in that is on, see store.ValidSession
+	oidc         *oidcLogin        // nil when off
+	public       *url.URL          // cfg.PublicURL, nil when unset or unusable
 	// hopWarned maps a trusted proxy (netip.Addr) to when it was last
 	// warned about for a malformed X-Forwarded-For hop (time.Time).
 	hopWarned sync.Map
@@ -88,8 +95,15 @@ func New(cfg Config, st *store.Store, sc *scanner.Scanner, q *jobs.Queue, nt *no
 		limiter: newLoginLimiter(), budget: newFailBudget(loginBudget, loginBudgetWindow),
 		agentLimiter: newLoginLimiter(), agentEvents: newEventGate(rejectedAgentEvery),
 		tokenLimiter: newLoginLimiter(), tokenEvents: newEventGate(rejectedTokenEvery),
-		cookieWarn: newEventGate(insecureCookieWarnEvery),
-		pwFP:       passwordFingerprint(cfg.SessionKey, cfg.AdminPassword)}
+		cookieWarn: newEventGate(insecureCookieWarnEvery), oidcEvents: newEventGate(rejectedTokenEvery),
+		oidcStarts: newClientBudget(oidcStartBudget, oidcStartWindow), fps: map[string]string{}}
+	if s.passwordLogin() {
+		s.fps[store.AuthPassword] = passwordFingerprint(cfg.SessionKey, cfg.AdminPassword)
+	}
+	if s.authEnabled() && cfg.OIDC != nil {
+		s.oidc = newOIDCLogin(*cfg.OIDC, cfg.SessionKey)
+		s.fps[store.AuthOIDC] = s.oidc.fingerprint()
+	}
 	if u, err := url.Parse(strings.TrimSpace(cfg.PublicURL)); err == nil && (u.Scheme == "http" || u.Scheme == "https") && u.Host != "" {
 		s.public = u
 	} else if cfg.PublicURL != "" {
@@ -112,6 +126,8 @@ func (s *Server) Handler() http.Handler {
 		r.Post("/auth/login", s.login)
 		r.Post("/auth/logout", s.logout)
 		r.Get("/auth/me", s.me)
+		r.Get(oidcPath+"/start", s.oidcStart)
+		r.Get(oidcPath+"/callback", s.oidcCallback)
 
 		// Agent endpoints: an enrollment token enrolls a host, which then uses
 		// its own credential for everything else.
@@ -190,9 +206,9 @@ func (s *Server) Handler() http.Handler {
 			r.Post("/notify/test", s.testNotify)
 			r.Get("/notify/channels", s.listChannels)
 			// These make the server call an address the client chose, so they
-			// also need a password to be set.
+			// also need sign-in to be on.
 			r.Group(func(r chi.Router) {
-				r.Use(s.requirePassword)
+				r.Use(s.requireSignIn)
 				r.Post("/notify/channels", s.createChannel)
 				r.Patch("/notify/channels/{id}", s.updateChannel)
 				r.Delete("/notify/channels/{id}", s.deleteChannel)

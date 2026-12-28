@@ -81,7 +81,7 @@ func TestNotifyChannels(t *testing.T) {
 }
 
 func TestNotifyChannelsReadOnlyWithoutPassword(t *testing.T) {
-	ts, _ := newTestServerWith(t, func(c *Config) { c.AdminPassword = "" })
+	ts, _ := newTestServerWith(t, func(c *Config) { c.AuthDisabled, c.AdminPassword = true, "" })
 	base := ts.URL + "/api/v1/notify/channels"
 	for _, tc := range []struct {
 		method, url, body string

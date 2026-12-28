@@ -1447,7 +1447,7 @@ func TestSystemMetricsStatus(t *testing.T) {
 // bearer authentication even when dashboard login is disabled.
 func TestMetricsBearerWhenDashboardAuthDisabled(t *testing.T) {
 	ts, st := newTestServerWith(t, func(c *Config) {
-		c.AdminPassword = ""
+		c.AuthDisabled, c.AdminPassword = true, ""
 		c.MetricsMode = "bearer"
 		c.MetricsToken = testMetricsToken
 	})

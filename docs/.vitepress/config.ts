@@ -65,6 +65,7 @@ export default defineConfig({
         items: [
           { text: 'Alerts & Digests', link: '/guides/alerts-and-digests' },
           { text: 'Triage & Risk Management', link: '/guides/triage' },
+          { text: 'Single Sign-On (OIDC)', link: '/guides/single-sign-on' },
           { text: 'Private Registries', link: '/guides/private-registries' },
           { text: 'Prometheus Metrics', link: '/guides/prometheus-metrics' },
           { text: 'Air-Gapped Deployments', link: '/guides/air-gapped' },
