@@ -58,6 +58,7 @@ export default defineConfig({
           { text: 'HTTPS with nginx', link: '/setup/reverse-proxy-nginx' },
           { text: 'Linux Host Agent', link: '/setup/agent-linux' },
           { text: 'Docker Host Agent', link: '/setup/agent-docker' },
+          { text: 'Podman', link: '/setup/agent-podman' },
         ],
       },
       {

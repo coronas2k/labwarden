@@ -28,7 +28,7 @@ LabWarden is a self-hosted vulnerability dashboard for your homelab. Agents on y
 ## Requirements
 
 - **Server:** a Linux host with Docker Engine and Docker Compose v2.24 or newer, at least 2 GB of RAM, 10 GB of free disk and internet access.
-- **Hosts to scan:** Linux on amd64 or arm64 with root access, or any amd64 or arm64 Docker host.
+- **Hosts to scan:** Linux on amd64 or arm64 with root access, or any amd64 or arm64 Docker or Podman host.
 
 ## Quick start
 
@@ -60,9 +60,10 @@ Before you sign in from other machines or connect hosts, serve the dashboard ove
 
    | Kind | What it scans |
    |---|---|
-   | **Linux machine** | The machine's packages and, if Docker is present, its running containers |
+   | **Linux machine** | The machine's packages and, if Docker or Podman is present, its running containers |
    | **Docker host** | The images of running containers, through the Docker socket |
    | **Docker Compose** | The same, through a read-only socket proxy (recommended for Docker hosts) |
+   | **Podman host** | The same for [Podman](docs/setup/agent-podman.md), through root's Podman socket |
 
 3. Run the commands shown on the host. The dashboard confirms when the host has enrolled.
 

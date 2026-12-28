@@ -159,6 +159,16 @@ fetch() {
 	return 1
 }
 
+# needs_jq [root]: true when this machine has a Podman socket but no jq. Podman
+# hosts seldom have the docker CLI, the only other way to read an engine.
+needs_jq() {
+	! command -v jq >/dev/null 2>&1 || return 1
+	for _s in "${1:-}"/run/podman/podman.sock "${1:-}"/run/user/*/podman/podman.sock; do
+		[ ! -S "$_s" ] || return 0
+	done
+	return 1
+}
+
 # verify <file> <sha256>
 verify() { [ "$(sha256sum "$1" | awk '{print $1}')" = "$2" ]; }
 
@@ -195,6 +205,9 @@ if plain_http_remote "$LABWARDEN_URL"; then
 fi
 
 for c in curl gzip sha256sum tar; do command -v "$c" >/dev/null 2>&1 || die "$c is required"; done
+if [ "${LABWARDEN_SCAN_DOCKER:-auto}" != false ] && needs_jq; then
+	say "warning: this machine runs Podman, but jq is not installed. Install jq, or the agent cannot read its containers"
+fi
 matches "$AGENT_SHA256" '[0-9a-f]{64}' || die "download install.sh from the dashboard; this copy carries no agent checksum"
 TMP=$(mktemp -d)
 trap 'rm -rf "$TMP"' EXIT

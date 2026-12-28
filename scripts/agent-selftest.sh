@@ -166,6 +166,8 @@ JQ=$(mktemp -d)
 printf '#!/bin/sh\nexec cat\n' >"$JQ/jq" && chmod +x "$JQ/jq"
 docker_api() { [ "$1" = /info ] && echo "Docker Host OS 1"; }
 check "host_os asks Docker in the agent image" 0 test "$(PATH="$JQ:$PATH" host_os)" = "Docker Host OS 1"
+docker_api() { case "$1" in /info) echo fedora ;; */libpod/info) echo 43 ;; esac; }
+check "host_os asks Podman for the version" 0 test "$(PATH="$JQ:$PATH" host_os)" = "fedora 43"
 docker_api() { return 22; } # the socket proxy refuses /info
 check "host_os is empty when Docker does not tell" 0 test -z "$(PATH="$JQ:$PATH" host_os)"
 check "host_ip never reports the container's address" 0 test -z "$(host_ip)"
@@ -175,16 +177,17 @@ rm -rf "$JQ"
 # one image, and an image that cannot be inspected still lists its container.
 eval "$(sed -n '/^docker_inventory()/,/^}/p' agent/labwarden-agent.sh)"
 WORK=$(mktemp -d)
-export LABWARDEN_DOCKER_LABEL=''
+export LABWARDEN_DOCKER_LABEL='' ENGINE_LABEL='' ENGINE_TRUST=root
 mkdir "$WORK/bin"
+ln -s "$(command -v mkdir)" "$(command -v cat)" "$WORK/bin/"
 cat >"$WORK/bin/docker" <<'EOT'
 #!/bin/sh
 case "$1 $2" in
-"ps -q") printf 'c1\nc2\n' ;;
+"ps -q") printf 'c1\nc2\nc0\n' ;;
 "inspect --format")
 	case "$3" in
-	*container*) printf '"container":"/%s","ref":"nginx:1.27","image_id":"sha256:%s"' "$4" "$4" ;;
-	*) printf 'sha256:%s\n' "$4" ;;
+	*image_id*) [ "$4" = c0 ] && _i='' || _i=$4 # c0: a pod's infra container has no image
+		printf '"/%s","ref":"nginx:1.27","image_id":"sha256:%s"' "$4" "$_i" ;;
 	esac ;;
 "image inspect")
 	[ "$5" = sha256:c1 ] || exit 1
@@ -193,10 +196,12 @@ case "$1 $2" in
 esac
 EOT
 chmod +x "$WORK/bin/docker"
-want='[{"container":"/c1","ref":"nginx:1.27","image_id":"sha256:c1","repo_digests":["nginx@sha256:d"],"created":"2026-03-01T10:00:00Z"},{"container":"/c2","ref":"nginx:1.27","image_id":"sha256:c2","repo_digests":[],"created":""}]'
+want='[{"container":"c1","ref":"nginx:1.27","image_id":"sha256:c1","repo_digests":["nginx@sha256:d"],"created":"2026-03-01T10:00:00Z"},{"container":"c2","ref":"nginx:1.27","image_id":"sha256:c2","repo_digests":[],"created":""}]'
 check "docker_inventory lists every container" 0 test "$(PATH="$WORK/bin" docker_inventory)" = "$want"
 want_raw="$(printf 'sha256:c1 c1 nginx:1.27\nsha256:c2 c2 nginx:1.27\n')"
 check "docker_inventory records image rows for scanning" 0 test "$(cat "$WORK/images.raw")" = "$want_raw"
+check "docker_inventory puts the engine's label before the name" 0 sh -c "printf '%s' '$(ENGINE_LABEL=podman PATH="$WORK/bin" docker_inventory)' | grep -q '{\"container\":\"podman/c1\"'"
+check "docker_inventory never uses the docker CLI on a user's engine" 1 eval 'ENGINE_TRUST=user PATH="$WORK/bin" docker_inventory'
 # A container that cannot be inspected (Docker restarting) fails the whole
 # list, so the dashboard keeps the last one instead of dropping containers.
 mkdir "$WORK/bad"
@@ -206,10 +211,9 @@ cat >"$WORK/bad/docker" <<EOT
 exec "$WORK/bin/docker" "\$@"
 EOT
 chmod +x "$WORK/bad/docker"
-check "docker_inventory fails when a container cannot be inspected" 1 env PATH="$WORK/bad" /bin/sh -c "WORK=$WORK; $(sed -n '/^docker_inventory()/,/^}/p' agent/labwarden-agent.sh)
-docker_inventory"
-check "docker_inventory fails without docker or jq" 1 sh -c "PATH=/nonexistent; $(sed -n '/^docker_inventory()/,/^}/p' agent/labwarden-agent.sh)
-docker_inventory"
+check "docker_inventory fails when a container cannot be inspected" 1 eval 'PATH="$WORK/bad" docker_inventory'
+check "the other containers are still recorded for scanning" 0 test "$(cat "$WORK/images.raw")" = "sha256:c1 c1 nginx:1.27"
+check "docker_inventory fails without docker or jq" 1 eval 'PATH=/nonexistent docker_inventory'
 rm -rf "$WORK"
 
 # docker_inventory over the jq/API branch: records images.raw, caches
@@ -220,12 +224,12 @@ mkdir -p "$WORK/jqbin"
 cat >"$WORK/jqbin/jq" <<'EOT'
 #!/bin/sh
 case "$*" in
-*'.[].Id'*) printf 'c1\nc2\nc3\n' ;;
+*'.[].Id'*) cat "$3" ;;
 *'join(" ")'*) cat "$3" ;;
 *'--slurpfile'*)
-	read -r id cid ref <"$6"
+	read -r id cid ref <"$9"
 	img=$(cat "$4")
-	printf '{"container":"/%s","ref":"%s","image_id":"%s","img":%s}\n' "$cid" "$ref" "$id" "$img" ;;
+	printf '{"container":"%s%s","ref":"%s","image_id":"%s","img":%s}\n' "$7" "$cid" "$ref" "$id" "$img" ;;
 *'-s -c .'*)
 	printf '['
 	sep=""
@@ -241,10 +245,13 @@ chmod +x "$WORK/jqbin/jq"
 : >"$WORK/img-calls"
 docker_api() {
 	case "$1" in
-	/containers/json*) printf '[]' ;;
-	/containers/c1/json) printf 'sha256:shared c1 nginx:1.27\n' ;;
-	/containers/c2/json) printf 'sha256:shared c2 nginx:1.27\n' ;;
-	/containers/c3/json) printf 'sha256:gone c3 old:1\n' ;;
+	/containers/json*) cat "$WORK/list" ;;
+	/containers/c1/json) printf 'sha256:shared c1 nginx:1.27\n' >"$3" ;;
+	/containers/c2/json) printf 'sha256:shared c2 nginx:1.27\n' >"$3" ;;
+	/containers/c3/json) printf 'sha256:gone c3 old:1\n' >"$3" ;;
+	/containers/c4/json) printf 404 && return 22 ;; # stopped since it was listed
+	/containers/c5/json) printf 500 && return 22 ;;
+	/containers/c6/json) printf 'sha256: c6 \n' >"$3" ;; # a pod's infra container
 	/images/sha256:shared/json)
 		printf '%s\n' "$1" >>"$WORK/img-calls"
 		printf '{"RepoDigests":["nginx@sha256:d"],"Created":"2026-03-01T10:00:00Z"}' ;;
@@ -254,13 +261,94 @@ docker_api() {
 	*) return 1 ;;
 	esac
 }
+printf 'c1\nc2\nc3\nc4\nc6\n' >"$WORK/list"
 jq_got=$(PATH="$WORK/jqbin:$PATH" docker_inventory)
-jq_want='[{"container":"/c1","ref":"nginx:1.27","image_id":"sha256:shared","img":{"RepoDigests":["nginx@sha256:d"],"Created":"2026-03-01T10:00:00Z"}},{"container":"/c2","ref":"nginx:1.27","image_id":"sha256:shared","img":{"RepoDigests":["nginx@sha256:d"],"Created":"2026-03-01T10:00:00Z"}},{"container":"/c3","ref":"old:1","image_id":"sha256:gone","img":{}}]'
+check "docker_inventory (jq): a stopped and an infra container are no failure" 0 eval 'PATH="$WORK/jqbin:$PATH" docker_inventory'
+jq_want='[{"container":"c1","ref":"nginx:1.27","image_id":"sha256:shared","img":{"RepoDigests":["nginx@sha256:d"],"Created":"2026-03-01T10:00:00Z"}},{"container":"c2","ref":"nginx:1.27","image_id":"sha256:shared","img":{"RepoDigests":["nginx@sha256:d"],"Created":"2026-03-01T10:00:00Z"}},{"container":"c3","ref":"old:1","image_id":"sha256:gone","img":{}}]'
 check "docker_inventory (jq) lists containers with cached image metadata and removed-image fallback" 0 test "$jq_got" = "$jq_want"
 want_jq_raw="$(printf 'sha256:shared c1 nginx:1.27\nsha256:shared c2 nginx:1.27\nsha256:gone c3 old:1\n')"
 check "docker_inventory (jq) records image rows for scanning" 0 test "$(cat "$WORK/images.raw")" = "$want_jq_raw"
-check "docker_inventory (jq) fetches shared image metadata once" 0 test "$(grep -c '^/images/sha256:shared/json$' "$WORK/img-calls")" -eq 1
+check "docker_inventory (jq) fetches shared image metadata once per listing" 0 test "$(grep -c '^/images/sha256:shared/json$' "$WORK/img-calls")" -eq 2
+check "docker_inventory (jq) names a user's containers after the user" 0 sh -c "printf '%s' '$(ENGINE_LABEL=alice PATH="$WORK/jqbin:$PATH" docker_inventory)' | grep -q '{\"container\":\"alice/c1\"'"
+printf 'c5\nc1\n' >"$WORK/list"
+check "docker_inventory (jq) fails when a container cannot be inspected" 1 eval 'PATH="$WORK/jqbin:$PATH" docker_inventory'
+check "docker_inventory (jq) still records the others" 0 test "$(cat "$WORK/images.raw")" = "sha256:shared c1 nginx:1.27"
+awk 'BEGIN { for (i = 0; i < 201; i++) print "c1" }' >"$WORK/list"
+check "docker_inventory (jq) refuses an endless list from a user" 1 eval 'ENGINE_TRUST=user PATH="$WORK/jqbin:$PATH" docker_inventory'
 rm -rf "$WORK"
+
+# docker_api asks again when an idle Podman service drops the request.
+eval "$(sed -n '/^docker_api()/,/^}/p; /^docker_curl()/,/^}/p' agent/labwarden-agent.sh)"
+export LABWARDEN_DOCKER_URL='' ENGINE_SOCK=/run/x.sock ENGINE_TRUST=root
+CALLS=$(mktemp)
+sleep() { :; }
+curl() {
+	echo "$*" >>"$CALLS"
+	[ "$(wc -l <"$CALLS")" -gt "$DROPS" ] || return "$DROP_RC"
+	echo answer
+}
+api_try() { : >"$CALLS" && docker_api /info; } # DROPS=<n> DROP_RC=<curl exit code> api_try
+check "docker_api asks again after a dropped request" 0 test "$(DROPS=1 DROP_RC=56 api_try)" = answer
+check "docker_api asks again after an empty reply" 0 test "$(DROPS=1 DROP_RC=52 api_try)" = answer
+check "docker_api gives up after the second drop" 1 eval 'DROPS=2 DROP_RC=52 api_try'
+check "docker_api does not repeat a refused request" 1 eval 'DROPS=1 DROP_RC=22 api_try'
+DROPS=0 ENGINE_TRUST=user api_try >/dev/null
+check "docker_api bounds a user's answers" 0 grep -q -- '--max-time 60 --max-filesize' "$CALLS"
+rm -f "$CALLS"
+unset -f curl sleep
+
+# Which engines are read. Plain files stand in for sockets, in the /run of this
+# throwaway container.
+eval "$(sed -n '/^docker_socks()/,/^}/p; /^sock_uid()/,/^}/p; /^docker_enabled()/,/^}/p; /^docker_engines()/,/^}/p; /^use_engine()/,/^}/p' agent/labwarden-agent.sh | sed 's/\[ -S /[ -f /')"
+export LABWARDEN_DOCKER_SOCK='' LABWARDEN_DOCKER_URL='' LABWARDEN_SCAN_DOCKER=auto
+echo 'alice:x:1000:1000::/home/alice:/bin/sh' >>/etc/passwd
+curl() { case "$4$3" in *"${REFUSED:-none}"*) return 7 ;; esac; }
+engines() { docker_engines | tr '\n' ';'; }
+sock() { mkdir -p "${1%/*}" && : >"$1" && chown "$2" "$1"; }
+check "engines: none without a socket" 1 docker_enabled
+check "engines: Docker's socket is the one to report when forced" 0 test "$(engines)" = "- root /var/run/docker.sock;"
+sock /run/podman/podman.sock 0
+check "engines: Podman alone gets no label" 0 test "$(engines)" = "- root /run/podman/podman.sock;"
+check "engines: Podman's socket is enough" 0 docker_enabled
+eval "$(sed -n '/^needs_jq()/,/^}/p' agent/install.sh | sed 's/! -S /! -f /')"
+check "install.sh: Podman without jq is worth a warning" 0 eval 'PATH=/nonexistent needs_jq'
+check "install.sh: no Podman, no warning" 1 eval 'PATH=/nonexistent needs_jq /none'
+ln -s /run/podman/podman.sock /run/docker.sock
+check "engines: docker.sock linking to Podman counts once" 0 test "$(engines)" = "- root /var/run/docker.sock;"
+rm /run/docker.sock
+sock /run/docker.sock 0
+sock /run/user/1000/podman/podman.sock 1000
+sock /run/user/1001/podman/podman.sock 1001
+sock /run/user/1002/podman/podman.sock 0
+mkdir -p /run/user/1003 /run/user/1004/podman
+ln -s /run/user/1000/podman /run/user/1003/podman
+ln -s /run/docker.sock /run/user/1004/podman/podman.sock
+all="- root /var/run/docker.sock;podman root /run/podman/podman.sock;alice user /run/user/1000/podman/podman.sock;uid1001 user /run/user/1001/podman/podman.sock;"
+check "engines: each gets its own label, foreign sockets and links do not count" 0 test "$(engines)" = "$all"
+check "engines: a Podman socket that is switched off does not count" 0 test "$(REFUSED=/1000/ engines)" = "- root /var/run/docker.sock;podman root /run/podman/podman.sock;uid1001 user /run/user/1001/podman/podman.sock;"
+check "engines: Docker's always counts" 0 test "$(REFUSED=/run/ engines)" = "- root /var/run/docker.sock;"
+LABWARDEN_DOCKER_SOCK="/run/user/1000/podman/podman.sock  /run/podman/podman.sock /run/user/1000/podman/podman.sock"
+check "engines: configured sockets only, unique labels" 0 test "$(engines)" = "alice user /run/user/1000/podman/podman.sock;- root /run/podman/podman.sock;alice-2 user /run/user/1000/podman/podman.sock;"
+LABWARDEN_DOCKER_SOCK=/run/none.sock
+check "engines: a configured socket that does not exist is not enough" 1 docker_enabled
+LABWARDEN_DOCKER_URL=tcp://proxy:2375
+check "engines: a proxy replaces all sockets" 0 test "$(engines)" = "- root -;"
+check "engines: Syft reaches the proxy" 0 test "$(use_engine - root - && echo "$DOCKER_HOST")" = tcp://proxy:2375
+LABWARDEN_DOCKER_URL='' LABWARDEN_DOCKER_SOCK=''
+check "engines: Syft reaches the current socket" 0 test "$(use_engine - root /run/podman/podman.sock && echo "$DOCKER_HOST")" = unix:///run/podman/podman.sock
+
+# A user's engine must not get Syft to talk to it: only an export is scanned.
+eval "$(sed -n '/^scan_image()/,/^}/p' agent/labwarden-agent.sh)"
+WORK=$(mktemp -d)
+scan() { echo "$1 > $2"; }
+image_id_of() { echo sha256:a; }
+save_image() { [ "$1" = sha256:a ]; }
+event() { echo "$1 $2"; }
+check "scan_image reads root's image by tag" 0 test "$(ENGINE_TRUST=root scan_image sha256:a c1 web:1 web:1)" = "docker:web:1 > web:1"
+check "scan_image reads a user's image from an export" 0 test "$(ENGINE_TRUST=user scan_image sha256:a c1 web:1 'web:1 (alice)')" = "docker-archive:$WORK/image.tar > web:1 (alice)"
+check "scan_image never unpacks a user's container" 1 eval 'ENGINE_TRUST=user scan_image sha256:b c1 web:1 "web:1 (alice)"'
+rm -rf "$WORK" /run/docker.sock /run/podman /run/user
+unset -f curl
 
 # run_status against a dashboard older than the agent: the run with the
 # container list gets 400, so it is sent once more without the list.
@@ -399,6 +487,18 @@ syft_run() { # syft_run [VAR=value...]: one agent run, prints what syft saw
 check "syft runs without file hashes, with GOGC=50, at nice 10" 0 test "$(syft_run)" = "none 50 10"
 check "configured file selection and GOGC win" 0 test "$(syft_run SYFT_FILE_METADATA_SELECTION=all GOGC=100)" = "all 100 10"
 check "GOGC reaches syft only" 0 sh -c "! grep -q '^export GOGC\|^GOGC=' agent/labwarden-agent.sh"
+# An engine that does not answer ends the run as an error, which retires nothing.
+cat >"$SY/curl" <<EOT
+#!/bin/sh
+for a; do case "\$a" in @$SY/tmp/*/run.json) cat "\${a#@}" >>"$SY/runs" ;; esac; done
+exit 7
+EOT
+printf '#!/bin/sh\nexec cat\n' >"$SY/jq"
+chmod +x "$SY/curl" "$SY/jq" && mkdir "$SY/tmp"
+PATH="$SY:$PATH" TMPDIR="$SY/tmp" SYFT="$SY/syft" LABWARDEN_STATE="$SY/state" LABWARDEN_URL=http://127.0.0.1:9 \
+	LABWARDEN_SCAN_PATHS='' LABWARDEN_SCAN_DOCKER=true LABWARDEN_DOCKER_LABEL='' sh agent/labwarden-agent.sh >/dev/null 2>&1
+check "an unreachable engine makes the run an error" 0 grep -q '"status":"error"' "$SY/runs"
+check "an unreachable engine sends no container list" 1 grep -q '"images"' "$SY/runs"
 rm -rf "$SY"
 
 # The scan runs at a lower priority, unless the scheduler already lowered the

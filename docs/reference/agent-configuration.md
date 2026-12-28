@@ -17,14 +17,14 @@ Agents accept configuration through environment variables:
 | `LABWARDEN_KIND` | Linux, Docker | `docker` when scanning containers, else `vm` | Host kind reported to the dashboard (`vm` or `docker`). |
 | `LABWARDEN_INTERVAL` | Linux, Docker | `21600` (6h) | Expected interval between scans in seconds. The server marks a host **stale** after missing more than 2.5× this interval. Match this to `LABWARDEN_SCHEDULE` / `LABWARDEN_CRON` when customized. |
 | `LABWARDEN_CA_FILE` | Linux, Docker | *(unset)* | Path to a PEM CA certificate to trust for an `https://` dashboard with a private CA. On Linux, `install.sh` copies it to `/etc/labwarden/ca.pem`. |
-| `LABWARDEN_DOCKER_SOCK` | Linux, Docker | `/var/run/docker.sock` | Path to the local Docker socket (used when `LABWARDEN_DOCKER_URL` is unset). |
+| `LABWARDEN_DOCKER_SOCK` | Linux, Docker | *(found)* | Docker or Podman sockets to read, separated by spaces (used when `LABWARDEN_DOCKER_URL` is unset). When unset, the agent reads `/var/run/docker.sock`, `/run/podman/podman.sock` and every user's `/run/user/<uid>/podman/podman.sock`. See [Podman](../setup/agent-podman.md). |
 | `LABWARDEN_DOCKER_URL` | Linux, Docker | *(unset)* | URL of a read-only Docker socket proxy (e.g. `tcp://docker-proxy:2375` or `tcp://127.0.0.1:2375`) instead of mounting `/var/run/docker.sock` directly. |
 | `LABWARDEN_DOCKER_LABEL` | Linux, Docker | *(unset)* | Limit container scanning to containers matching a Docker label filter (e.g. `labwarden.scan=true`). |
 | `LABWARDEN_STATE` | Linux, Docker | `/var/lib/labwarden` | Directory where the per-host `credential` file is stored. |
 | `LABWARDEN_SPOOL` | Linux, Docker | `$LABWARDEN_STATE/spool` | Directory holding failed SBOM uploads for retry (max 20 entries). |
 | `LABWARDEN_SCAN_PATHS` | Linux | `/` | Space-separated filesystem paths to catalog with Syft. Set to `""` to skip filesystem scanning. |
-| `LABWARDEN_EXCLUDES` | Linux | `./proc/** ./sys/** ./dev/** ./run/** ./tmp/** ./var/lib/docker/** ./var/lib/containerd/** ./var/lib/labwarden/** ./snap/** ./mnt/** ./media/**` | Space-separated Syft `--exclude` globs for filesystem scans. **Replaces** the default list rather than appending to it — repeat the defaults above if you add custom exclusions. |
-| `LABWARDEN_SCAN_DOCKER` | Linux | `auto` | `auto` scans running containers when Docker is present; `true` or `false` forces container scanning on or off. |
+| `LABWARDEN_EXCLUDES` | Linux | `./proc/** ./sys/** ./dev/** ./run/** ./tmp/** ./var/lib/docker/** ./var/lib/containerd/** ./var/lib/containers/** **/.local/share/containers/** ./var/lib/labwarden/** ./snap/** ./mnt/** ./media/**` | Space-separated Syft `--exclude` globs for filesystem scans. **Replaces** the default list rather than appending to it — repeat the defaults above if you add custom exclusions. |
+| `LABWARDEN_SCAN_DOCKER` | Linux | `auto` | `auto` scans running containers when Docker or Podman is present; `true` or `false` forces container scanning on or off. |
 | `LABWARDEN_SCHEDULE` | Linux (systemd) | `*-*-* 00/6:00:00` | systemd timer `OnCalendar` expression (plus `RandomizedDelaySec=15m` and `Persistent=true`). |
 | `LABWARDEN_CRON` | Linux (cron) | Every 6h at random minute | Cron expression used on systems without systemd. |
 | `LABWARDEN_RUN_NOW` | Linux (`install.sh`) | `1` | Set to `0` to install without triggering an immediate first scan. |

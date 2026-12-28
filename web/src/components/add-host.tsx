@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react"
+import { useEffect, useRef, useState, type ReactNode } from "react"
 import { Link } from "react-router"
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
 import { Commands, CopyButton, Failed } from "@/components/parts"
@@ -23,9 +23,10 @@ export function AddHost() {
   )
 }
 
-const NOTE: Record<AgentKind, string> = {
+const NOTE: Record<AgentKind, ReactNode> = {
   vm: "The second line checks the installer against this server, and the installer checks what it downloads. The first scan starts right away, then every 6 hours.",
   docker: "The Docker socket gives full control of the host, even when mounted read-only. The Docker Compose kind puts a read-only proxy in between.",
+  podman: <>Root&apos;s Podman socket gives full control of the host, even when mounted read-only. This covers root&apos;s containers only. For one user&apos;s, see the <a className="link text-foreground" href="https://github.com/coronas2k/labwarden/blob/main/docs/setup/agent-podman.md" target="_blank" rel="noopener noreferrer">Podman guide</a>. For everyone&apos;s, choose Linux machine.</>,
   compose: "Save it on the Docker host, set LABWARDEN_HOST to its name and run docker compose up -d.",
 }
 

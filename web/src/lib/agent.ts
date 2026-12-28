@@ -13,11 +13,12 @@ export const TTL_OPTIONS: [string, string][] = [
   ["0", "No end"],
 ]
 
-export type AgentKind = "vm" | "docker" | "compose"
+export type AgentKind = "vm" | "docker" | "compose" | "podman"
 export const AGENT_KINDS: { value: AgentKind; label: string; help: string }[] = [
-  { value: "vm", label: "Linux machine", help: "A VM or bare metal. Installs the agent and a systemd timer." },
+  { value: "vm", label: "Linux machine", help: "A VM or bare metal. Installs the agent and a systemd timer. Also scans Docker and Podman containers, rootless ones included." },
   { value: "docker", label: "Docker host", help: "One container that scans the image of every running container through the Docker socket." },
   { value: "compose", label: "Docker Compose", help: "The same agent behind a read-only proxy, so it never holds the socket itself." },
+  { value: "podman", label: "Podman host", help: "One container that scans the images of root's containers, or of one user's, through Podman's socket." },
 ]
 
 // Download install.sh and check it against the SHA-256 from GET /system.
@@ -45,6 +46,16 @@ sudo LABWARDEN_URL=${url} LABWARDEN_TOKEN=${token} LABWARDEN_GROUP=homelab sh lw
   --read-only --tmpfs /tmp --cap-drop ALL --cap-add DAC_OVERRIDE \\
   --security-opt no-new-privileges:true --cpu-shares 256 \\
   -v /var/run/docker.sock:/var/run/docker.sock:ro \\
+  -v labwarden-agent-db:/var/lib/labwarden \\
+  -e LABWARDEN_URL=${url} -e LABWARDEN_TOKEN=${token} \\
+  -e LABWARDEN_HOST=$(hostname) -e LABWARDEN_GROUP=homelab \\
+  ${agentImage}`,
+    // label=disable: SELinux keeps a container from using a mounted socket.
+    podman: `sudo systemctl enable --now podman.socket
+sudo podman run -d --name labwarden-agent --restart always \\
+  --read-only --tmpfs /tmp --cap-drop ALL --cap-add DAC_OVERRIDE \\
+  --security-opt no-new-privileges --security-opt label=disable --cpu-shares 256 \\
+  -v /run/podman/podman.sock:/var/run/docker.sock:ro \\
   -v labwarden-agent-db:/var/lib/labwarden \\
   -e LABWARDEN_URL=${url} -e LABWARDEN_TOKEN=${token} \\
   -e LABWARDEN_HOST=$(hostname) -e LABWARDEN_GROUP=homelab \\

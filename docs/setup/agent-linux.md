@@ -2,7 +2,7 @@
 
 This guide installs the LabWarden agent directly on a Linux machine: a VM, a bare-metal server or a Raspberry Pi. The agent lists the packages on the machine with Syft every 6 hours and sends the list to the dashboard, which looks up the vulnerabilities. It also reports [which versions the package manager can install](../concepts/package-inventory.md#what-a-host-can-install), from the package lists already on the machine.
 
-If Docker is installed on the machine, the same agent also scans the images of its running containers. If you only want container scanning and would rather install nothing on the host, use the [Docker agent](agent-docker.md) instead. Use one or the other on a host, not both.
+If Docker or [Podman](agent-podman.md) is installed on the machine, the same agent also scans the images of its running containers. If you only want container scanning and would rather install nothing on the host, use the [Docker agent](agent-docker.md) instead. Use one or the other on a host, not both.
 
 ## What you need
 
@@ -82,7 +82,7 @@ Pass these on the installer's command line, next to `LABWARDEN_URL` and `LABWARD
 | `LABWARDEN_HOST` | the machine's host name | Name shown in the dashboard |
 | `LABWARDEN_GROUP` | `default` | Group shown in the dashboard, such as `homelab` or `media` |
 | `LABWARDEN_SCAN_PATHS` | `/` | Folders to scan, separated by spaces. Empty (`""`) turns off the filesystem scan. |
-| `LABWARDEN_SCAN_DOCKER` | `auto` | `auto` scans containers when Docker is present. `true` or `false` forces it. |
+| `LABWARDEN_SCAN_DOCKER` | `auto` | `auto` scans containers when Docker or [Podman](agent-podman.md) is present. `true` or `false` forces it. |
 | `LABWARDEN_DOCKER_URL` | none | A read-only Docker socket proxy to use instead of the Docker socket, such as `tcp://127.0.0.1:2375` |
 | `LABWARDEN_SCHEDULE` | `*-*-* 00/6:00:00` | systemd schedule (an `OnCalendar` value) |
 | `LABWARDEN_CRON` | every 6 hours at a random minute | cron schedule, used without systemd |
@@ -163,5 +163,5 @@ sudo rm -f /usr/local/bin/syft && sudo rm -rf /var/lib/labwarden
 - **Keep `/etc/labwarden` and `/var/lib/labwarden` root-only.** The installer sets this up. Don't loosen the permissions, and don't copy `agent.env` to other machines.
 - **Don't skip certificate checks.** Give the agent your CA with `LABWARDEN_CA_FILE` instead of using `-k` or an http address.
 - **Prefer systemd over cron.** On systemd the agent runs in a sandbox: most of the system is read-only to it, and it can't gain privileges or change kernel settings.
-- **Leave the scan scope wide.** Scanning `/` finds the most. The agent already skips system folders such as `/proc`, `/sys` and `/tmp`, mounted drives under `/mnt` and `/media`, and Docker's own storage, so there is rarely a reason to narrow it.
+- **Leave the scan scope wide.** Scanning `/` finds the most. The agent already skips system folders such as `/proc`, `/sys` and `/tmp`, mounted drives under `/mnt` and `/media`, and the storage of Docker and Podman, so there is rarely a reason to narrow it.
 - **Act when a machine is compromised or retired:** delete it in the dashboard or click **Reset credential**, and revoke the token that enrolled it.
