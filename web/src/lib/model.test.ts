@@ -5,6 +5,7 @@ import {
   imageKey,
   imageMajor,
   imageNewest,
+  imageScanName,
   imageScanned,
   osName,
   splitList,
@@ -93,6 +94,8 @@ describe("model helpers and runbook generation", () => {
     expect(imageMajor(IMAGE)).toBe("1.27.3")
     expect(imageMajor({ ...IMAGE, newest_tag: "1.25.5", newest_in_major: "1.25.5" })).toBe("")
     expect(imageScanned(IMAGE)).toBe(true)
+    expect(imageScanName({ ref: "nginx:1.27", name: "nginx" })).toBe("nginx:1.27")
+    expect(imageScanName({ ref: "sha256:0123456789abcdef", name: "x" })).toBe("0123456789ab")
     expect(imageScanned({ total: 0, target_id: 0, hosts: [{ id: 1, name: "web-01", containers: ["proxy"], target_id: 20 }] })).toBe(true)
     expect(imageScanned({ total: 0, target_id: 0, hosts: [{ id: 1, name: "web-01", containers: ["proxy"] }] })).toBe(false)
     expect(vulnLabel("CVE-2026-0001", '["GHSA-1111"]')).toBe("CVE-2026-0001")

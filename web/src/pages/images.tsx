@@ -32,7 +32,7 @@ import { Checkbox } from "@/components/ui/checkbox"
 import { useAction, useFilters, useMedia } from "@/hooks"
 import { cn } from "@/lib/utils"
 import { api, ApiError, type HostRow, type ImageRow, type ImageStatus } from "@/lib/api"
-import { IMAGE_STATUS, imageKey, imageMajor, imageNewest, imageScanned, topSeverity, useSystem, type Severity } from "@/lib/model"
+import { IMAGE_STATUS, imageKey, imageMajor, imageNewest, imageScanName, imageScanned, topSeverity, useSystem, type Severity } from "@/lib/model"
 import { patchQuery, toAdvisory, useChosenPatchFixes, useHosts, useImages, usePatchAdvisories, type ChosenPatchFix } from "@/lib/queries"
 import { ago, num, plural } from "@/lib/format"
 import { useStore } from "@/lib/store"
@@ -364,7 +364,7 @@ function ImageDetail({ image: i, fixes, hostById, imageByKey }: { image: ImageRo
     ["First seen", <When key="seen" t={i.first_seen} />],
     ...(imageMajor(i) ? [["New major", `${imageMajor(i)}, needs a closer look`] as [ReactNode, ReactNode]] : []),
     ...(i.drift ? [["Newer build", <span key="drift" className="font-mono text-xs [overflow-wrap:anywhere]">{i.upstream_digest}</span>] as [ReactNode, ReactNode]] : []),
-    ["Findings", imageScanned(i) ? <Link key="find" className="link" to={i.hosts.length === 1 && i.hosts[0].target_id && (i.hosts[0].target_ids?.length ?? 1) === 1 ? `/findings?target_id=${i.hosts[0].target_id}` : `/findings?view=places&q=${encodeURIComponent(i.ref || i.name)}`}>{plural(i.total, "finding")}</Link> : "Not scanned yet"],
+    ["Findings", imageScanned(i) ? <Link key="find" className="link" to={i.hosts.length === 1 && i.hosts[0].target_id && (i.hosts[0].target_ids?.length ?? 1) === 1 ? `/findings?target_id=${i.hosts[0].target_id}` : `/findings?view=places&q=${encodeURIComponent(imageScanName(i))}`}>{plural(i.total, "finding")}</Link> : "Not scanned yet"],
     ...(i.update_since ? [["Newer since", <When key="since" t={i.update_since} />] as [ReactNode, ReactNode]] : []),
     ...(i.checked_at ? [["Compared", <When key="cmp" t={i.checked_at} />] as [ReactNode, ReactNode]] : []),
     [i.digest ? "Digest" : "Image ID", <span key="dig" className="font-mono text-xs [overflow-wrap:anywhere]">{digest}</span>],
