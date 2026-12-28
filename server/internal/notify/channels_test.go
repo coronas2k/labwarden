@@ -32,7 +32,7 @@ func switchable(t *testing.T) (url string, down *atomic.Bool, ok *atomic.Int32) 
 
 func add(n *Notifier, id int64, url string, groups ...string) {
 	n.channels = append(n.channels, Channel{ID: id, URL: url, Format: "json", MinSeverity: "Low",
-		Groups: groups, Operational: true, Digest: true})
+		Groups: groups, Scan: true, Rematch: true, Operational: true, Digest: true})
 }
 
 func pending(t *testing.T, st *store.Store, ch int64) int {

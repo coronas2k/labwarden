@@ -1,6 +1,6 @@
 # Alerts & Digests
 
-LabWarden sends webhook notifications when new vulnerabilities appear, when operational problems arise, or as a daily/weekly fleet summary. You configure alerts in `.env`, so webhook URLs (which often contain secrets) are never stored in the database or shown in the UI.
+LabWarden sends webhook notifications when new vulnerabilities appear, when operational problems arise, or as a daily/weekly fleet summary. You configure one webhook in `.env`, and can add up to 20 more [notification channels](#more-channels) through the API, each with its own filters. Webhook URLs often contain secrets, so they are never shown again or logged.
 
 ## How finding alerts work
 
@@ -42,6 +42,37 @@ LABWARDEN_NOTIFY_WINDOW=60s            # minimum 30s
 
 LabWarden does not follow HTTP redirects, so set `LABWARDEN_NOTIFY_URL` to the final address. For example, use `https://` if the receiver redirects `http://` there; otherwise the delivery fails with a `redirects are not followed` error.
 
+### More channels
+
+Besides the webhook in `.env`, you can store up to 20 channels with the admin API. Each has its own severity, group and event filters, and its own retries, so a failing receiver does not hold up the others. Changes apply at once, without a restart. A page for this in Settings will follow.
+
+Sign in and add a channel. `read -rs` keeps the password out of your shell history:
+
+```bash
+read -rs PASSWORD
+printf '{"password":"%s"}' "$PASSWORD" | curl -fsS -c cookies.txt \
+  -H 'Content-Type: application/json' -d @- https://labwarden.example.lan/api/v1/auth/login
+curl -fsS -b cookies.txt -H 'Content-Type: application/json' \
+  -d '{"name":"Phone","url":"https://ntfy.sh/your-topic","format":"ntfy","min_severity":"High","groups":["prod"],"events":["scan","rematch","op"]}' \
+  https://labwarden.example.lan/api/v1/notify/channels
+rm cookies.txt
+```
+
+| Event | Sends |
+|---|---|
+| `scan` | New findings of agent and central scans |
+| `rematch` | New findings after a Grype DB update |
+| `op` | [Operational alerts](#operational-alerts) |
+| `digest` | The [digest](#daily-and-weekly-digests): weekly if `LABWARDEN_NOTIFY_DIGEST=weekly`, otherwise daily, at `LABWARDEN_NOTIFY_DIGEST_AT` |
+
+- A new channel gets only what happens from then on, not older findings. With `op`, it does report hosts and images that have a problem now. Turning a channel or its `op` event off and on again does the same.
+- All channels share `LABWARDEN_NOTIFY_WINDOW`.
+- URLs are stored encrypted and are never returned: the API shows only the scheme and host. To change a URL, send a new one. See [Security architecture](../security-architecture.md#webhook-urls-and-where-alerts-may-go).
+- The encryption key is the file `notify.key` in the data volume. [Back it up](./backups-and-upgrades.md#backing-up-the-dashboard) with the database: without it, stored channels stay off until you restore the file or delete them and add them again.
+- With `LABWARDEN_AUTH_DISABLED=true`, channels cannot be added, changed, tested or deleted. Stored ones keep working.
+
+The endpoints are listed in the [API reference](../reference/api.md#admin-session-endpoints-summary).
+
 ## Operational alerts
 
 Set `LABWARDEN_NOTIFY_OP=true` to send state-change alerts to the same webhook for:
@@ -66,4 +97,4 @@ With `LABWARDEN_NOTIFY_GROUPS` set, the digest counts only the hosts in those gr
 
 ## Verify delivery
 
-Open **Settings → Notifications** and click **Send a test message**. LabWarden sends a test notification immediately and reports delivery errors both in the UI and under **Activity → Log**.
+For a stored channel, call `POST /api/v1/notify/channels/{id}/test`. For the webhook in `.env`, open **Settings → Notifications** and click **Send a test message**. LabWarden sends a test notification immediately and reports delivery errors both in the UI and under **Activity → Log**.

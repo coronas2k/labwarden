@@ -25,7 +25,7 @@ All server settings are optional environment variables. Put them in a private `.
 
 | Variable | Default | Description |
 |---|---|---|
-| `LABWARDEN_DATA` | `./data` (`/data` in Docker) | Directory for SQLite databases (`labwarden.db`, `queue.db`), stored SBOMs, session key, generated admin password, and Grype DB. |
+| `LABWARDEN_DATA` | `./data` (`/data` in Docker) | Directory for SQLite databases (`labwarden.db`, `queue.db`), stored SBOMs, session key, notification key (`notify.key`), generated admin password, and Grype DB. |
 | `LABWARDEN_GRYPE_BIN` | `grype` | Path or binary name for the Grype executable used for vulnerability matching. |
 | `LABWARDEN_SYFT_BIN` | `syft` | Path or binary name for the Syft executable used for central registry scans. |
 | `LABWARDEN_MAX_REPORT_MB` | `256` | Maximum SBOM upload size in MiB (up to `1048576`); gzipped uploads may decompress to at most 4× this limit. An invalid or out-of-range value logs a warning and uses the default. |
@@ -51,6 +51,9 @@ All server settings are optional environment variables. Put them in a private `.
 | `LABWARDEN_NOTIFY_OP` | `false` | `true` enables state-change operational alerts (stale/failing hosts, outdated vulnerable images, repeated Grype DB update failures). |
 | `LABWARDEN_NOTIFY_DIGEST` | `off` | Periodic summary schedule: `off`, `daily`, or `weekly` (Mondays). |
 | `LABWARDEN_NOTIFY_DIGEST_AT` | `07:30` | Time of day (`HH:MM`, in `TZ`) to send digests. |
+| `LABWARDEN_NOTIFY_BLOCK_PRIVATE` | `false` | `true` refuses webhook receivers on private and loopback addresses, for this webhook and stored channels. Link-local (cloud metadata), multicast and unspecified addresses are always refused. |
+
+These variables set one webhook. Further [channels](../guides/alerts-and-digests.md#more-channels) are stored in the database; they share `LABWARDEN_NOTIFY_WINDOW`, `LABWARDEN_NOTIFY_DIGEST_AT` and `LABWARDEN_NOTIFY_BLOCK_PRIVATE`.
 
 ## Image checks, registries, OS EOL & metrics
 

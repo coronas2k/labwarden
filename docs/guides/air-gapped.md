@@ -10,7 +10,7 @@ After installation, **agents need no internet access**; only the server contacts
 | **Image update checks** | Container registries (allowlisted) | `LABWARDEN_IMAGE_CHECK=false` | Images stay `Not compared yet`; zero registry requests |
 | **OS EOL refreshes** | `https://endoflife.date/api/v1/products/` | `LABWARDEN_EOL_CHECK=false` | Uses the embedded snapshot (or previously cached dates) offline |
 | **Central registry scans** | Configured registries | `LABWARDEN_SCHEDULER=false` | Disables scheduled central registry scans |
-| **Webhook alerts** | `LABWARDEN_NOTIFY_URL` | Leave unset | No outbound alert calls |
+| **Webhook alerts** | `LABWARDEN_NOTIFY_URL` | Leave unset, and store no notification channels | No outbound alert calls |
 
 ## Recommended `.env` for restricted servers
 

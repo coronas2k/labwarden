@@ -110,7 +110,7 @@ LabWarden is built for a home lab or a small trusted network. Don't expose it to
 - **Use HTTPS.** Without TLS, the admin password, tokens, credentials and SBOMs cross your network in clear text.
 - **Check the installer.** It runs as root. Download it, compare its SHA-256 with the one shown in the dashboard, then run it.
 - **Protect the Docker socket.** Access to it is root on that host, even when mounted read-only. Use the Docker Compose agent with its socket proxy.
-- **Know the outbound calls.** Apart from the vulnerability database download, the server contacts allowed container registries and `endoflife.date`, plus your alert webhook if you set one. See [Restricted networks](docs/guides/air-gapped.md) to turn them off.
+- **Know the outbound calls.** Apart from the vulnerability database download, the server contacts allowed container registries and `endoflife.date`, plus your alert webhooks if you set any. See [Restricted networks](docs/guides/air-gapped.md) to turn them off.
 - **Verify images.** Images are pinned by tag and digest, and releases from v0.2.1 carry signed build provenance:
 
   ```sh
