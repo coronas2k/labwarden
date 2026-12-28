@@ -158,8 +158,6 @@ func run(log *slog.Logger) error {
 	}
 	if oidcCfg != nil {
 		oidcCfg.LogWarnings(log)
-	} else if err := st.DeleteOIDCSessions(ctx); err != nil {
-		return err
 	}
 	// Never log the password itself: only where to find it. With sign-in only
 	// through the identity provider it is left alone, for when that is undone.
@@ -292,6 +290,9 @@ func run(log *slog.Logger) error {
 		TrustedProxies: proxies, PublicURL: os.Getenv("LABWARDEN_PUBLIC_URL"),
 		MetricsMode: metricsMode, MetricsToken: metricsToken, SBOMs: sb,
 	}, st, sc, q, nt, log, web.FS(), agent.FS)
+	if err := srv.EndStaleSessions(ctx); err != nil {
+		return err
+	}
 
 	_ = st.AddEvent(ctx, store.Event{Level: "info", Source: "system", Message: "LabWarden " + version + " started"})
 	httpSrv := &http.Server{

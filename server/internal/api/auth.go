@@ -1,6 +1,7 @@
 package api
 
 import (
+	"context"
 	"crypto/hmac"
 	"crypto/sha256"
 	"crypto/subtle"
@@ -83,6 +84,12 @@ func (s *Server) setSessionCookie(w http.ResponseWriter, r *http.Request, id str
 	}
 	http.SetCookie(w, &http.Cookie{Name: s.sessionCookieName(r), Value: id, Path: "/", MaxAge: maxAge,
 		HttpOnly: true, SameSite: http.SameSiteStrictMode, Secure: s.secureCookie(r)})
+}
+
+// EndStaleSessions ends, at startup, the sessions that the current settings no
+// longer let in.
+func (s *Server) EndStaleSessions(ctx context.Context) error {
+	return s.st.DeleteStaleSessions(ctx, s.fps)
 }
 
 func (s *Server) validSession(r *http.Request) bool { return s.session(r) != nil }

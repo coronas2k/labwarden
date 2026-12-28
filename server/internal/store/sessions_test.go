@@ -159,13 +159,25 @@ func TestSessionMethods(t *testing.T) {
 	if err := s.r.QueryRowContext(ctx, `SELECT subject_hash FROM sessions WHERE auth_method = 'oidc'`).Scan(&hash); err != nil || hash == "" || hash == "u1" {
 		t.Errorf("subject_hash = %q, err %v", hash, err)
 	}
-	if err := s.DeleteOIDCSessions(ctx); err != nil {
-		t.Fatal(err)
+	// What is no longer valid is gone for good, also when the setting returns.
+	both := map[string]string{AuthPassword: "pw-fp", AuthOIDC: "sso-fp"}
+	alive := func(id string) bool {
+		who, err := s.ValidSession(ctx, id, both, time.Hour)
+		return err == nil && who != nil
+	}
+	if err := s.DeleteStaleSessions(ctx, both); err != nil || !alive(sso) || !alive(pass) {
+		t.Fatalf("a valid session was deleted (err %v)", err)
+	}
+	if err := s.DeleteStaleSessions(ctx, map[string]string{AuthOIDC: "sso-fp"}); err != nil || !alive(sso) || alive(pass) {
+		t.Fatalf("password sign-in off: want only the sso session (err %v)", err)
+	}
+	if err := s.DeleteStaleSessions(ctx, map[string]string{AuthPassword: "pw-fp", AuthOIDC: "new"}); err != nil || alive(sso) {
+		t.Fatalf("a changed allowlist kept the session (err %v)", err)
 	}
 	var left int
 	_ = s.r.QueryRowContext(ctx, `SELECT count(*) FROM sessions`).Scan(&left)
-	if left != 2 {
-		t.Errorf("%d sessions left, want the two password ones", left)
+	if left != 0 {
+		t.Errorf("%d sessions left, want none", left)
 	}
 }
 

@@ -102,9 +102,11 @@ func (s *Store) DeleteAllSessions(ctx context.Context) (int64, error) {
 	return res.RowsAffected()
 }
 
-// DeleteOIDCSessions ends every session opened through an identity provider.
-func (s *Store) DeleteOIDCSessions(ctx context.Context) error {
-	_, err := s.w.ExecContext(ctx, `DELETE FROM sessions WHERE auth_method = ?`, AuthOIDC)
+// DeleteStaleSessions deletes every session ValidSession refuses because of
+// fps, so that it does not come back when a setting is changed back.
+func (s *Store) DeleteStaleSessions(ctx context.Context, fps map[string]string) error {
+	_, err := s.w.ExecContext(ctx, `DELETE FROM sessions WHERE pw_fp = '' OR pw_fp <> CASE auth_method WHEN ? THEN ? WHEN ? THEN ? ELSE '' END`,
+		AuthPassword, fps[AuthPassword], AuthOIDC, fps[AuthOIDC])
 	return err
 }
 
