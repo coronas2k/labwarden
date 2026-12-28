@@ -30,6 +30,29 @@ A fixed package inside an image needs a newer image. The status decides what the
 - `current`: **Waiting for a newer image**. The check ran, and no newer image exists.
 - `pinned`, `unchecked`, `not_found` or `error`: **Newer image not checked**. A newer image may exist, but LabWarden does not know. The page names the reason and what to do about it.
 
+A newer image does not always carry the fix, so by default an image update says **Newer image, effect not checked** and lists what it *may* clear.
+
+## Scan newer images to see what they fix
+
+Set `LABWARDEN_IMAGE_SCAN_NEWER=true` to let the server download each newer image, scan it and compare it with the one you run. It is off by default, because it downloads whole images. It needs `LABWARDEN_IMAGE_CHECK=true`.
+
+The **Patch** page then shows the result, such as *199 now, 13 in 16.16*:
+
+- What the newer image no longer has is listed as **Clears**, also when the distribution never released a fix for the old package.
+- What it still has moves to **Waiting for a newer image**.
+- An image that is not better is not offered as a fix. LabWarden weighs vulnerabilities by severity and known exploitation, and counts the ones the newer image adds.
+
+How it works:
+
+- Images are compared by vulnerability, not by package. If the newer image has the same vulnerability in any package, it counts as not fixed. Vulnerabilities that you [ignored or marked as false positives](../guides/triage.md) do not count.
+- The scans are kept apart: they never change your hosts, findings, trends or alerts.
+- One image is scanned at a time, after uploaded reports and central scans. The server keeps the package list, not the image, so a new vulnerability database needs no new download.
+- A tag is looked up again every `LABWARDEN_IMAGE_CHECK_INTERVAL`, or as soon as an update check sees that it moved, and the image is downloaded again only if it changed. Each new image counts as pulls against the registry's rate limit.
+- An image with a download larger than 2 GB is skipped, and so is one that does not fit on the server's free disk space. The Patch page shows the reason.
+- Of a multi-platform image, the server scans the build for its own CPU type, or the amd64 one if there is none. Results for hosts with another CPU type can differ slightly.
+
+Turning the setting off deletes the stored comparisons at the next start.
+
 ## Scheduling and rate-limit etiquette
 
 - New images reported by an agent are queued for checking within minutes.

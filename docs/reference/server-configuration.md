@@ -61,6 +61,7 @@ These variables set one webhook. Further [channels](../guides/alerts-and-digests
 |---|---|---|
 | `LABWARDEN_IMAGE_CHECK` | `true` | `false` stops all upstream registry checks for the **Images** page (air-gapped installs). |
 | `LABWARDEN_IMAGE_CHECK_INTERVAL` | `24h` | How often each running image is checked upstream (Go duration, minimum `1h`). |
+| `LABWARDEN_IMAGE_SCAN_NEWER` | `false` | `true` downloads and scans the newer images that the checks find, so **Patch** shows [what an update really fixes](../concepts/image-updates.md#scan-newer-images-to-see-what-they-fix). Needs `LABWARDEN_IMAGE_CHECK=true`. |
 | `LABWARDEN_IMAGE_REGISTRIES` | *(defaults only)* | Extra registry host names allowed beyond the built-in public list (`docker.io`, `ghcr.io`, `quay.io`, `lscr.io`, `gcr.io`, `registry.k8s.io`, `mcr.microsoft.com`, `public.ecr.aws`). Registries with credentials are allowed automatically. |
 | `DOCKER_CONFIG` | *(unset)* | Directory containing a Docker `config.json` with inline `auths` for private registries (used by both image checks and central scans). Never shown or logged. |
 | `SYFT_REGISTRY_AUTH_AUTHORITY`, `…_USERNAME`, `…_PASSWORD`, `…_TOKEN` | *(unset)* | Single-registry credentials for central scans and image checks (legacy `GRYPE_REGISTRY_AUTH_*` names also work). |

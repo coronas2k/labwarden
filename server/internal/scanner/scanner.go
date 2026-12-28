@@ -181,6 +181,22 @@ func (s *Scanner) scanImage(ctx context.Context, ref string, m *store.IngestMeta
 	return res, false, err
 }
 
+// Catalog stores the SBOM of a registry image without recording a scan.
+func (s *Scanner) Catalog(ctx context.Context, ref string) (sha string, err error) {
+	sha, _, err = s.catalog(ctx, "registry:"+ref)
+	return sha, err
+}
+
+// Match matches a stored SBOM against the DB without recording a scan.
+func (s *Scanner) Match(ctx context.Context, sha string) (*grype.Report, error) {
+	path, err := s.sboms.Extract(sha)
+	if err != nil {
+		return nil, err
+	}
+	defer os.Remove(path)
+	return s.grype(ctx, "sbom:"+path)
+}
+
 // catalog runs syft on source and streams its SBOM into the SBOM files.
 func (s *Scanner) catalog(ctx context.Context, source string) (sha string, size int64, err error) {
 	ctx, cancel := context.WithTimeout(ctx, s.timeout)

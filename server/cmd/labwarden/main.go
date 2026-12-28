@@ -229,6 +229,12 @@ func run(log *slog.Logger) error {
 	if err != nil {
 		return err
 	}
+	scanNewer := checker != nil && env("LABWARDEN_IMAGE_SCAN_NEWER", "false") == "true"
+	if !scanNewer { // old comparisons would never be refreshed
+		if err := st.ClearImageCandidates(ctx); err != nil {
+			return err
+		}
+	}
 	jobConfig := jobs.Config{
 		Path:         filepath.Join(dataDir, "queue.db"),
 		ScanWorkers:  workers,
@@ -241,6 +247,7 @@ func run(log *slog.Logger) error {
 
 		ImageChecker:    checker,
 		ImageCheckEvery: checkEvery,
+		ScanNewerImages: scanNewer,
 
 		Notifier: nt,
 	}

@@ -109,6 +109,8 @@ To tell you when a running image is out of date, the dashboard asks container re
 
 `LABWARDEN_IMAGE_CHECK=false` turns this off entirely.
 
+With `LABWARDEN_IMAGE_SCAN_NEWER=true` (off by default) the dashboard also downloads the newer images it finds and lists their packages with Syft, as a central scan does. It never runs them. Only images on the allowlist are looked up, each is downloaded by digest, one at a time, and downloads above 2 GB are refused.
+
 ### OS support dates are matched locally
 
 By default the server downloads support dates weekly from `https://endoflife.date/api/v1/products/`. It requests a fixed list of products, regardless of what you run. No agent data, host names or credentials go into those requests. The server refuses redirects and limits each response to 16 MiB and each request to 20 seconds. If a refresh fails, you get a warning under **Activity → Log** and keep the last good dates.

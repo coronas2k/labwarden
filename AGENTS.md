@@ -32,7 +32,7 @@ Project rules for coding agents. `CLAUDE.md` holds the same rules. Change both f
 | HTTP API (`/api/v1`), auth, ingest | `server/internal/api` |
 | Scanner (runs the grype binary) and the single Grype DB | `server/internal/scanner` |
 | Image references (parsed with `distribution/reference`), the upstream checker (go-containerregistry: tag list and `HEAD`, build dates when only a suffix number differs, a registry allowlist enforced in its transport, credentials from `DOCKER_CONFIG` inline auths and `SYFT_REGISTRY_AUTH_*`) and newer-tag picking for the Images page | `server/internal/registry` |
-| Job queue (River on `queue.db`): SBOM matching, package indexing, central scans, re-matches, DB update, image update checks (`registry` queue, one worker), weekly EOL refresh, alert flush, operational checks, digests and unused-SBOM cleanup | `server/internal/jobs` |
+| Job queue (River on `queue.db`): SBOM matching, package indexing, central scans, re-matches, DB update, image update checks (`registry` queue, one worker), weekly EOL refresh, alert flush, operational checks, digests and unused-SBOM cleanup, optional scans of newer images (`image_effect.go`; compared in `store/image_effects.go`) | `server/internal/jobs` |
 | Stored SBOM files (content-addressed, gzipped, bounded streaming export) | `server/internal/sboms` |
 | Streaming Syft JSON package parser for fleet-wide package inventory | `server/internal/packages` |
 | Ecosystem version comparison and upgrade target resolution for server-side Patch aggregation | `server/internal/version` |

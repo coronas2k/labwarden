@@ -251,6 +251,10 @@ type stubChecker struct{}
 func (stubChecker) Check(context.Context, string, []string, map[string][]string) map[string]registry.Result {
 	return nil
 }
+func (stubChecker) Digest(context.Context, string, string) (string, error) { return "", nil }
+func (stubChecker) Build(context.Context, string, string) (string, int64, error) {
+	return "", 0, nil
+}
 func (stubChecker) Registries() []string  { return []string{"docker.io", "ghcr.io"} }
 func (stubChecker) Credentials() []string { return nil }
 
@@ -272,7 +276,7 @@ func TestCheckImagesEnabled(t *testing.T) {
 	}
 	q, err := jobs.Open(t.Context(), jobs.Config{
 		Path: filepath.Join(t.TempDir(), "queue.db"), DBUpdateAt: "03:00", SBOMs: sb,
-		ImageChecker: stubChecker{}, ImageCheckEvery: 12 * time.Hour,
+		ImageChecker: stubChecker{}, ImageCheckEvery: 12 * time.Hour, ScanNewerImages: true,
 	}, st, sc, log)
 	if err != nil {
 		t.Fatal(err)
@@ -295,7 +299,7 @@ func TestCheckImagesEnabled(t *testing.T) {
 	var sys struct {
 		ImageCheck imageCheck `json:"image_check"`
 	}
-	if code := getJSON(t, c, ts.URL+"/api/v1/system", &sys); code != http.StatusOK || !sys.ImageCheck.Enabled ||
+	if code := getJSON(t, c, ts.URL+"/api/v1/system", &sys); code != http.StatusOK || !sys.ImageCheck.Enabled || !sys.ImageCheck.ScanNewer ||
 		len(sys.ImageCheck.Registries) != 2 || sys.ImageCheck.WithCredentials == nil {
 		t.Fatalf("system image_check = status %d %+v", code, sys.ImageCheck)
 	}

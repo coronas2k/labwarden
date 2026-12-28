@@ -1,6 +1,7 @@
 import { useState, type ReactNode } from "react"
 import { Link } from "react-router"
 import { Capped, Commands, CopyButton, Facts, Failed, Rows, Section, sevText } from "@/components/parts"
+import { useSystem } from "@/lib/model"
 import { Button } from "@/components/ui/button"
 import { Label } from "@/components/ui/label"
 import { RadioGroup, RadioGroupItem } from "@/components/ui/radio-group"
@@ -32,6 +33,18 @@ function FixAdvisories({ id, staying, count, unconfirmed }: { id: string; stayin
   )
 }
 
+const newer = (to: string) => (to === "Newer build" ? "the newer build" : to)
+
+// Why an image update is only a guess.
+function ImageUnconfirmed({ fix: f }: { fix: ChosenPatchFix }) {
+  const checks = useSystem().data?.image_check
+  if (f.kind === "rebuild") return "Unconfirmed until the new image is scanned"
+  if (f.effect) return "Another tag on the same host runs this image too. Update both to clear them"
+  if (f.effect_error) return `The newer image could not be scanned: ${f.effect_error}`
+  if (checks?.scan_newer) return "Unconfirmed until LabWarden has scanned the newer image"
+  return "Newer image, effect not checked"
+}
+
 export function fixView({ fix: f, hostById, imageByKey, chosen, onTick, onStay, more }: {
   fix: ChosenPatchFix
   hostById: Map<number, HostRow>
@@ -54,7 +67,8 @@ export function fixView({ fix: f, hostById, imageByKey, chosen, onTick, onStay, 
           ["Installed", f.from],
           ...(f.stay ? [] : [["Upgrade to", <span key="to" className="font-medium">{f.to}</span>] as [ReactNode, ReactNode]]),
           ["On", <HostLinks key="on" hosts={fixHosts} />],
-          ...(f.unconfirmed ? [["May clear", <>{plural(f.activeCount, "finding")}: {sevText(f.activeCounts)}<span className="block text-xs text-muted-foreground">{f.kind === "os" ? "At least one host did not confirm that its repositories have this version" : f.kind === "binary" ? "Unconfirmed until the new binary is scanned" : "Unconfirmed until the new image is scanned"}</span></>]] as [ReactNode, ReactNode][] : []),
+          ...(f.effect ? [["Vulnerabilities", <><span className="font-medium">{f.effect.now} now, {f.effect.after} in {newer(f.to)}</span>{f.effect.added > 0 && <span className="block text-xs text-muted-foreground">{f.effect.added} of them {f.effect.added === 1 ? "is" : "are"} not in the image you run now</span>}</>] as [ReactNode, ReactNode]] : []),
+          ...(f.unconfirmed ? [["May clear", <>{plural(f.activeCount, "finding")}: {sevText(f.activeCounts)}<span className="block text-xs text-muted-foreground">{f.kind === "os" ? "At least one host did not confirm that its repositories have this version" : f.kind === "binary" ? "Unconfirmed until the new binary is scanned" : <ImageUnconfirmed fix={f} />}</span></>]] as [ReactNode, ReactNode][] : []),
         ]} />
         {f.stay && (
           <Section title="Upgrade to">
