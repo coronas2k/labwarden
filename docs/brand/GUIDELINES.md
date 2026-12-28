@@ -113,7 +113,7 @@ The dashboard uses the same palette as the logo. The tokens live in `web/src/ind
 
 **Sheets and dialogs**
 
-- Tasks that sit above any page or open from a list (adding a host or registry image, inspecting a scan diff) open in a side sheet (`Sheet`) and keep their state in `?sheet=…` via `useSheet.ts` so Back closes them and links can open them.
+- Tasks that sit above any page or open from a list (adding a host, registry image or notification channel, inspecting a scan diff) open in a side sheet (`Sheet`) and keep their state in `?sheet=…` via `useSheet.ts` so Back closes them and links can open them.
 - Focused detail/edit tasks (host editing, finding triage) live inline inside the page or inspector pane on desktop and collapse into a side sheet on narrow screens.
 - Confirming something destructive (deleting a host, revoking a token) stays a centered alert dialog.
 

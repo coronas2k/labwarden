@@ -625,6 +625,25 @@ export interface SystemInfo {
   }
 }
 
+export type NotifyEvent = "scan" | "rematch" | "op" | "digest"
+
+/** A webhook. The server never returns its address, only the scheme and host. */
+export interface NotifyChannel {
+  id: number
+  name: string
+  enabled: boolean
+  format: string
+  min_severity: string
+  kev: boolean
+  fixable_only: boolean
+  groups: string[]
+  events: NotifyEvent[]
+  target: string
+  has_secret: boolean
+  read_only: boolean // set by LABWARDEN_NOTIFY_*
+  error?: string // why it cannot send
+}
+
 export interface Me {
   authenticated: boolean
   auth_enabled: boolean
