@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/coronas2k/labwarden/server/internal/grype"
 	"github.com/coronas2k/labwarden/server/internal/registry"
 	"github.com/coronas2k/labwarden/server/internal/store"
 )
@@ -37,7 +38,7 @@ func add(n *Notifier, id int64, url string, groups ...string) {
 
 func pending(t *testing.T, st *store.Store, ch int64) int {
 	t.Helper()
-	rows, err := st.ListPendingAlerts(t.Context(), ch, 100)
+	rows, err := st.ListPendingAlerts(t.Context(), ch, anyTime, 100)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -58,6 +59,7 @@ func TestFailingChannelRetriesAlone(t *testing.T) {
 		t.Fatalf("sent = %d, want 0", sent)
 	}
 	down.Store(false)
+	later(n, time.Hour)
 	if sent := flush(t, n); sent != 1 || got.Load() != 1 {
 		t.Fatalf("sent = %d, received %d, want 1 (the recovered channel)", sent, got.Load())
 	}
@@ -152,8 +154,83 @@ func TestRetryUsesCurrentTriageAndGroup(t *testing.T) {
 		t.Fatal(err)
 	}
 	down.Store(false)
+	later(n, time.Hour)
 	if sent := flush(t, n); sent != 0 || got.Load() != 0 || pending(t, st, EnvChannel) != 0 {
 		t.Fatalf("sent = %d, received %d, queued %d, want none", sent, got.Load(), pending(t, st, EnvChannel))
+	}
+}
+
+// A failed alert waits longer after each try, for about a day in all.
+func TestRetryPauses(t *testing.T) {
+	url, down, _ := switchable(t)
+	n, st := setup(t, Config{URL: url, MinSeverity: "Low"})
+	down.Store(true)
+	ingest(t, st, store.IngestMeta{Host: "vm-1"}, synth(match("CVE-A", "Critical", "pkg-a", "fixed", false)))
+	later(n, 0) // stop the clock
+	start := n.now()
+	due := func(at time.Time) bool {
+		rows, err := st.ListPendingAlerts(t.Context(), EnvChannel, at, 10)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return len(rows) == 1
+	}
+	for i := 1; i < maxDeliveries; i++ {
+		flush(t, n)
+		pause := time.Hour
+		if i <= 6 {
+			pause = time.Minute << (i - 1)
+		}
+		if due(n.now().Add(pause-time.Second)) || !due(n.now().Add(pause)) {
+			t.Fatalf("after try %d: want a pause of %s", i, pause)
+		}
+		later(n, pause)
+	}
+	if got := n.now().Sub(start); got < 24*time.Hour || got > 25*time.Hour {
+		t.Errorf("last try after %s, want about a day", got)
+	}
+	flush(t, n)
+	if pending(t, st, EnvChannel) != 0 {
+		t.Error("still queued after the last try")
+	}
+}
+
+func TestWaitingAlertsGoOutOnceTheReceiverIsBack(t *testing.T) {
+	url, down, got := switchable(t)
+	n, st := setup(t, Config{URL: url, MinSeverity: "Low"})
+	alert := func(host string, cves ...string) {
+		var ms []grype.Match
+		for _, c := range cves {
+			ms = append(ms, match(c, "Critical", "pkg-"+c, "fixed", false))
+		}
+		ingest(t, st, store.IngestMeta{Host: host}, synth(ms...))
+	}
+	down.Store(true)
+	alert("vm-1", "CVE-A", "CVE-B")
+	alert("vm-2", "CVE-C")
+	for range 8 { // the pause is now an hour
+		flush(t, n)
+		later(n, time.Hour)
+	}
+	flush(t, n)
+	alert("vm-1", "CVE-B") // CVE-A was fixed meanwhile
+	alert("vm-2")          // and so was CVE-C
+	down.Store(false)
+	if sent := flush(t, n); sent != 0 {
+		t.Fatalf("sent = %d during the pause", sent)
+	}
+	alert("vm-3", "CVE-D")
+	if sent := flush(t, n); sent != 1 {
+		t.Fatalf("sent = %d, want 1 (the new alert)", sent)
+	}
+	if rows, err := st.ListPendingAlerts(t.Context(), EnvChannel, n.now(), 10); err != nil || len(rows) != 3 {
+		t.Fatalf("due = %d, %v, want all 3", len(rows), err)
+	}
+	if sent := flush(t, n); sent != 1 || got.Load() != 2 {
+		t.Fatalf("sent = %d, received %d: want vm-1's remaining finding only", sent, got.Load())
+	}
+	if left := pending(t, st, EnvChannel); left != 0 {
+		t.Fatalf("still queued: %d", left)
 	}
 }
 

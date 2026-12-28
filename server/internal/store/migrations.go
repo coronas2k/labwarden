@@ -741,4 +741,6 @@ CREATE TABLE notify_channels (
   updated_at   TEXT NOT NULL
 );
 `,
+	// 25: when a queued alert may be tried again (Unix seconds, 0 = now).
+	`ALTER TABLE notify_chan_pending ADD COLUMN next_at INTEGER NOT NULL DEFAULT 0;`,
 }

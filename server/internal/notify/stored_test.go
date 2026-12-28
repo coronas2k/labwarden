@@ -292,6 +292,7 @@ func TestTurningOnSkipsWaitingAlerts(t *testing.T) {
 	}
 	alert("vm-4")
 	down.Store(false)
+	later(n, time.Hour)
 	if sent := flush(t, n); sent != 4 {
 		t.Fatalf("sent = %d, want 4: 3 hosts to the environment channel, 1 to the other", sent)
 	}

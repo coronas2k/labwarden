@@ -71,6 +71,7 @@ type Notifier struct {
 	st       *store.Store
 	log      *slog.Logger
 	client   *http.Client
+	now      func() time.Time // replaced in tests
 }
 
 func New(cfg Config, st *store.Store, log *slog.Logger) (*Notifier, error) {
@@ -112,7 +113,7 @@ func New(cfg Config, st *store.Store, log *slog.Logger) (*Notifier, error) {
 		return nil, fmt.Errorf("LABWARDEN_NOTIFY_DIGEST_AT must be HH:MM")
 	}
 	cfg.PublicURL = strings.TrimRight(cfg.PublicURL, "/")
-	n := &Notifier{cfg: cfg, st: st, log: log, client: &http.Client{
+	n := &Notifier{now: time.Now, cfg: cfg, st: st, log: log, client: &http.Client{
 		Timeout: 15 * time.Second,
 		// A redirect could send the alert somewhere the operator never chose.
 		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
@@ -213,8 +214,9 @@ const maxLines = 10
 // flushLimit bounds one flush; a bigger backlog drains over the next windows.
 const flushLimit = 5000
 
-// maxDeliveries is how often a channel tries a pending alert before dropping it.
-const maxDeliveries = 5
+// maxDeliveries is how often a channel tries a pending alert before dropping it:
+// with the pauses of BumpPendingAlertAttempts, for about a day.
+const maxDeliveries = 30
 
 // FlushPending hands the alerts IngestReport queued since the last run to every
 // channel, then lets each channel deliver its own queue.
@@ -239,7 +241,7 @@ func channelIDs(chs []Channel) []int64 {
 // coalesced: re-match findings become one message, scan findings one message
 // per host.
 func (n *Notifier) flushChannel(ctx context.Context, ch Channel) (sent int, err error) {
-	rows, err := n.st.ListPendingAlerts(ctx, ch.ID, flushLimit)
+	rows, err := n.st.ListPendingAlerts(ctx, ch.ID, n.now(), flushLimit)
 	if err != nil || len(rows) == 0 {
 		return 0, err
 	}
@@ -250,6 +252,7 @@ func (n *Notifier) flushChannel(ctx context.Context, ch Channel) (sent int, err 
 	var dropIDs []int64
 	for _, r := range rows {
 		switch {
+		case r.Resolved: // fixed while the receiver was down
 		case r.Kind == "rematch" && !ch.Rematch, r.Kind != "rematch" && !ch.Scan:
 		case !ch.wantsGroup(r.Group):
 		case ch.FixableOnly && r.FixState != "fixed":
@@ -309,18 +312,23 @@ func (n *Notifier) flushChannel(ctx context.Context, ch Channel) (sent int, err 
 		hostName[r.HostID] = r.Host
 	}
 	type pendingMsg struct {
-		msg Message
-		ids []int64
+		msg   Message
+		ids   []int64
+		first bool // has alerts not tried before
+	}
+	untried := func(rs []store.PendingAlert) bool {
+		return slices.ContainsFunc(rs, func(r store.PendingAlert) bool { return r.Attempts == 0 })
 	}
 	var msgs []pendingMsg
 	if len(rematch) > 0 {
-		msgs = append(msgs, pendingMsg{n.rematchMessage(rematch), idsOf(rematch)})
+		msgs = append(msgs, pendingMsg{n.rematchMessage(rematch), idsOf(rematch), untried(rematch)})
 	}
 	for _, id := range hostOrder {
 		rs := byHost[id]
-		msgs = append(msgs, pendingMsg{n.scanMessage(hostName[id], id, rs), idsOf(rs)})
+		msgs = append(msgs, pendingMsg{n.scanMessage(hostName[id], id, rs), idsOf(rs), untried(rs)})
 	}
 	var down error // set once the receiver times out
+	failed := false
 	for _, p := range msgs {
 		err := down
 		if err == nil {
@@ -330,19 +338,26 @@ func (n *Notifier) flushChannel(ctx context.Context, ch Channel) (sent int, err 
 			if ctx.Err() != nil { // the job was stopped: not the receiver's fault
 				return sent, ctx.Err()
 			}
-			dropped, berr := n.st.BumpPendingAlertAttempts(ctx, p.ids, maxDeliveries)
+			dropped, berr := n.st.BumpPendingAlertAttempts(ctx, p.ids, n.now(), maxDeliveries)
 			if berr != nil {
 				log.Warn("notification: bump attempts", "err", berr)
 			}
+			failed = true
+			if dropped > 0 {
+				log.Warn("notification dropped", "host", p.msg.Host, "err", err, "dropped", dropped)
+				_ = n.st.AddEvent(ctx, store.Event{Level: "warn", Source: "system", Host: p.msg.Host,
+					Message: fmt.Sprintf("%s; gave up on %d alert(s) after %d tries", ch.failure(err), dropped, maxDeliveries)})
+			}
 			if down != nil { // already reported; don't wait for the timeout again
-				if dropped > 0 {
-					log.Warn("notification dropped", "host", p.msg.Host, "dropped", dropped)
-				}
 				continue
 			}
-			log.Warn("notification failed", "host", p.msg.Host, "err", err, "dropped", dropped)
-			_ = n.st.AddEvent(ctx, store.Event{Level: "warn", Source: "system", Host: p.msg.Host,
-				Message: ch.failure(err)})
+			if dropped == 0 {
+				log.Warn("notification failed", "host", p.msg.Host, "err", err)
+				if p.first { // the retries would fill the activity log
+					_ = n.st.AddEvent(ctx, store.Event{Level: "warn", Source: "system", Host: p.msg.Host,
+						Message: ch.failure(err) + "; retrying for up to a day"})
+				}
+			}
 			if timedOut(err) {
 				down = err
 			}
@@ -352,6 +367,9 @@ func (n *Notifier) flushChannel(ctx context.Context, ch Channel) (sent int, err 
 			return sent, err
 		}
 		sent++
+	}
+	if sent > 0 && !failed { // the receiver is back: send what still waits at the next flush
+		return sent, n.st.WakePendingAlerts(ctx, ch.ID)
 	}
 	return sent, nil
 }
