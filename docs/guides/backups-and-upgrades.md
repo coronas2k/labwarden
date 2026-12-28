@@ -1,6 +1,6 @@
 # Backups & Upgrades
 
-All persistent LabWarden state lives in a single Docker volume (`labwarden_labwarden-data`): SQLite databases (`labwarden.db`, `queue.db`), stored gzipped SBOMs, the session signing key, and the generated admin password (if used).
+All persistent LabWarden state lives in a single Docker volume (`labwarden_labwarden-data`): SQLite databases (`labwarden.db`, `queue.db`), stored gzipped SBOMs, the session signing key, the key for notification channels (`notify.key`), and the generated admin password (if used).
 
 ## Backing up the dashboard
 
@@ -8,8 +8,8 @@ There are two kinds of backup:
 
 | Backup | Contains | Downtime |
 |---|---|---|
-| Database only | Hosts, scans, findings, triage, tokens and settings (`labwarden.db`) | None |
-| Full volume | Everything above, plus stored SBOMs, the job queue and the session key | A short stop |
+| Database only | Hosts, scans, findings, triage, tokens and settings (`labwarden.db`). Notification channels are included, but their webhook URLs are unreadable without `notify.key` | None |
+| Full volume | Everything above, plus stored SBOMs, the job queue, the session key and `notify.key` | A short stop |
 
 Take a full volume backup before an upgrade, and use it to move to a new server.
 
@@ -25,7 +25,13 @@ docker compose cp "labwarden:/data/tmp/$name" ./backups/
 docker compose exec labwarden rm -f "/data/tmp/$name"
 ```
 
-Copy the file out straight away: `/data/tmp` is emptied each time the server starts. The copy needs free space of up to the size of the database.
+Copy the backup out straight away: `/data/tmp` is emptied each time the server starts. The copy needs free space of up to the size of the database.
+
+If you have stored [notification channels](./alerts-and-digests.md#more-channels), also save their key once. Keep it apart from the database copies: together they reveal the webhook URLs.
+
+```bash
+docker compose cp labwarden:/data/notify.key ./notify.key && chmod 600 notify.key
+```
 
 To check the live databases for corruption at any time, run:
 
@@ -52,7 +58,7 @@ docker compose start labwarden
 ```
 
 ::: warning Treat backups as sensitive
-Archives contain your host, package and vulnerability data and the session signing key. Tokens and credentials are stored only as SHA-256 hashes. Keep backup files private.
+Archives contain your host, package and vulnerability data, the session signing key, and the webhook URLs of notification channels together with their key. Tokens and credentials are stored only as SHA-256 hashes. Keep backup files private.
 :::
 
 Never run `docker compose down -v`. The `-v` option permanently deletes the data volume.
@@ -83,6 +89,18 @@ docker compose start labwarden
 ```
 
 The two removed files belong to the old database and must not be combined with the restored one.
+
+Notification channels need the `notify.key` from the time of the backup. In the same volume it is still there. On a new server, put your saved copy back before you start LabWarden:
+
+```bash
+docker run --rm \
+  -v labwarden_labwarden-data:/data \
+  -v "$PWD:/restore:ro" \
+  alpine:3.25@sha256:deacde40308b959536d03736c06b3d40e090189155a25fe244ec5c606cf9dc2e \
+  sh -c 'cp /restore/notify.key /data/notify.key && chown 10001:10001 /data/notify.key && chmod 600 /data/notify.key'
+```
+
+Without the key, channels stay off and show an error. Delete them and add them again.
 
 ## Upgrading LabWarden
 

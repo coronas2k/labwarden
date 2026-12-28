@@ -64,7 +64,7 @@ func newTestAPI(t *testing.T, configure func(*Config)) (*Server, *store.Store) {
 	log := slog.New(slog.NewTextHandler(io.Discard, nil))
 	agentFS := fstest.MapFS{"install.sh": {Data: []byte("#!/bin/sh\n")}, "labwarden-agent.sh": {Data: []byte("#!/bin/sh\n")}}
 	webFS := fstest.MapFS{"index.html": {Data: []byte("<!doctype html><title>LabWarden</title>")}}
-	nt, err := notify.New(notify.Config{MinSeverity: "Critical"}, st, log)
+	nt, err := notify.New(notify.Config{MinSeverity: "Critical", KeyFile: filepath.Join(t.TempDir(), "notify.key")}, st, log)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1002,7 +1002,7 @@ func TestAPITokenScope(t *testing.T) {
 		}
 	}
 	// It is refused on the session-only GET endpoints.
-	for _, p := range []string{"/tokens", "/agent-credentials", "/api-tokens", "/events", "/system", "/central-targets"} {
+	for _, p := range []string{"/tokens", "/agent-credentials", "/api-tokens", "/events", "/system", "/central-targets", "/notify/channels"} {
 		if code := get(plain, p); code != http.StatusUnauthorized {
 			t.Errorf("GET %s with api token: status %d, want 401", p, code)
 		}
@@ -1012,6 +1012,7 @@ func TestAPITokenScope(t *testing.T) {
 		method, path string
 	}{
 		{http.MethodPost, "/triage"}, {http.MethodPost, "/tokens"}, {http.MethodPost, "/api-tokens"},
+		{http.MethodPost, "/notify/channels"}, {http.MethodPatch, "/notify/channels/1"}, {http.MethodDelete, "/notify/channels/1"}, {http.MethodPost, "/notify/channels/1/test"},
 		{http.MethodDelete, "/hosts/1"}, {http.MethodPost, "/db/update"},
 	} {
 		if code := bearerRequest(t, ts, m.method, m.path, plain, `{}`, "application/json"); code != http.StatusUnauthorized && code != http.StatusMethodNotAllowed {

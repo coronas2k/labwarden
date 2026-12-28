@@ -206,11 +206,16 @@ func run(log *slog.Logger) error {
 		Operational: env("LABWARDEN_NOTIFY_OP", "false") == "true",
 		Digest:      env("LABWARDEN_NOTIFY_DIGEST", "off"),
 		DigestAt:    env("LABWARDEN_NOTIFY_DIGEST_AT", "07:30"),
+
+		KeyFile:      filepath.Join(dataDir, "notify.key"),
+		BlockPrivate: env("LABWARDEN_NOTIFY_BLOCK_PRIVATE", "false") == "true",
 	}, st, log)
 	if err != nil {
 		return err
 	}
-	st.SetNotificationsEnabled(nt.Enabled())
+	if err := nt.Load(ctx); err != nil {
+		return err
+	}
 
 	sb, err := sboms.New(filepath.Join(dataDir, "sboms"))
 	if err != nil {

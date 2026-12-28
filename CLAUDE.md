@@ -39,7 +39,7 @@ Generic rules live in `~/.claude/CLAUDE.md`. This file adds the project rules.
 | Ecosystem version comparison and upgrade target resolution for server-side Patch aggregation | `server/internal/version` |
 | Prometheus text exposition (0.0.4) renderer for `/metrics` | `server/internal/metrics` |
 | OS and distro EOL normalization, embedded `endoflife.date` snapshot (`data/endoflife.json`), weekly fetcher (`scripts/gen-eol.sh` refreshes the snapshot) | `server/internal/eol` |
-| Coalesced finding alerts, operational alerts and daily/weekly digests | `server/internal/notify` |
+| Coalesced finding alerts, operational alerts and daily/weekly digests; stored channels (URLs encrypted with `notify.key` in the data directory) and the webhook destination policy | `server/internal/notify` |
 | React UI (Vite, Tailwind CSS v4, shadcn/ui, TanStack Query), embedded into the binary | `web/` |
 | Agent script, installer, Docker agent image | `agent/` |
 | Proving ground (vulnerable "VM" + docker agent) | `testbed/` |

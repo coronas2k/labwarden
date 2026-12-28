@@ -117,6 +117,22 @@ For an air-gapped install, set `LABWARDEN_EOL_CHECK=false`. This stops all conne
 
 Only VMs get a host OS assessment. Docker agents read `/etc/os-release` inside their own Alpine container, so that value cannot tell you whether the machine is supported. The server checks scan targets separately using Grype's distribution information and leaves unknown releases unclassified.
 
+### Webhook URLs and where alerts may go
+
+A webhook URL often is the secret: whoever has it can post to your chat. The one in `.env` stays there. Those of stored notification channels are protected like this:
+
+- **Write-only.** The API never returns a URL, only its scheme and host. URLs are not logged or put in events, and delivery errors leave them out.
+- **Encrypted in the database.** Each URL is encrypted with AES-256-GCM and tied to its channel. The key is a separate file, `notify.key`, in the data volume (mode 0600), made when you add the first channel.
+- **What that protects.** A copy of the database alone, such as one made with `labwarden backup`, does not reveal the URLs. It does show channel names, filters and receiver hosts. A full volume backup, or anyone who can read the data volume, has both the database and the key, so encryption does not help there.
+- **A lost key is never replaced silently.** If `notify.key` is missing, damaged or the wrong one, the affected channels stay off, new URLs are refused, **Activity → Log** says so, and the rest of the dashboard and the webhook in `.env` keep working.
+
+Because a channel makes the server call an address someone typed in, the destination is checked:
+
+- **Some addresses are always refused:** link-local ones (which serve cloud credentials on many hosts), multicast and unspecified addresses. Receivers on your LAN are allowed; set `LABWARDEN_NOTIFY_BLOCK_PRIVATE=true` to refuse private and loopback addresses too.
+- **The check happens when connecting,** on the address the name resolved to, so a DNS name cannot be pointed elsewhere after the check. If you run the server behind an HTTP proxy (`HTTPS_PROXY`), the proxy resolves names, so only addresses written in the URL are checked.
+- **Redirects are not followed,** and each request ends after 15 seconds.
+- **It needs a password.** Read-only API tokens cannot see channels. With `LABWARDEN_AUTH_DISABLED=true` nobody can add, change, test or delete one, because anyone on the network could then send your alerts elsewhere.
+
 ### Links are checked
 
 Vulnerability data includes reference links. LabWarden keeps only `http` and `https` links, and the UI only turns those into clickable links, so a crafted entry can't slip a `javascript:` link into the dashboard.

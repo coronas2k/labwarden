@@ -188,6 +188,16 @@ func (s *Server) Handler() http.Handler {
 			r.Post("/db/update", s.updateDB)
 			r.Post("/rematch", s.rematchAll)
 			r.Post("/notify/test", s.testNotify)
+			r.Get("/notify/channels", s.listChannels)
+			// These make the server call an address the client chose, so they
+			// also need a password to be set.
+			r.Group(func(r chi.Router) {
+				r.Use(s.requirePassword)
+				r.Post("/notify/channels", s.createChannel)
+				r.Patch("/notify/channels/{id}", s.updateChannel)
+				r.Delete("/notify/channels/{id}", s.deleteChannel)
+				r.Post("/notify/channels/{id}/test", s.testChannel)
+			})
 		})
 		r.NotFound(func(w http.ResponseWriter, r *http.Request) { writeErr(w, http.StatusNotFound, "not found") })
 	})

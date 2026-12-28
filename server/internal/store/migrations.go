@@ -722,4 +722,23 @@ CREATE TABLE notify_chan_op_state (
 INSERT INTO notify_chan_op_state(channel_id, kind, subject, state, alerted_at)
   SELECT 0, kind, subject, state, alerted_at FROM notify_op_state;
 `,
+	// 24: notification channels managed in the dashboard. Ids are never reused
+	// (and never 0, the .env channel): queued alerts and sealed URLs refer to them.
+	`
+CREATE TABLE notify_channels (
+  id           INTEGER PRIMARY KEY AUTOINCREMENT,
+  name         TEXT NOT NULL COLLATE NOCASE UNIQUE,
+  enabled      INTEGER NOT NULL DEFAULT 1,
+  format       TEXT NOT NULL,
+  min_severity TEXT NOT NULL,
+  kev          INTEGER NOT NULL,
+  fixable_only INTEGER NOT NULL,
+  groups       TEXT NOT NULL, -- JSON list; empty = every group
+  events       TEXT NOT NULL, -- JSON list of scan, rematch, op, digest
+  target       TEXT NOT NULL, -- scheme and host only, safe to show
+  sealed_url   BLOB NOT NULL, -- encrypted with notify.key
+  created_at   TEXT NOT NULL,
+  updated_at   TEXT NOT NULL
+);
+`,
 }

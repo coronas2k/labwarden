@@ -125,6 +125,25 @@ All mutating operations and sensitive reads require an admin session cookie. Req
 - **Hosts & SBOMs:** `PATCH /api/v1/hosts/{id}`, `DELETE /api/v1/hosts/{id}`, `DELETE /api/v1/hosts/{id}/credential`, `GET /api/v1/targets/{id}/sbom`
 - **Tokens & credentials:** `GET|POST /api/v1/tokens`, `DELETE /api/v1/tokens/{id}`, `GET /api/v1/agent-credentials`, `GET|POST /api/v1/api-tokens`, `DELETE /api/v1/api-tokens/{id}`
 - **Central scans:** `GET|POST /api/v1/central-targets`, `PATCH|DELETE /api/v1/central-targets/{id}`, `POST /api/v1/central-targets/{id}/scan`
+- **Notification channels:** `GET|POST /api/v1/notify/channels`, `PATCH|DELETE /api/v1/notify/channels/{id}`, `POST /api/v1/notify/channels/{id}/test` (see below)
 - **Operations & logs:** `GET /api/v1/events`, `GET /api/v1/system` (includes monotonic `data_version`), `POST /api/v1/images/check`, `POST /api/v1/db/update`, `POST /api/v1/rematch`, `POST /api/v1/notify/test`
+
+### Notification channels
+
+`GET` lists the webhook from `.env` first (`id` 0, `read_only`), then the stored [channels](../guides/alerts-and-digests.md#more-channels). `POST` needs `name` and `url`; `PATCH` changes only the fields you send.
+
+| Field | Default | Values |
+|---|---|---|
+| `name` | *(required)* | 1–64 characters, unique |
+| `url` | *(required)* | `http` or `https`. Write-only: answers contain `target` (scheme and host) and `has_secret` instead |
+| `enabled` | `true` | |
+| `format` | `json` | `json`, `ntfy` |
+| `min_severity` | `Critical` | `Critical`, `High`, `Medium`, `Low` |
+| `kev` | `true` | Also alert on known-exploited findings below `min_severity` |
+| `fixable_only` | `false` | |
+| `groups` | `[]` (all) | Host groups |
+| `events` | `["scan","rematch"]` | `scan`, `rematch`, `op`, `digest` |
+
+An `error` in the answer says why a channel cannot send, for example because `notify.key` is missing. A failed test answers `502` with the reason. Without a dashboard password (`LABWARDEN_AUTH_DISABLED=true`), everything but `GET` answers `403`.
 
 JSON and CSV responses under `/api/v1` support `Accept-Encoding: gzip` compression.
