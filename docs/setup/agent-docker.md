@@ -140,6 +140,10 @@ Docker doesn't tell the agent the host's address. To show it, set `LABWARDEN_IP`
 
 **Add host → Docker host** shows a one-line `docker run` command. It mounts the Docker socket read-only into the agent instead of using a proxy. That is simpler, but it gives the agent root-equivalent access to the host. Prefer the Compose setup above.
 
+## Rootless Docker
+
+A Docker that runs without root belongs to a user, so the agent treats it like [a user's Podman](agent-podman.md#security): it scans up to 200 running containers and takes up to one hour per run. With more, the run fails. Limit the containers with `LABWARDEN_DOCKER_LABEL` then. The limits don't apply through a socket proxy. Agents up to 0.7.3 had no such limits.
+
 ## Secure setup checklist
 
 - **Use the socket proxy.** Never give the agent the Docker socket when you can avoid it, and never publish the proxy's port.

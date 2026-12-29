@@ -342,17 +342,17 @@ func linkContainerImagesTx(ctx context.Context, tx *sql.Tx, hostID, targetID int
 		name, label = target[:i], target[i+2:len(target)-1]
 	}
 	const sameEngine = `substr(container, 1, instr(container, '/')) = ?`
-	prefix := ""
+	prefix, refLen := "", 512
 	if label != "" {
-		prefix = label + "/"
+		prefix, refLen = label+"/", maxEngineName(label)
 	}
 	if _, err := tx.ExecContext(ctx, `
 		UPDATE container_images SET target_id = ?
 		WHERE host_id = ? AND `+sameEngine+` AND (
-		  ref = ? OR substr(replace(image_id,'sha256:',''),1,12) = ?
+		  substr(ref,1,?) = ? OR substr(replace(image_id,'sha256:',''),1,12) = ?
 		  OR image_id IN (SELECT image_id FROM container_images WHERE host_id = ? AND `+sameEngine+`
-		    AND (ref = ? OR substr(replace(image_id,'sha256:',''),1,12) = ?)))`,
-		targetID, hostID, prefix, name, name, hostID, prefix, name, name); err != nil {
+		    AND (substr(ref,1,?) = ? OR substr(replace(image_id,'sha256:',''),1,12) = ?)))`,
+		targetID, hostID, prefix, refLen, name, name, hostID, prefix, refLen, name, name); err != nil {
 		return fmt.Errorf("link container images: %w", err)
 	}
 	return nil

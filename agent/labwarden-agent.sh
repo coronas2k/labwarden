@@ -78,6 +78,12 @@ SYFT_GOGC=${GOGC:-50}
 # Users' engines share this many seconds of a run, after root's are done; the
 # systemd unit ends a run after two hours.
 USER_ENGINES_SEC=3600
+# What a user's image may take on disk, once as exported and once as unpacked.
+USER_IMAGE_KB=20971520 # 20 GiB
+# The dashboard takes 1000 containers and 1 MiB per report. Users' engines share
+# what root's containers and the package versions leave of it.
+REPORT_CONTAINERS=1000
+REPORT_BYTES=950000
 
 RUN_ID="$(date +%s)-$$"
 WORK=$(mktemp -d "${TMPDIR:-/tmp}/labwarden.XXXXXX") || exit 1
@@ -606,6 +612,10 @@ engine_time() { # seconds left for a user's engine
 	echo $((ENGINE_DEADLINE - $(date +%s)))
 }
 
+user_image_kb() { # the same in KiB, less on a disk that would be nearly full then
+	df -Pk "$WORK" 2>/dev/null | awk -v kb="$USER_IMAGE_KB" 'NR == 2 && $4 * 0.9 < kb { kb = int($4 * 0.9) } END { print kb }'
+}
+
 docker_api() { # docker_api <path> [curl args]: Docker Engine API over the socket or the proxy
 	_p=$1
 	shift
@@ -619,7 +629,7 @@ docker_api() { # docker_api <path> [curl args]: Docker Engine API over the socke
 	_blocks=""
 	if [ "$ENGINE_TRUST" = user ]; then
 		_time=60 _blocks=8192 # 4 MiB
-		case "$_p" in /images/*/get) _time=900 _blocks=41943040 ;; esac # 20 GiB
+		case "$_p" in /images/*/get) _time=900 _blocks=$(($(user_image_kb) * 2)) ;; esac
 		_left=$(engine_time)
 		if [ "$_left" -le 0 ]; then
 			echo "this user's containers took too long" >&2
@@ -933,6 +943,20 @@ lower_cmd() {
 	return 0
 }
 
+# watch_unpacked <KiB>: stops the Syft whose pid is in $WORK/syft.pid once what it
+# unpacked takes more. A small archive can unpack to any size.
+watch_unpacked() {
+	while sleep 1 && kill -0 "$$" 2>/dev/null; do
+		[ "$(du -sk "$WORK/syft" 2>/dev/null | awk '{ print $1 }')" -gt "$1" ] 2>/dev/null || continue
+		: >"$WORK/too-big"
+		_pid=$(cat "$WORK/syft.pid")
+		kill "$_pid"
+		sleep 12 # timeout itself kills after 10
+		kill -9 "$_pid"
+		return
+	done
+}
+
 # scan <syft-source> <target-name>
 scan() {
 	_src=$1 _name=$2
@@ -941,7 +965,7 @@ scan() {
 	set -f # keep exclude globs literal
 	_excl=""
 	# What a user's image holds must not hold up the run either.
-	_limit=""
+	_limit="" _watch=""
 	case "$_src" in docker-archive:*)
 		if [ "$ENGINE_TRUST" = user ]; then
 			_left=$(engine_time)
@@ -953,10 +977,24 @@ scan() {
 	case "$_src" in dir:*) for e in $LABWARDEN_EXCLUDES; do _excl="$_excl --exclude $e"; done ;; esac
 	# In a directory of its own: a scan that is killed leaves unpacked layers.
 	mkdir -p "$WORK/syft"
-	# shellcheck disable=SC2086
-	if ! GOGC=$SYFT_GOGC TMPDIR="$WORK/syft" $_limit $LOWER "$SYFT" scan "$_src" -o syft-json -q $_excl >"$WORK/sbom.json" 2>"$WORK/syft.err"; then
+	rm -f "$WORK/too-big"
+	if [ -n "$_limit" ]; then
+		_kb=$(user_image_kb)
+		watch_unpacked "$_kb" >/dev/null 2>&1 &
+		_watch=$!
+	fi
+	_rc=0
+	# shellcheck disable=SC2086,SC2016 # $$ is that of the shell that becomes Syft
+	GOGC=$SYFT_GOGC TMPDIR="$WORK/syft" sh -c 'echo $$ >"$0" && exec "$@"' "$WORK/syft.pid" \
+		$_limit $LOWER "$SYFT" scan "$_src" -o syft-json -q $_excl >"$WORK/sbom.json" 2>"$WORK/syft.err" || _rc=$?
+	if [ -n "$_watch" ]; then
+		kill "$_watch" 2>/dev/null
+		wait "$_watch" 2>/dev/null
+	fi
+	if [ "$_rc" -ne 0 ]; then
 		set +f
 		rm -rf "$WORK/syft"
+		[ ! -f "$WORK/too-big" ] || echo "this user's image unpacks to more than $((_kb / 1024)) MiB" >"$WORK/syft.err"
 		[ -z "$_limit" ] || [ "$(engine_time)" -gt 0 ] || echo "this user's containers took too long" >>"$WORK/syft.err"
 		event error "syft failed on $_name: $(tail -c 800 "$WORK/syft.err")"
 		return 1
@@ -1078,9 +1116,11 @@ main() {
 		while read -r label trust sock <&3; do
 			_share=0
 			if [ "$trust" = user ]; then
-				# Each gets an equal part of what the ones before it left.
+				# Each gets an equal part of what the ones before it left, of the
+				# time and of the report.
 				[ "$_until" -ne 0 ] || _until=$(($(date +%s) + USER_ENGINES_SEC))
 				_share=$(((_until - $(date +%s)) / _users))
+				_max_count=$(((REPORT_CONTAINERS - _count) / _users)) _max_bytes=$(((REPORT_BYTES - _bytes) / _users))
 				_users=$((_users - 1))
 			fi
 			use_engine "$label" "$trust" "$sock" "$_share"
@@ -1091,16 +1131,17 @@ main() {
 				_listed=0
 				: >"$WORK/inventory.json"
 			fi
-			_count=$((_count + $(wc -l <"$WORK/images.raw"))) _bytes=$((_bytes + $(wc -c <"$WORK/inventory.json") + $(json_str "$(cat "$WORK/images.raw")" | wc -c)))
-			# More than the dashboard takes (1 MiB): then it would refuse root's
-			# list or the package versions too. images.raw stands for the target
-			# names, which the report also holds.
-			if [ "$trust" = user ] && { [ "$_count" -gt 1000 ] || [ "$_bytes" -gt 950000 ]; }; then
+			# With more than it takes, the dashboard would refuse root's list or the
+			# package versions too. images.raw stands for the target names, which
+			# the report also holds.
+			_n=$(wc -l <"$WORK/images.raw") _b=$(($(wc -c <"$WORK/inventory.json") + $(json_str "$(cat "$WORK/images.raw")" | wc -c)))
+			if [ "$trust" = user ] && { [ "$_n" -gt "$_max_count" ] || [ "$_b" -gt "$_max_bytes" ]; }; then
 				event error "could not list the containers of ${DOCKER_HOST}: too many or too long for one report"
 				failed=$((failed + 1))
 				_listed=0
 				continue
 			fi
+			_count=$((_count + _n)) _bytes=$((_bytes + _b))
 			_inv=$(sed -e 's/^\[//' -e 's/\]$//' "$WORK/inventory.json")
 			[ -z "$_inv" ] || images="$images${images:+,}$_inv"
 			sort -u -k1,1 "$WORK/images.raw" >"$WORK/images.txt"

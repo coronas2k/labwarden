@@ -504,9 +504,13 @@ func TestImageTargetLinkingPerEngine(t *testing.T) {
 			return ContainerImage{Container: name, Ref: "nginx:1.27", Registry: "docker.io", Repository: repo, Tag: "1.27", ImageID: imageID}
 		}
 		byID := ContainerImage{Container: "alice/by-id", Ref: id("4"), ImageID: id("4")}
+		// The agent cuts a name so that the user still fits into 512 bytes.
+		longRef := "registry.example/" + strings.Repeat("a", 495)
+		long := ContainerImage{Container: "alice/long", Ref: longRef, ImageID: id("5")}
+		longTarget := longRef[:504] + " (alice)"
 		// bob has root's very image, but nothing of bob's was scanned.
-		list := []ContainerImage{ctr("web", id("1")), ctr("alice/web", id("2")), byID, ctr("bob/web", id("1"))}
-		want := map[string]string{"web": "nginx:1.27", "alice/web": "nginx:1.27 (alice)", "alice/by-id": shortID(id("4")) + " (alice)", "bob/web": ""}
+		list := []ContainerImage{ctr("web", id("1")), ctr("alice/web", id("2")), byID, long, ctr("bob/web", id("1"))}
+		want := map[string]string{"web": "nginx:1.27", "alice/web": "nginx:1.27 (alice)", "alice/by-id": shortID(id("4")) + " (alice)", "alice/long": longTarget, "bob/web": ""}
 
 		if _, err := s.Heartbeat(ctx, IngestMeta{Host: "pod-1", Kind: "docker"}); err != nil {
 			t.Fatal(err)
@@ -516,7 +520,7 @@ func TestImageTargetLinkingPerEngine(t *testing.T) {
 				t.Fatal(err)
 			}
 		}
-		for _, target := range []string{"nginx:1.27", "nginx:1.27 (alice)", shortID(id("4")) + " (alice)"} {
+		for _, target := range []string{"nginx:1.27", "nginx:1.27 (alice)", shortID(id("4")) + " (alice)", longTarget} {
 			if _, err := s.IngestReport(ctx, IngestMeta{Host: "pod-1", Kind: "docker", Target: target}, img); err != nil {
 				t.Fatal(err)
 			}

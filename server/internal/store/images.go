@@ -505,7 +505,13 @@ func engineTarget(name, label string) string {
 	if label == "" {
 		return name
 	}
-	return name + " (" + label + ")"
+	return name[:min(len(name), maxEngineName(label))] + " (" + label + ")"
+}
+
+// maxEngineName is where the agent cuts the name of an image on a labelled
+// engine: a target has at most 512 bytes, label included.
+func maxEngineName(label string) int {
+	return max(0, 512-len(label)-len(" ()"))
 }
 
 func shortID(id string) string {

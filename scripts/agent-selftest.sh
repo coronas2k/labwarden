@@ -291,7 +291,7 @@ check "docker_inventory (jq) asks nothing about a refused ID" 1 grep -q '[][?{]\
 rm -rf "$WORK"
 
 # docker_api asks again when an idle Podman service drops the request.
-eval "$(sed -n '/^docker_api()/,/^}/p; /^docker_curl()/,/^}/p; /^engine_time()/,/^}/p' agent/labwarden-agent.sh)"
+eval "$(sed -n '/^docker_api()/,/^}/p; /^docker_curl()/,/^}/p; /^engine_time()/,/^}/p; /^user_image_kb()/,/^}/p; /^USER_IMAGE_KB=/p' agent/labwarden-agent.sh)"
 export LABWARDEN_DOCKER_URL='' ENGINE_SOCK=/run/x.sock ENGINE_TRUST=root ENGINE_DEADLINE=0
 CALLS=$(mktemp)
 WORK=$(mktemp -d)
@@ -343,6 +343,11 @@ check "docker_api: what is left of it is small" 0 test "$(user_try /info | wc -c
 check "docker_api cuts off an endless answer to a file" 1 user_try /info -o "$WORK/out"
 check "docker_api: the file is small" 0 test "$(wc -c <"$WORK/out")" -le 4194304
 check "docker_api lets a user's image be larger" 0 user_try /images/a/get -o "$WORK/out"
+df() { printf 'Filesystem 1024-blocks Used Available Capacity Mounted on\n/dev/x 9 9 %s 9%% /\n' "$FREE"; }
+check "a user's image may be 20 GiB" 0 test "$(FREE=99999999999 user_image_kb)" -eq 20971520
+check "but leaves a tenth of the free space" 0 test "$(FREE=1000 user_image_kb)" -eq 900
+check "docker_api cuts off an image that would fill the disk" 1 eval 'FREE=5000 user_try /images/a/get -o "$WORK/out"'
+unset -f df
 check "docker_api does not limit root's" 0 docker_api /info
 rm -rf "$CALLS" "$WORK"
 unset -f curl sleep docker_api
@@ -615,6 +620,7 @@ cat >"$SY/syft" <<EOT
 [ "\$1" = version ] && exit 0
 echo "\${SYFT_FILE_METADATA_SELECTION:-unset} \${GOGC:-unset} \$(nice)" >"$SY/env"
 echo "\$TMPDIR" >>"$SY/tmpdirs"
+case "\$*" in *docker-archive:*) [ ! -f "$SY/bomb" ] || { head -c 3000000 /dev/zero >"\$TMPDIR/layer" && exec sleep 40; } ;; esac
 : >"\$TMPDIR/stereoscope-left"
 ls "\$TMPDIR" | wc -l >>"$SY/left"
 echo '{}'
@@ -660,7 +666,7 @@ while [ \$# -gt 0 ]; do
 done
 [ -z "\$body" ] || cp "\$body" "$SY/last-run"
 n=1 id=aa
-case "\$sock" in */1000/*) n=\$(cat "$SY/n") id=bb ;; esac
+case "\$sock" in */1000/*) n=\$(cat "$SY/n") id=bb ;; */1001/*) id=cc ;; esac
 case "\$url" in
 */_ping | */info) ;;
 */containers/json*) awk -v n=\$n 'BEGIN { printf "["; for (i = 1; i <= n; i++) printf "%s{\"Id\":\"c%d\"}", (i > 1 ? "," : ""), i; print "]" }' >"\$out" ;;
@@ -699,9 +705,19 @@ run_agent
 check "a user with too many containers fails the run" 0 grep -q '"status":"error"' "$SY/last-run"
 check "a user with too many containers does not stop root's scan" 0 grep -q 'uploaded web:aa' "$SY/log"
 echo 150 >"$SY/n"
-small() { sed "s/-gt 950000/-gt $1/" "$SY/agent" >"$SY/agent.small"; } # the lists alone take about 14000 bytes
+small() { sed "s/^REPORT_BYTES=.*/REPORT_BYTES=$1/" "$SY/agent" >"$SY/agent.small"; } # the lists alone take about 14000 bytes
 small 15500 && AGENT="$SY/agent.small" run_agent
 check "the names of a user's images count towards the size of the report" 0 grep -q 'too many or too long' "$SY/log"
+# A second user, read after the first.
+mkdir -p /run/user/1001/podman && : >/run/user/1001/podman/podman.sock && chown -R 1001 /run/user/1001
+AGENT="$SY/agent.small" run_agent
+check "a user whose list is refused takes no room from the next one" 0 grep -q 'uploaded web:cc (uid1001)' "$SY/log"
+small 20000 && AGENT="$SY/agent.small" run_agent
+check "a user gets no more than an equal share of the report" 0 grep -q '/1000/.*too many or too long' "$SY/log"
+check "which leaves the next one theirs" 0 grep -q 'uploaded web:cc (uid1001)' "$SY/log"
+small 36000 && AGENT="$SY/agent.small" run_agent
+check "both fit when each keeps to it" 0 grep -q '"status":"ok".*"uid1001/c1"' "$SY/last-run"
+rm -r /run/user/1001
 echo '*/1000/*c150/json) echo "[" >"$out" ;;' >"$SY/bad" # one that cannot be read
 sed "/^\*\/containers\/json/r $SY/bad" "$SY/curl" | sed 's/^case "$url" in/case "$sock$url" in/' >"$SY/curl.bad"
 cp "$SY/curl" "$SY/curl.good" && cat "$SY/curl.bad" >"$SY/curl"
@@ -720,6 +736,16 @@ PATHS=/ AGENT="$SY/agent.small" run_agent
 check "the host's packages take up room before a user's containers do" 0 grep -q 'too many or too long' "$SY/log"
 check "the host's packages are reported all the same" 0 grep -q '"repos":{"age":1' "$SY/last-run"
 echo 1 >"$SY/n"
+# A small archive can unpack to any size.
+: >"$SY/bomb" && sed 's/^USER_IMAGE_KB=.*/USER_IMAGE_KB=1000/' "$SY/agent" >"$SY/agent.small"
+_t=$(date +%s)
+AGENT="$SY/agent.small" run_agent
+check "a user's image that unpacks to too much is stopped" 0 test $(($(date +%s) - _t)) -lt 25
+check "the log says why" 0 grep -q 'syft failed on web:bb (alice).*unpacks to more than' "$SY/log"
+check "the run is an error" 0 grep -q '"status":"error"' "$SY/last-run"
+check "root's image was scanned" 0 grep -q 'uploaded web:aa' "$SY/log"
+check "nothing of it is left" 0 test -z "$(ls "$SY/tmp")"
+rm "$SY/bomb"
 sed -i 's/USER_ENGINES_SEC=.*/USER_ENGINES_SEC=0/' "$SY/agent"
 run_agent
 check "a user's engine out of time fails the run" 0 grep -q '"status":"error"' "$SY/last-run"
