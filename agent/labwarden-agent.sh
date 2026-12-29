@@ -436,7 +436,8 @@ docker_socks() {
 		printf '%s\n' "$LABWARDEN_DOCKER_SOCK" | tr -s ' ' '\n' | sed '/^$/d'
 		return
 	fi
-	_seen=" "
+	_seen="
+"
 	for _s in /var/run/docker.sock /run/podman/podman.sock /run/user/*/podman/podman.sock; do
 		[ -S "$_s" ] || continue
 		case "$_s" in
@@ -445,9 +446,16 @@ docker_socks() {
 			[ ! -L "$_s" ] && [ "$(sock_uid "$_s")" = "${_u%%/*}" ] || continue
 			;;
 		esac
+		# With its owner: a user can link to another one's socket, but not have it
+		# skipped. Nor by a name that reads like more than one path.
 		_real=$(readlink -f "$_s")
-		case "$_seen" in *" $_real "*) continue ;; esac
-		_seen="$_seen$_real "
+		case "$_real" in *[[:space:]]*) continue ;; esac
+		_real="$(path_owner "$_s"):$_real"
+		case "$_seen" in *"
+$_real
+"*) continue ;; esac
+		_seen="$_seen$_real
+"
 		# Switching podman.socket off leaves its file behind. systemd listens on
 		# it, so a refused connection (7) is not an engine that is restarting.
 		case "$_real" in */podman.sock)
@@ -470,6 +478,52 @@ docker_socks() {
 sock_uid() { # sock_uid <socket>: who owns it
 	# shellcheck disable=SC2012 # one path, numeric owner only
 	ls -lnL "$1" 2>/dev/null | awk '{print $3}'
+}
+
+# path_owner <path>: who decides what is found there: the first user other than
+# root (or the agent's own) who owns a directory, a link or the file on the way,
+# 65534 (nobody) if everyone can replace it, 0 if it is all root's. Nothing when
+# it is not there. The walk stops at that user, who can change all that follows
+# at any moment, so the answer does not depend on what is there right now.
+path_owner() {
+	case "$1" in /*) _rest=$1 ;; *) _rest=$PWD/$1 ;; esac
+	_at="" _hops=0 _self=$(id -u)
+	while [ -n "$_rest" ]; do
+		_part=${_rest%%/*}
+		case "$_rest" in */*) _rest=${_rest#*/} ;; *) _rest="" ;; esac
+		case "$_part" in
+		"" | .) continue ;;
+		..)
+			_at=${_at%/*}
+			continue
+			;;
+		esac
+		# shellcheck disable=SC2012 # one path, mode and numeric owner only
+		_ls=$(ls -ldn "$_at/$_part" 2>/dev/null | awk 'NR == 1 { print $1, $3 }')
+		case "${_ls#* }" in
+		"") return 0 ;;
+		0 | "$_self") ;;
+		*)
+			echo "${_ls#* }"
+			return 0
+			;;
+		esac
+		case "$_ls" in
+		l*)
+			_hops=$((_hops + 1))
+			[ "$_hops" -le 40 ] || return 0
+			_to=$(readlink "$_at/$_part")
+			case "$_to" in /*) _at="" ;; esac
+			_rest=$_to/$_rest
+			;;
+		d???????w[!tT]*)
+			echo 65534
+			return 0
+			;;
+		*) _at=$_at/$_part ;;
+		esac
+	done
+	echo 0
 }
 
 docker_enabled() {
@@ -504,14 +558,9 @@ docker_engines() {
 	# shellcheck disable=SC2086 # one socket per word
 	_only=$(set -- $LABWARDEN_DOCKER_SOCK && [ $# -eq 1 ] && echo 1)
 	for _s in ${_socks:-/var/run/docker.sock}; do
-		# A user can swap what is in their own directory at any moment, for a link
-		# to root's socket too: there the path says whose it is, not the file.
-		case "$_s" in
-		/run/user/* | /var/run/user/*) _u=${_s#*/run/user/} _u=${_u%%/*} ;;
-		*) _u=$(sock_uid "$_s") ;;
-		esac
+		_u=$(path_owner "$_s")
 		case "$_u" in
-		"" | 0 | "$(id -u)")
+		"" | 0)
 			_trust=root
 			[ -n "$_u" ] || _trust=unknown
 			case "$_labels" in *" - "*) case "$_s" in *podman*) _l=podman ;; *) _l=docker ;; esac ;; *) _l=- ;; esac
@@ -891,14 +940,18 @@ scan() {
 		;;
 	esac
 	case "$_src" in dir:*) for e in $LABWARDEN_EXCLUDES; do _excl="$_excl --exclude $e"; done ;; esac
+	# In a directory of its own: a scan that is killed leaves unpacked layers.
+	mkdir -p "$WORK/syft"
 	# shellcheck disable=SC2086
-	if ! GOGC=$SYFT_GOGC $_limit $LOWER "$SYFT" scan "$_src" -o syft-json -q $_excl >"$WORK/sbom.json" 2>"$WORK/syft.err"; then
+	if ! GOGC=$SYFT_GOGC TMPDIR="$WORK/syft" $_limit $LOWER "$SYFT" scan "$_src" -o syft-json -q $_excl >"$WORK/sbom.json" 2>"$WORK/syft.err"; then
 		set +f
+		rm -rf "$WORK/syft"
 		[ -z "$_limit" ] || [ "$(engine_time)" -gt 0 ] || echo "this user's containers took too long" >>"$WORK/syft.err"
 		event error "syft failed on $_name: $(tail -c 800 "$WORK/syft.err")"
 		return 1
 	fi
 	set +f
+	rm -rf "$WORK/syft"
 	_dur=$((($(date +%s) - _start) * 1000))
 	gzip -c "$WORK/sbom.json" >"$WORK/sbom.json.gz"
 	_q=$(query_for "$_name" "$_dur")
@@ -946,7 +999,10 @@ main() {
 	use_engine "$label" "$trust" "$sock" # the first one is asked for the host's system
 	KIND=${LABWARDEN_KIND:-}
 	if [ -z "$KIND" ]; then
-		if docker_enabled; then KIND=docker; else KIND=vm; fi
+		# Only an engine without a user's name is the host's own: any user can
+		# put a socket in their directory.
+		KIND=vm
+		if docker_enabled && grep -q '^\(-\|podman\) ' "$WORK/engines"; then KIND=docker; fi
 	fi
 	HOST_OS=$(host_os)
 	HOST_IP=$(host_ip)
@@ -988,10 +1044,25 @@ main() {
 		if scan "dir:$p" "$p"; then scanned=$((scanned + 1)); else failed=$((failed + 1)); fi
 	done
 
+	# What the package manager offers says nothing about a container's host.
+	repos=""
+	case " $LABWARDEN_SCAN_PATHS " in *" / "*)
+		if [ -z "$LABWARDEN_IN_CONTAINER" ]; then
+			# In a subshell: "exit" inside must not end the run.
+			if (host_repos) >"$WORK/repos.json" 2>/dev/null; then
+				repos=$(cat "$WORK/repos.json")
+			else
+				log warn "could not read which package versions this host can install; the dashboard shows its package updates as not confirmed"
+			fi
+			rm -rf "$WORK/repos"
+		fi
+		;;
+	esac
+
 	images=""
 	[ ! -f "$WORK/no-jq" ] || event warn "this host runs Podman, but jq is not installed; Podman's containers are not scanned"
 	if docker_enabled; then
-		_listed=1 _count=0 _bytes=0
+		_listed=1 _count=0 _bytes=$(printf '%s' "$repos" | wc -c)
 		_users=$(grep -c ' user ' "$WORK/engines") _until=0
 		while read -r label trust sock <&3; do
 			_share=0
@@ -1003,10 +1074,11 @@ main() {
 			fi
 			use_engine "$label" "$trust" "$sock" "$_share"
 			if docker_inventory >"$WORK/inventory.json" 2>"$WORK/inventory.err"; then
-				_count=$((_count + $(wc -l <"$WORK/images.raw"))) _bytes=$((_bytes + $(cat "$WORK/inventory.json" "$WORK/images.raw" | wc -c)))
-				# More than the dashboard takes: then it would refuse root's list too.
-				# images.raw stands for the target names, which the report also holds.
-				if [ "$trust" = user ] && { [ "$_count" -gt 1000 ] || [ "$_bytes" -gt 500000 ]; }; then
+				_count=$((_count + $(wc -l <"$WORK/images.raw"))) _bytes=$((_bytes + $(wc -c <"$WORK/inventory.json") + $(json_str "$(cat "$WORK/images.raw")" | wc -c)))
+				# More than the dashboard takes (1 MiB): then it would refuse root's
+				# list or the package versions too. images.raw stands for the target
+				# names, which the report also holds.
+				if [ "$trust" = user ] && { [ "$_count" -gt 1000 ] || [ "$_bytes" -gt 950000 ]; }; then
 					event error "could not list the containers of ${DOCKER_HOST}: too many or too long for one report"
 					failed=$((failed + 1))
 					_listed=0
@@ -1034,21 +1106,6 @@ main() {
 		done 3<"$WORK/engines"
 		if [ "$_listed" -eq 1 ]; then images="[$images]"; else images=""; fi
 	fi
-
-	# What the package manager offers says nothing about a container's host.
-	repos=""
-	case " $LABWARDEN_SCAN_PATHS " in *" / "*)
-		if [ -z "$LABWARDEN_IN_CONTAINER" ]; then
-			# In a subshell: "exit" inside must not end the run.
-			if (host_repos) >"$WORK/repos.json" 2>/dev/null; then
-				repos=$(cat "$WORK/repos.json")
-			else
-				log warn "could not read which package versions this host can install; the dashboard shows its package updates as not confirmed"
-			fi
-			rm -rf "$WORK/repos"
-		fi
-		;;
-	esac
 
 	msg="scanned $scanned target(s) in $(($(date +%s) - _t0))s"
 	if [ "$failed" -gt 0 ]; then

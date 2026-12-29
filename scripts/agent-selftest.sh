@@ -349,14 +349,18 @@ unset -f curl sleep docker_api
 
 # Which engines are read. Plain files stand in for sockets, in the /run of this
 # throwaway container.
-eval "$(sed -n '/^docker_socks()/,/^}/p; /^sock_uid()/,/^}/p; /^docker_enabled()/,/^}/p; /^docker_engines()/,/^}/p; /^use_engine()/,/^}/p' agent/labwarden-agent.sh | sed 's/\[ -S /[ -f /')"
+eval "$(sed -n '/^docker_socks()/,/^}/p; /^sock_uid()/,/^}/p; /^path_owner()/,/^}/p; /^docker_enabled()/,/^}/p; /^docker_engines()/,/^}/p; /^use_engine()/,/^}/p' agent/labwarden-agent.sh | sed 's/\[ -S /[ -f /')"
 export LABWARDEN_DOCKER_SOCK='' LABWARDEN_DOCKER_URL='' LABWARDEN_SCAN_DOCKER=auto
 echo 'alice:x:1000:1000::/home/alice:/bin/sh' >>/etc/passwd
 curl() { case "$4$3" in *"${REFUSED:-none}"*) return 7 ;; esac; }
 engines() { docker_engines | tr '\n' ';'; }
 mkdir -p /tmp/nojq && for _c in ls awk readlink sed tr head cut id; do ln -s "$(command -v $_c)" /tmp/nojq/; done
 printf '#!/bin/sh\n' >/tmp/jq && chmod +x /tmp/jq && PATH=$PATH:/tmp # present unless a test says otherwise
-sock() { mkdir -p "${1%/*}" && : >"$1" && chown "$2" "$1"; }
+sock() { # sock <path> <owner>: what is below /run/user/<uid> is that user's
+	mkdir -p "${1%/*}" && : >"$1"
+	case "$1" in /run/user/*) _d=${1#/run/user/} && _d=${_d%%/*} && chown -R "$_d" "/run/user/$_d" ;; esac
+	chown "$2" "$1"
+}
 check "engines: none without a socket" 1 docker_enabled
 check "engines: Docker's socket is the one to report when forced" 0 test "$(engines)" = "- unknown /var/run/docker.sock;"
 sock /run/podman/podman.sock 0
@@ -375,6 +379,7 @@ sock /run/user/1002/podman/podman.sock 0
 mkdir -p /run/user/1003 /run/user/1004/podman
 ln -s /run/user/1000/podman /run/user/1003/podman
 ln -s /run/docker.sock /run/user/1004/podman/podman.sock
+chown -hR 1003 /run/user/1003 && chown -hR 1004 /run/user/1004
 all="- root /var/run/docker.sock;podman root /run/podman/podman.sock;alice user /run/user/1000/podman/podman.sock;uid1001 user /run/user/1001/podman/podman.sock;"
 check "engines: each gets its own label, foreign sockets and links do not count" 0 test "$(engines)" = "$all"
 check "engines: a Podman socket that is switched off does not count" 0 test "$(REFUSED=/1000/ engines)" = "- root /var/run/docker.sock;podman root /run/podman/podman.sock;uid1001 user /run/user/1001/podman/podman.sock;"
@@ -399,6 +404,39 @@ rm -f /run/docker.sock
 check "engines: without jq Podman alone turns nothing on" 1 eval 'PATH=/tmp/nojq docker_enabled'
 sock /run/docker.sock 1000
 check "engines: a rootless Docker at Docker's path keeps its names" 0 test "$(engines)" = "- user /var/run/docker.sock;podman root /run/podman/podman.sock;alice user /run/user/1000/podman/podman.sock;uid1001 user /run/user/1001/podman/podman.sock;"
+# The name of a directory must not pass for the paths already seen.
+own="alice user /run/user/1000/podman/podman.sock;"
+trap_dir="/tmp/a /run/user/1001/podman/podman.sock /run/podman/podman.sock "
+mkdir -p "$trap_dir" && : >"$trap_dir/podman.sock" && chown 1000 "$trap_dir/podman.sock"
+rm -r /run/user/1000/podman && ln -s "$trap_dir" /run/user/1000/podman && chown -h 1000 /run/user/1000/podman
+sock /run/docker.sock 0
+check "engines: a user cannot hide another one's socket" 0 test "$(engines)" = "$(echo "$all" | sed "s|$own||")"
+# Docker's path links into a user's directory, who puts something else there.
+rm /run/docker.sock && ln -s /run/user/1000/docker.sock /run/docker.sock
+rm /run/user/1000/podman && sock /run/user/1000/podman/podman.sock 1000 && sock /run/user/1000/docker.sock 1000
+linked="- user /var/run/docker.sock;podman root /run/podman/podman.sock;${own}uid1001 user /run/user/1001/podman/podman.sock;"
+check "engines: Docker's path that links to a user's socket is the user's" 0 test "$(engines)" = "$linked"
+sock /run/root.sock 0
+for _to in /run/root.sock /run/podman/podman.sock /run/user/1001/podman/podman.sock; do
+	ln -sf "$_to" /run/user/1000/docker.sock
+	check "engines: it stays the user's as a link to $_to, and hides nothing" 0 test "$(engines)" = "$linked"
+done
+ln -sf /run/user/1000/podman/podman.sock /run/user/1000/docker.sock
+check "engines: a user's socket under two paths counts once" 0 test "$(engines)" = "- user /var/run/docker.sock;podman root /run/podman/podman.sock;uid1001 user /run/user/1001/podman/podman.sock;"
+rm -r /run/docker.sock /run/root.sock /run/user/1000/docker.sock "/tmp/a "
+mkdir -p /srv/home/alice /srv/open && : >/srv/open/d.sock && chown 1000 /srv/home/alice && chmod 777 /srv/open
+ln -s /run/podman/podman.sock /srv/home/alice/d.sock
+ln -s ../home/alice/../../../run/podman/podman.sock /srv/open/up.sock
+ln -s loop.sock /srv/loop.sock
+check "path_owner: a root-owned socket through a user's directory is the user's" 0 test "$(path_owner /srv/home/alice/d.sock)" = 1000
+check "path_owner: a directory everyone can write to is nobody's" 0 test "$(path_owner /srv/open/d.sock)" = 65534
+check "path_owner: so is it behind a link" 0 test "$(ln -s /srv/open/d.sock /srv/l.sock && path_owner /srv/l.sock)" = 65534
+chmod 755 /srv/open
+check "path_owner: relative links are followed" 0 test "$(path_owner /srv/open/up.sock)" = 1000
+check "path_owner: root's own" 0 test "$(path_owner /srv/open/d.sock)" = 0
+check "path_owner: nothing there" 0 test "$(path_owner /srv/none/d.sock)" = ""
+check "path_owner: a link to itself" 0 test "$(path_owner /srv/loop.sock)" = ""
+rm -r /srv/home /srv/open /srv/*.sock
 sock /run/docker.sock 0
 LABWARDEN_DOCKER_SOCK=/run/user/1000/podman/podman.sock
 check "engines: one configured socket turns the scans on" 0 docker_enabled
@@ -569,6 +607,9 @@ cat >"$SY/syft" <<EOT
 #!/bin/sh
 [ "\$1" = version ] && exit 0
 echo "\${SYFT_FILE_METADATA_SELECTION:-unset} \${GOGC:-unset} \$(nice)" >"$SY/env"
+echo "\$TMPDIR" >>"$SY/tmpdirs"
+: >"\$TMPDIR/stereoscope-left"
+ls "\$TMPDIR" | wc -l >>"$SY/left"
 echo '{}'
 EOT
 chmod +x "$SY/syft"
@@ -597,7 +638,7 @@ check "an unreachable engine sends no container list" 1 grep -q '"images"' "$SY/
 # Whole runs with two engines, root's and a user's: files stand in for sockets.
 sed 's/\[ -S /[ -f /' agent/labwarden-agent.sh >"$SY/agent"
 mkdir -p /run/user/1000/podman && : >/run/docker.sock && : >/run/user/1000/podman/podman.sock
-chown 1000 /run/user/1000/podman/podman.sock
+chown -R 1000 /run/user/1000
 cat >"$SY/curl" <<EOT
 #!/bin/sh
 out=/dev/stdout sock='' url='' body=''
@@ -627,19 +668,39 @@ rm -f "$SY/jq"
 run_agent() { # run_agent [PATH]
 	rm -f "$SY/last-run"
 	PATH="$SY:${1:-/opt/jq:$PATH}" TMPDIR="$SY/tmp" SYFT="$SY/syft" LABWARDEN_STATE="$SY/state" LABWARDEN_URL=http://127.0.0.1:9 \
-		LABWARDEN_HOST=h LABWARDEN_SCAN_PATHS='' sh "${AGENT:-$SY/agent}" >"$SY/log" 2>&1
+		LABWARDEN_HOST=h LABWARDEN_IN_CONTAINER='' LABWARDEN_SCAN_PATHS="${PATHS:-}" sh "${AGENT:-$SY/agent}" >"$SY/log" 2>&1
 }
 echo 1 >"$SY/n"
 run_agent
 check "a run reports the containers of both engines" 0 grep -q '"status":"ok".*"targets":\["web:aa","web:bb (alice)"\],"images":\[{"container":"c1",.*{"container":"alice/c1"' "$SY/last-run"
+check "a run is of the kind docker with root's engine" 0 grep -q '"kind":"docker"' "$SY/last-run"
+check "syft unpacks in the agent's own directory" 1 grep -qv "/labwarden\.[^/]*/syft$" "$SY/tmpdirs"
+check "what a scan leaves there does not pile up" 0 test "$(sort -u "$SY/left")" -eq 1
+rm /run/docker.sock
+run_agent
+check "a user's engine does not change the kind of the host" 0 grep -q '"kind":"vm".*"status":"ok".*"alice/c1"' "$SY/last-run"
+: >/run/docker.sock && chown 1000 /run/docker.sock
+run_agent
+check "a rootless Docker at Docker's path does" 0 grep -q '"kind":"docker"' "$SY/last-run"
+chown 0 /run/docker.sock
 echo 201 >"$SY/n"
 run_agent
 check "a user with too many containers fails the run" 0 grep -q '"status":"error"' "$SY/last-run"
 check "a user with too many containers does not stop root's scan" 0 grep -q 'uploaded web:aa' "$SY/log"
 echo 150 >"$SY/n"
-sed 's/-gt 500000/-gt 15500/' "$SY/agent" >"$SY/agent.small" # the lists alone take about 14000 bytes
-AGENT="$SY/agent.small" run_agent
+small() { sed "s/-gt 950000/-gt $1/" "$SY/agent" >"$SY/agent.small"; } # the lists alone take about 14000 bytes
+small 15500 && AGENT="$SY/agent.small" run_agent
 check "the names of a user's images count towards the size of the report" 0 grep -q 'too many or too long' "$SY/log"
+small 30000 && AGENT="$SY/agent.small" run_agent
+check "a report with room for them holds them" 0 grep -q '"status":"ok"' "$SY/last-run"
+sed -i '$d' "$SY/agent.small" # main "$@": first replace a function
+cat >>"$SY/agent.small" <<'EOT'
+host_repos() { awk 'BEGIN { printf "{\"age\":1,\"packages\":["; for (i = 0; i < 500; i++) printf "%s{\"name\":\"p%d\",\"version\":\"1.000000\"}", (i ? "," : ""), i; print "]}" }'; }
+main "$@"
+EOT
+PATHS=/ AGENT="$SY/agent.small" run_agent
+check "the host's packages take up room before a user's containers do" 0 grep -q 'too many or too long' "$SY/log"
+check "the host's packages are reported all the same" 0 grep -q '"repos":{"age":1' "$SY/last-run"
 echo 1 >"$SY/n"
 sed -i 's/USER_ENGINES_SEC=.*/USER_ENGINES_SEC=0/' "$SY/agent"
 run_agent
