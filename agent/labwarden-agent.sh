@@ -704,7 +704,8 @@ docker_api() {
 		if [ "$ENGINE_TRUST" = user ]; then
 			_left=$(engine_time)
 			[ "$_left" -gt 0 ] || return $_arc
-			[ "$_left" -ge "$_time" ] || set -- "$@" --max-time "$_left"
+			[ "$_left" -ge "$_time" ] || _time=$_left # docker_curl's limit too
+			set -- "$@" --max-time "$_time"
 		fi
 		_arc=0
 		docker_curl "$@" >"${_out:-$WORK/answer}" || _arc=$? # drops what came before the reset

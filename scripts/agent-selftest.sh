@@ -325,6 +325,12 @@ check "docker_api asks a dropped user engine again" 0 test "$(DROPS=1 DROP_RC=52
 engine_time() { [ -s "$CALLS" ] && echo 0 || echo 30; } # the first request used up the time
 check "docker_api does not ask again after the user's time" 1 eval 'DROPS=1 DROP_RC=52 user_try /info'
 check "docker_api: there was one request" 0 test "$(wc -l <"$CALLS")" -eq 1
+# A user can stop curl, so what ends it from outside has to follow the time left.
+engine_time() { [ -s "$CALLS" ] && echo 5 || echo 900; }
+as_user() { echo "$2" >>"$WORK/limits" && shift 2 && "$@"; }
+DROPS=1 DROP_RC=52 user_try /images/a/get >/dev/null
+check "docker_api ends a second request with the user's time" 0 test "$(tr '\n' ' ' <"$WORK/limits")" = "910 15 "
+eval "$(sed -n '/^as_user()/,/^}/p' agent/labwarden-agent.sh)"
 eval "$(sed -n '/^engine_time()/,/^}/p' agent/labwarden-agent.sh)"
 ENGINE_DEADLINE=$((now - 1))
 check "docker_api asks nothing once the user's time is up" 1 user_try /info
