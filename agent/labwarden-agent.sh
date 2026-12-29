@@ -80,6 +80,8 @@ SYFT_GOGC=${GOGC:-50}
 USER_ENGINES_SEC=3600
 # What a user's image may take on disk, once as exported and once as unpacked.
 USER_IMAGE_KB=20971520 # 20 GiB
+USER_IMAGE_SEC=900     # to export it, and again to scan it
+USER_SCAN_KB=4194304   # 4 GiB of memory
 # The dashboard takes 1000 containers and 1 MiB per report. Users' engines share
 # what root's containers and the package versions leave of it.
 REPORT_CONTAINERS=1000
@@ -436,7 +438,7 @@ run_status() {
 # Podman's (often what docker.sock links to, then listed once) and Podman's of
 # every user. A user owns /run/user/<uid>, so only a socket of that same user
 # counts there, not a link to someone else's. Podman is only read with jq; what
-# is left out for want of it leaves $WORK/no-jq.
+# is left out for want of it leaves $WORK/no-jq, for want of setpriv $WORK/no-setpriv.
 docker_socks() {
 	if [ -n "$LABWARDEN_DOCKER_SOCK" ]; then
 		printf '%s\n' "$LABWARDEN_DOCKER_SOCK" | tr -s ' ' '\n' | sed '/^$/d'
@@ -456,7 +458,8 @@ docker_socks() {
 		# skipped. Nor by a name that reads like more than one path.
 		_real=$(readlink -f "$_s")
 		case "$_real" in *[[:space:]]*) continue ;; esac
-		_real="$(path_owner "$_s"):$_real"
+		_owner=$(path_owner "$_s")
+		_real="$_owner:$_real"
 		case "$_seen" in *"
 $_real
 "*) continue ;; esac
@@ -465,8 +468,18 @@ $_real
 		# Switching podman.socket off leaves its file behind. systemd listens on
 		# it, so a refused connection (7) is not an engine that is restarting.
 		case "$_real" in */podman.sock)
+			case "$_owner" in
+			"" | 0) _as="" ;;
+			*)
+				can_be_user || {
+					: >"$WORK/no-setpriv"
+					continue
+				}
+				_as="as_user $_owner 20"
+				;;
+			esac
 			_rc=0
-			curl -s --unix-socket "$_s" --max-time 10 -o /dev/null http://localhost/_ping || _rc=$?
+			$_as curl -s --unix-socket "$_s" --max-time 10 http://localhost/_ping >/dev/null || _rc=$?
 			[ "$_rc" -ne 7 ] || continue
 			;;
 		esac
@@ -479,6 +492,38 @@ $_real
 		esac
 		printf '%s\n' "$_s"
 	done
+}
+
+# can_be_user: whether as_user works here. BusyBox has a setpriv that cannot.
+# An agent that is not root has no rights to give up. One in a container has not
+# been given the right to, and only reaches the sockets mounted into it.
+can_be_user() {
+	[ -n "$LABWARDEN_IN_CONTAINER" ] || [ "$(id -u)" != 0 ] ||
+		setpriv --euid=65534 --egid=65534 --clear-groups true 2>/dev/null
+}
+
+# as_user <uid> <seconds> <command...>: run it with no more access than that
+# user has. Their socket can turn into a link to anything at any moment, which
+# would lead root to sockets the user cannot open. The real user stays root:
+# the user cannot trace the process or read its environment, which can hold
+# tokens, but can stop it, so timeout has to end it from outside.
+as_user() {
+	_uid=$1 _secs=$2
+	shift 2
+	case "$_uid" in "" | 0) return 1 ;; esac
+	if [ -n "$LABWARDEN_IN_CONTAINER" ] || [ "$(id -u)" != 0 ]; then
+		"$@"
+		return
+	fi
+	_name=$(user_name "$_uid")
+	_gids=""
+	[ -z "$_name" ] || _gids=$(id -G "$_name" 2>/dev/null | tr ' ' ',') # the primary one comes first
+	_gids=${_gids:-$_uid}
+	timeout -k 5 "$_secs" setpriv --euid="$_uid" --egid="${_gids%%,*}" --groups="$_gids" "$@"
+}
+
+user_name() { # user_name <uid>: nothing when it has none
+	{ getent passwd "$1" 2>/dev/null || awk -F: -v u="$1" '$3 == u' /etc/passwd; } | head -n1 | cut -d: -f1
 }
 
 sock_uid() { # sock_uid <socket>: who owns it
@@ -543,16 +588,13 @@ path_owner() {
 	echo 0
 }
 
-docker_enabled() {
+docker_enabled() { # once $WORK/engines has the engines this run found
 	case "$LABWARDEN_SCAN_DOCKER" in
 	true) return 0 ;;
 	false) return 1 ;;
 	esac
 	[ -n "$LABWARDEN_DOCKER_URL" ] && return 0
-	docker_socks | {
-		while read -r _s; do [ -S "$_s" ] && exit 0; done
-		exit 1
-	}
+	grep -qv ' unknown ' "$WORK/engines"
 }
 
 # docker_engines: "<label> <trust> <socket>" per engine. Two engines can run
@@ -584,7 +626,7 @@ docker_engines() {
 			;;
 		*)
 			_trust=user
-			_l=$({ getent passwd "$_u" 2>/dev/null || awk -F: -v u="$_u" '$3 == u' /etc/passwd; } | head -n1 | cut -d: -f1)
+			_l=$(user_name "$_u")
 			case "$_l" in "" | -* | *[!A-Za-z0-9._-]*) _l="uid$_u" ;; esac
 			case "$_only$_s$_labels" in 1* | "/var/run/docker.sock ") _l=- ;; esac
 			;;
@@ -603,7 +645,8 @@ docker_engines() {
 # Syft's docker: source and the docker CLI reach it through DOCKER_HOST.
 use_engine() {
 	ENGINE_DEADLINE=$(($(date +%s) + ${4:-60}))
-	ENGINE_LABEL=${1#-} ENGINE_TRUST=$2 ENGINE_SOCK=$3
+	ENGINE_LABEL=${1#-} ENGINE_TRUST=$2 ENGINE_SOCK=$3 ENGINE_UID=""
+	[ "$2" != user ] || ENGINE_UID=$(path_owner "$3")
 	if [ -n "$LABWARDEN_DOCKER_URL" ]; then DOCKER_HOST=$LABWARDEN_DOCKER_URL; else DOCKER_HOST="unix://$ENGINE_SOCK"; fi
 	export DOCKER_HOST
 }
@@ -616,9 +659,19 @@ user_image_kb() { # the same in KiB, less on a disk that would be nearly full th
 	df -Pk "$WORK" 2>/dev/null | awk -v kb="$USER_IMAGE_KB" 'NR == 2 && $4 * 0.9 < kb { kb = int($4 * 0.9) } END { print kb }'
 }
 
-docker_api() { # docker_api <path> [curl args]: Docker Engine API over the socket or the proxy
-	_p=$1
+user_scan_kb() { # the memory Syft may take for a user's image: what leaves the host some
+	awk -v kb="$USER_SCAN_KB" '/^MemAvailable:/ && $2 * 0.75 < kb { kb = int($2 * 0.75) } END { print kb }' /proc/meminfo
+}
+
+# docker_api <path> [-o <file>] [curl args]: Docker Engine API over the socket or
+# the proxy. The shell opens the file: curl may run as a user who cannot.
+docker_api() {
+	_p=$1 _out=""
 	shift
+	if [ "${1:-}" = -o ]; then
+		_out=$2
+		shift 2
+	fi
 	if [ "$ENGINE_TRUST" = unknown ]; then
 		echo "no socket at $ENGINE_SOCK" >&2
 		return 7
@@ -628,8 +681,12 @@ docker_api() { # docker_api <path> [curl args]: Docker Engine API over the socke
 	# --max-filesize, so the shell limits the files (in 512-byte blocks).
 	_blocks=""
 	if [ "$ENGINE_TRUST" = user ]; then
+		if ! can_be_user; then
+			echo "setpriv of util-linux is not installed; without it the agent does not use a user's socket" >&2
+			return 1
+		fi
 		_time=60 _blocks=8192 # 4 MiB
-		case "$_p" in /images/*/get) _time=900 _blocks=$(($(user_image_kb) * 2)) ;; esac
+		case "$_p" in /images/*/get) _time=$USER_IMAGE_SEC _blocks=$(($(user_image_kb) * 2)) ;; esac
 		_left=$(engine_time)
 		if [ "$_left" -le 0 ]; then
 			echo "this user's containers took too long" >&2
@@ -639,7 +696,7 @@ docker_api() { # docker_api <path> [curl args]: Docker Engine API over the socke
 		set -- --max-time "$_time" "$@"
 	fi
 	_arc=0
-	docker_curl "$@" >"$WORK/answer" || _arc=$?
+	docker_curl "$@" >"${_out:-$WORK/answer}" || _arc=$?
 	# Podman's service exits when idle; a request in that moment gets no answer
 	# (52) or a reset (56), and the next one starts it again.
 	case $_arc in 52 | 56)
@@ -650,10 +707,10 @@ docker_api() { # docker_api <path> [curl args]: Docker Engine API over the socke
 			[ "$_left" -ge "$_time" ] || set -- "$@" --max-time "$_left"
 		fi
 		_arc=0
-		docker_curl "$@" >"$WORK/answer" || _arc=$? # drops what came before the reset
+		docker_curl "$@" >"${_out:-$WORK/answer}" || _arc=$? # drops what came before the reset
 		;;
 	esac
-	cat "$WORK/answer"
+	[ -n "$_out" ] || cat "$WORK/answer"
 	return $_arc
 }
 
@@ -666,7 +723,9 @@ docker_curl() { # docker_curl [curl args]: one request for $_p, files up to $_bl
 		if [ -n "$LABWARDEN_DOCKER_URL" ]; then
 			curl -fsS --globoff --proto =http "$@" "http://${LABWARDEN_DOCKER_URL#tcp://}$_p"
 		else
-			curl -fsS --globoff --unix-socket "$ENGINE_SOCK" "$@" "http://localhost$_p"
+			_as=""
+			[ "$ENGINE_TRUST" != user ] || _as="as_user ${ENGINE_UID:-0} $((_time + 10))"
+			$_as curl -fsS --globoff --unix-socket "$ENGINE_SOCK" "$@" "http://localhost$_p"
 		fi
 	)
 }
@@ -708,12 +767,13 @@ docker_inventory() {
 			}
 			# Config.Image from the inspect, not the list: the list shows an
 			# image ID once the tag has moved on to a newer image.
-			_code=$(docker_api "/containers/$_c/json" -o "$WORK/ci.json" -w '%{http_code}' 2>/dev/null) || {
-				case "$_code" in *404) ;; *) _bad=1 ;; esac # 404: it was removed since the list was made
+			docker_api "/containers/$_c/json" -o "$WORK/ci.json" 2>"$WORK/ci.err" || {
+				grep -q 'error: 404' "$WORK/ci.err" || _bad=1 # 404: it was removed since the list was made
 				continue
 			}
-			# Only printable characters: a line is one record.
-			_line=$(jq -nr 'input | [.Image, .Config.Image] | map(. // "" | explode | map(select(. > 32 and . < 127)) | .[0:512] | implode) | join(" ")' "$WORK/ci.json") || {
+			# Only printable characters: a line is one record. Cut first: exploding
+			# megabytes takes a lot of memory.
+			_line=$(jq -nr 'input | [.Image, .Config.Image] | map(. // "" | .[0:4096] | explode | map(select(. > 32 and . < 127)) | .[0:512] | implode) | join(" ")' "$WORK/ci.json") || {
 				_bad=1
 				continue
 			}
@@ -943,15 +1003,23 @@ lower_cmd() {
 	return 0
 }
 
-# watch_unpacked <KiB>: stops the Syft whose pid is in $WORK/syft.pid once what it
-# unpacked takes more. A small archive can unpack to any size.
-watch_unpacked() {
+# watch_scan <disk KiB> <memory KiB>: stops the Syft whose pid is in
+# $WORK/syft.pid once what it wrote or its memory takes more, and says so in
+# $WORK/too-big. A small archive can unpack to any size and list any number of
+# packages.
+watch_scan() {
 	while sleep 1 && kill -0 "$$" 2>/dev/null; do
-		[ "$(du -sk "$WORK/syft" 2>/dev/null | awk '{ print $1 }')" -gt "$1" ] 2>/dev/null || continue
-		: >"$WORK/too-big"
 		_pid=$(cat "$WORK/syft.pid")
+		if [ "$(du -sk "$WORK/syft" | awk '{ print $1 }')" -gt "$1" ]; then
+			_why="$(($1 / 1024)) MiB of disk space"
+		elif [ "$(awk '/^Vm(RSS|Swap):/ { n += $2 } END { print n + 0 }' "/proc/$_pid/status")" -gt "$2" ]; then
+			_why="$(($2 / 1024)) MiB of memory"
+		else
+			continue
+		fi
+		echo "this user's image needs more than $_why to scan" >"$WORK/too-big"
 		kill "$_pid"
-		sleep 12 # timeout itself kills after 10
+		sleep 10
 		kill -9 "$_pid"
 		return
 	done
@@ -969,24 +1037,25 @@ scan() {
 	case "$_src" in docker-archive:*)
 		if [ "$ENGINE_TRUST" = user ]; then
 			_left=$(engine_time)
+			[ "$_left" -le "$USER_IMAGE_SEC" ] || _left=$USER_IMAGE_SEC
 			[ "$_left" -gt 0 ] || _left=1 # 0 would be no limit
 			_limit="timeout -k 10 $_left"
 		fi
 		;;
 	esac
 	case "$_src" in dir:*) for e in $LABWARDEN_EXCLUDES; do _excl="$_excl --exclude $e"; done ;; esac
-	# In a directory of its own: a scan that is killed leaves unpacked layers.
+	# In a directory of its own, with the SBOM: a scan that is killed leaves
+	# unpacked layers, and watch_scan has to see all that Syft writes.
 	mkdir -p "$WORK/syft"
-	rm -f "$WORK/too-big"
+	rm -f "$WORK/too-big" "$WORK/syft.pid"
 	if [ -n "$_limit" ]; then
-		_kb=$(user_image_kb)
-		watch_unpacked "$_kb" >/dev/null 2>&1 &
+		watch_scan "$(user_image_kb)" "$(user_scan_kb)" >/dev/null 2>&1 &
 		_watch=$!
 	fi
 	_rc=0
 	# shellcheck disable=SC2086,SC2016 # $$ is that of the shell that becomes Syft
-	GOGC=$SYFT_GOGC TMPDIR="$WORK/syft" sh -c 'echo $$ >"$0" && exec "$@"' "$WORK/syft.pid" \
-		$_limit $LOWER "$SYFT" scan "$_src" -o syft-json -q $_excl >"$WORK/sbom.json" 2>"$WORK/syft.err" || _rc=$?
+	GOGC=$SYFT_GOGC TMPDIR="$WORK/syft" $_limit sh -c 'echo $$ >"$0" && exec "$@"' "$WORK/syft.pid" \
+		$LOWER "$SYFT" scan "$_src" -o syft-json -q $_excl >"$WORK/syft/sbom.json" 2>"$WORK/syft.err" || _rc=$?
 	if [ -n "$_watch" ]; then
 		kill "$_watch" 2>/dev/null
 		wait "$_watch" 2>/dev/null
@@ -994,15 +1063,18 @@ scan() {
 	if [ "$_rc" -ne 0 ]; then
 		set +f
 		rm -rf "$WORK/syft"
-		[ ! -f "$WORK/too-big" ] || echo "this user's image unpacks to more than $((_kb / 1024)) MiB" >"$WORK/syft.err"
-		[ -z "$_limit" ] || [ "$(engine_time)" -gt 0 ] || echo "this user's containers took too long" >>"$WORK/syft.err"
+		if [ -f "$WORK/too-big" ]; then
+			cat "$WORK/too-big" >"$WORK/syft.err"
+		elif [ -n "$_limit" ] && [ $(($(date +%s) - _start)) -ge "$_left" ]; then
+			echo "this user's image took too long" >>"$WORK/syft.err"
+		fi
 		event error "syft failed on $_name: $(tail -c 800 "$WORK/syft.err")"
 		return 1
 	fi
 	set +f
-	rm -rf "$WORK/syft"
 	_dur=$((($(date +%s) - _start) * 1000))
-	gzip -c "$WORK/sbom.json" >"$WORK/sbom.json.gz"
+	gzip -c "$WORK/syft/sbom.json" >"$WORK/sbom.json.gz"
+	rm -rf "$WORK/syft"
 	_q=$(query_for "$_name" "$_dur")
 	if upload "$WORK/sbom.json.gz" "$_q" 2>"$WORK/curl.err"; then
 		log info "uploaded $_name: $(printable "$WORK/resp.json")"
@@ -1109,6 +1181,7 @@ main() {
 	esac
 
 	images=""
+	[ ! -f "$WORK/no-setpriv" ] || event warn "this host runs a user's Podman, but setpriv of util-linux is not installed; users' containers are not scanned"
 	[ ! -f "$WORK/no-jq" ] || event warn "this host runs Podman, but jq is not installed; Podman's containers are not scanned"
 	if docker_enabled; then
 		_listed=1 _count=0 _bytes=$(printf '%s' "$repos" | wc -c)
@@ -1166,7 +1239,7 @@ main() {
 		log error "$msg"
 		exit 1
 	fi
-	run_status ok "$msg" "[${targets%,}]" "$images" "$repos" || log error "could not report run status"
+	run_status ok "$msg" "[${targets%,}]" "$images" "$repos" || { log error "the dashboard did not take the report of this run" && exit 1; }
 	log info "$msg"
 }
 

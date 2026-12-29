@@ -142,7 +142,7 @@ Docker doesn't tell the agent the host's address. To show it, set `LABWARDEN_IP`
 
 ## Rootless Docker
 
-A Docker that runs without root belongs to a user, so the agent treats it like [a user's Podman](agent-podman.md#security): it scans up to 200 running containers and takes up to one hour per run. With more, the run fails. Limit the containers with `LABWARDEN_DOCKER_LABEL` then. The limits don't apply through a socket proxy. Agents up to 0.7.3 had no such limits.
+A Docker that runs without root belongs to a user, so the agent treats it like [a user's Podman](agent-podman.md#security): it scans up to 200 running containers and takes up to one hour per run. With more, the run fails. Limit the containers with `LABWARDEN_DOCKER_LABEL` then. The Linux agent also needs `jq` and `setpriv` from util-linux for it (on Alpine: `apk add jq setpriv`). None of this applies through a socket proxy. Agents up to 0.7.3 had no such limits.
 
 ## Secure setup checklist
 

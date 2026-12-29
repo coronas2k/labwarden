@@ -232,8 +232,8 @@ docker_api() {
 	/containers/c1/json) ctr c1 sha256:aa nginx:1.27 >"$3" ;;
 	/containers/c2/json) ctr c2 sha256:aa nginx:1.27 >"$3" ;;
 	/containers/c3/json) ctr c3 sha256:bb old:1 >"$3" ;;
-	/containers/c4/json) printf 404 && return 22 ;; # stopped since it was listed
-	/containers/c5/json) printf 500 && return 22 ;;
+	/containers/c4/json) echo "curl: (22) The requested URL returned error: 404" >&2 && return 22 ;; # stopped since it was listed
+	/containers/c5/json) echo "curl: (22) The requested URL returned error: 500" >&2 && return 22 ;;
 	/containers/c6/json) ctr c6 sha256: '' >"$3" ;; # a pod's infra container
 	/containers/odd/json) cat "$WORK/odd" >"$3" ;;
 	/images/sha256:aa/json) printf '{"RepoDigests":["nginx@sha256:d"],"Created":"2026-03-01T10:00:00Z"}' ;;
@@ -291,7 +291,8 @@ check "docker_inventory (jq) asks nothing about a refused ID" 1 grep -q '[][?{]\
 rm -rf "$WORK"
 
 # docker_api asks again when an idle Podman service drops the request.
-eval "$(sed -n '/^docker_api()/,/^}/p; /^docker_curl()/,/^}/p; /^engine_time()/,/^}/p; /^user_image_kb()/,/^}/p; /^USER_IMAGE_KB=/p' agent/labwarden-agent.sh)"
+eval "$(sed -n '/^docker_api()/,/^}/p; /^docker_curl()/,/^}/p; /^engine_time()/,/^}/p; /^user_image_kb()/,/^}/p; /^user_scan_kb()/,/^}/p; /^USER_[A-Z]*_\(KB\|SEC\)=/p; /^can_be_user()/,/^}/p; /^as_user()/,/^}/p; /^user_name()/,/^}/p' agent/labwarden-agent.sh)"
+export LABWARDEN_IN_CONTAINER=1 ENGINE_UID=1000 # as in a container: as_user has its own tests below
 export LABWARDEN_DOCKER_URL='' ENGINE_SOCK=/run/x.sock ENGINE_TRUST=root ENGINE_DEADLINE=0
 CALLS=$(mktemp)
 WORK=$(mktemp -d)
@@ -304,7 +305,6 @@ curl() {
 api_try() { : >"$CALLS" && docker_api /info; } # DROPS=<n> DROP_RC=<curl exit code> api_try
 check "docker_api asks again after a dropped request" 0 test "$(DROPS=1 DROP_RC=56 api_try)" = answer
 check "docker_api drops what a broken answer had sent" 0 test "$(PARTIAL='[{"Id"' DROPS=1 DROP_RC=56 api_try)" = answer
-check "docker_api keeps the status code of a refused request" 0 test "$(PARTIAL=404 DROPS=1 DROP_RC=22 api_try)" = 404
 check "docker_api asks again after an empty reply" 0 test "$(DROPS=1 DROP_RC=52 api_try)" = answer
 check "docker_api gives up after the second drop" 1 eval 'DROPS=2 DROP_RC=52 api_try'
 check "docker_api does not repeat a refused request" 1 eval 'DROPS=1 DROP_RC=22 api_try'
@@ -332,10 +332,6 @@ check "docker_api: no request was made" 0 test ! -s "$CALLS"
 ENGINE_DEADLINE=$((now + 3600))
 # An answer without a length: curl before 8.4 does not hold it to --max-filesize.
 curl() {
-	while [ $# -gt 1 ]; do
-		[ "$1" != -o ] || { head -c 6000000 /dev/zero >"$2"; return; }
-		shift
-	done
 	head -c 6000000 /dev/zero 2>/dev/null
 }
 check "docker_api cuts off a user's endless answer" 1 user_try /info
@@ -346,34 +342,78 @@ check "docker_api lets a user's image be larger" 0 user_try /images/a/get -o "$W
 df() { printf 'Filesystem 1024-blocks Used Available Capacity Mounted on\n/dev/x 9 9 %s 9%% /\n' "$FREE"; }
 check "a user's image may be 20 GiB" 0 test "$(FREE=99999999999 user_image_kb)" -eq 20971520
 check "but leaves a tenth of the free space" 0 test "$(FREE=1000 user_image_kb)" -eq 900
+check "a scan may take 4 GiB of memory, or less where that is not free" 0 sh -c "[ $(user_scan_kb) -gt 0 ] && [ $(user_scan_kb) -le 4194304 ] && [ $(USER_SCAN_KB=1 user_scan_kb) -eq 1 ]"
 check "docker_api cuts off an image that would fill the disk" 1 eval 'FREE=5000 user_try /images/a/get -o "$WORK/out"'
 unset -f df
 check "docker_api does not limit root's" 0 docker_api /info
 rm -rf "$CALLS" "$WORK"
-unset -f curl sleep docker_api
+unset -f curl sleep
+
+# as_user: the rights of the user and nothing of root's within their reach.
+WORK=$(mktemp -d) && chmod 755 "$WORK"
+echo secret >"$WORK/root-only" && chmod 600 "$WORK/root-only"
+if setpriv --euid=1000 --egid=1000 --clear-groups true 2>/dev/null; then
+	LABWARDEN_IN_CONTAINER=''
+	groupadd -g 1500 shared && useradd -u 1600 -g 100 -G shared bob
+	check "as_user is possible with the setpriv of util-linux" 0 can_be_user
+	check "as_user reads what root can read as root only" 0 test "$(cat "$WORK/root-only")" = secret
+	check "as_user cannot read root's file" 1 as_user 1000 5 cat "$WORK/root-only"
+	check "as_user has the user's groups, not root's" 0 test "$(as_user 1600 5 grep -E '^(Uid|Gid|Groups|CapEff)' /proc/self/status | tr -s ' \t\n' ' ')" = "Uid: 0 1600 1600 1600 Gid: 0 100 100 100 Groups: 100 1500 CapEff: 0000000000000000 "
+	check "as_user knows a user without a name" 0 test "$(as_user 1700 5 grep Groups /proc/self/status | tr -d ' \t')" = Groups:1700
+	check "as_user never stands for root" 1 as_user 0 5 true
+	check "as_user never stands for nobody known" 1 as_user '' 5 true
+	as_user 1000 60 sleep 47 &
+	_n=0
+	while _p=$(pgrep -x sleep 2>/dev/null || grep -ls '^Name:.sleep$' /proc/[0-9]*/status | cut -d/ -f3) && [ -z "$_p" ] && [ $_n -lt 50 ]; do sleep 0.1 && _n=$((_n + 1)); done
+	check "a user cannot read the environment of what runs for them" 1 setpriv --reuid=1000 --regid=1000 --clear-groups cat "/proc/$_p/environ"
+	kill $! "$_p" 2>/dev/null
+	wait $! 2>/dev/null
+	# The user stops the process: it has to end all the same.
+	_t=$(date +%s)
+	check "a process the user has stopped does not hold up the run" 1 as_user 1000 2 sh -c 'kill -STOP $$'
+	check "it ended in time" 0 test $(($(date +%s) - _t)) -lt 15
+	userdel bob && groupdel shared
+	LABWARDEN_IN_CONTAINER=1
+else
+	check "as_user is not possible with BusyBox's setpriv" 1 eval 'LABWARDEN_IN_CONTAINER="" can_be_user'
+	check "docker_api does not read a user's socket as root instead" 1 eval 'LABWARDEN_IN_CONTAINER="" ENGINE_TRUST=user docker_api /info 2>"$WORK/err"'
+	check "it says what is missing" 0 grep -q setpriv "$WORK/err"
+fi
+# setpriv fails without them; no test here runs under systemd.
+check "install.sh: the unit lets the agent take on a user's rights" 0 eval 'grep -q "^CapabilityBoundingSet=.*CAP_SETUID CAP_SETGID" agent/install.sh && grep -q "^SystemCallFilter=@setuid capset" agent/install.sh'
+check "in a container the command runs as it is" 0 test "$(as_user 1000 5 echo hi)" = hi
+rm -rf "$WORK"
+unset -f docker_api
 
 # Which engines are read. Plain files stand in for sockets, in the /run of this
 # throwaway container.
 eval "$(sed -n '/^docker_socks()/,/^}/p; /^sock_uid()/,/^}/p; /^path_owner()/,/^}/p; /^docker_enabled()/,/^}/p; /^docker_engines()/,/^}/p; /^use_engine()/,/^}/p' agent/labwarden-agent.sh | sed 's/\[ -S /[ -f /')"
+WORK=$(mktemp -d)
+enabled() { docker_engines >"$WORK/engines" && docker_enabled; } # as main does
 export LABWARDEN_DOCKER_SOCK='' LABWARDEN_DOCKER_URL='' LABWARDEN_SCAN_DOCKER=auto
 echo 'alice:x:1000:1000::/home/alice:/bin/sh' >>/etc/passwd
 curl() { case "$4$3" in *"${REFUSED:-none}"*) return 7 ;; esac; }
 engines() { docker_engines | tr '\n' ';'; }
-mkdir -p /tmp/nojq && for _c in ls awk readlink sed tr head cut id; do ln -s "$(command -v $_c)" /tmp/nojq/; done
+mkdir -p /tmp/nojq && for _c in ls awk readlink sed tr head cut id grep; do ln -s "$(command -v $_c)" /tmp/nojq/; done
 printf '#!/bin/sh\n' >/tmp/jq && chmod +x /tmp/jq && PATH=$PATH:/tmp # present unless a test says otherwise
 sock() { # sock <path> <owner>: what is below /run/user/<uid> is that user's
 	mkdir -p "${1%/*}" && : >"$1"
 	case "$1" in /run/user/*) _d=${1#/run/user/} && _d=${_d%%/*} && chown -R "$_d" "/run/user/$_d" ;; esac
 	chown "$2" "$1"
 }
-check "engines: none without a socket" 1 docker_enabled
+check "engines: none without a socket" 1 enabled
 check "engines: Docker's socket is the one to report when forced" 0 test "$(engines)" = "- unknown /var/run/docker.sock;"
 sock /run/podman/podman.sock 0
 check "engines: Podman alone gets no label" 0 test "$(engines)" = "- root /run/podman/podman.sock;"
-check "engines: Podman's socket is enough" 0 docker_enabled
+check "engines: Podman's socket is enough" 0 enabled
 eval "$(sed -n '/^needs_jq()/,/^}/p' agent/install.sh | sed 's/! -S /! -f /')"
 check "install.sh: Podman without jq is worth a warning" 0 eval 'PATH=/nonexistent needs_jq'
 check "install.sh: no Podman, no warning" 1 eval 'PATH=/nonexistent needs_jq /none'
+eval "$(sed -n '/^needs_setpriv()/,/^}/p' agent/install.sh | sed 's/! -S /! -f /')"
+check "install.sh: only root's Podman needs no setpriv" 1 eval 'PATH=/nonexistent needs_setpriv'
+sock /run/user/1000/podman/podman.sock 1000
+check "install.sh: a user's Podman without setpriv is worth a warning" 0 eval 'PATH=/nonexistent needs_setpriv'
+rm -r /run/user
 ln -s /run/podman/podman.sock /run/docker.sock
 check "engines: docker.sock linking to Podman counts once" 0 test "$(engines)" = "- root /var/run/docker.sock;"
 rm /run/docker.sock
@@ -402,11 +442,16 @@ check "engines: a user's socket that becomes a link is still the user's" 0 test 
 rm -f /run/user/1000/podman/podman.sock
 sock /run/user/1000/podman/podman.sock 1000
 curl() { :; }
-WORK=$(mktemp -d)
+LABWARDEN_IN_CONTAINER=''
+can_be_user() { false; }
+check "engines: without setpriv only root's are read" 0 test "$(engines)" = "- root /var/run/docker.sock;podman root /run/podman/podman.sock;"
+check "engines: users left out for it are remembered for the warning" 0 test -f "$WORK/no-setpriv"
+can_be_user() { true; }
+LABWARDEN_IN_CONTAINER=1
 check "engines: without jq only Docker's is read" 0 test "$(PATH=/tmp/nojq engines)" = "- root /var/run/docker.sock;"
 check "engines: the sockets left out are remembered for the warning" 0 test -f "$WORK/no-jq"
 rm -f /run/docker.sock
-check "engines: without jq Podman alone turns nothing on" 1 eval 'PATH=/tmp/nojq docker_enabled'
+check "engines: without jq Podman alone turns nothing on" 1 eval 'PATH=/tmp/nojq enabled'
 sock /run/docker.sock 1000
 check "engines: a rootless Docker at Docker's path keeps its names" 0 test "$(engines)" = "- user /var/run/docker.sock;podman root /run/podman/podman.sock;alice user /run/user/1000/podman/podman.sock;uid1001 user /run/user/1001/podman/podman.sock;"
 # The name of a directory must not pass for the paths already seen.
@@ -451,16 +496,17 @@ check "path_owner: a link to itself" 0 test "$(path_owner /srv/loop.sock)" = ""
 rm -r /srv/home /srv/open /srv/*.sock
 sock /run/docker.sock 0
 LABWARDEN_DOCKER_SOCK=/run/user/1000/podman/podman.sock
-check "engines: one configured socket turns the scans on" 0 docker_enabled
+check "engines: one configured socket turns the scans on" 0 enabled
 check "engines: one configured socket needs no label, and no trust comes with that" 0 test "$(engines)" = "- user /run/user/1000/podman/podman.sock;"
 LABWARDEN_DOCKER_SOCK="/run/none.sock /run/podman/podman.sock"
-check "engines: the last configured socket counts too" 0 docker_enabled
+check "engines: the last configured socket counts too" 0 enabled
 LABWARDEN_DOCKER_SOCK="/run/user/1000/podman/podman.sock  /run/podman/podman.sock /run/user/1000/podman/podman.sock"
 check "engines: configured sockets only, unique labels" 0 test "$(engines)" = "alice user /run/user/1000/podman/podman.sock;- root /run/podman/podman.sock;alice-2 user /run/user/1000/podman/podman.sock;"
 LABWARDEN_DOCKER_SOCK=/run/none.sock
-check "engines: a configured socket that does not exist is not enough" 1 docker_enabled
+check "engines: a configured socket that does not exist is not enough" 1 enabled
 check "engines: without an owner there is no trust" 0 test "$(engines)" = "- unknown /run/none.sock;"
 LABWARDEN_DOCKER_URL=tcp://proxy:2375
+check "engines: a proxy turns the scans on" 0 enabled
 check "engines: a proxy replaces all sockets" 0 test "$(engines)" = "- root -;"
 check "engines: Syft reaches the proxy" 0 test "$(use_engine - root - && echo "$DOCKER_HOST")" = tcp://proxy:2375
 LABWARDEN_DOCKER_URL='' LABWARDEN_DOCKER_SOCK=''
@@ -620,9 +666,14 @@ cat >"$SY/syft" <<EOT
 [ "\$1" = version ] && exit 0
 echo "\${SYFT_FILE_METADATA_SELECTION:-unset} \${GOGC:-unset} \$(nice)" >"$SY/env"
 echo "\$TMPDIR" >>"$SY/tmpdirs"
-case "\$*" in *docker-archive:*) [ ! -f "$SY/bomb" ] || { head -c 3000000 /dev/zero >"\$TMPDIR/layer" && exec sleep 40; } ;; esac
+case "\$*" in *docker-archive:*) 
+	[ ! -f "$SY/bomb" ] || { head -c 3000000 /dev/zero >"\$TMPDIR/layer" && exec sleep 40; }
+	[ ! -f "$SY/flood" ] || { head -c 3000000 /dev/zero && exec sleep 40; }
+	[ ! -f "$SY/hog" ] || exec awk 'BEGIN { for (i = 0; i < 300000; i++) a[i] = i "x"; while (1) i++ }' ;;
+esac
+[ ! -f "$SY/late" ] || { : >/run/podman.new && mkdir -p /run/podman && mv /run/podman.new /run/podman/podman.sock; }
 : >"\$TMPDIR/stereoscope-left"
-ls "\$TMPDIR" | wc -l >>"$SY/left"
+ls "\$TMPDIR" | grep -vc "^sbom.json" >>"$SY/left"
 echo '{}'
 EOT
 chmod +x "$SY/syft"
@@ -677,15 +728,20 @@ case "\$url" in
 esac
 EOT
 printf '#!/bin/sh\nshift 3\nexec "$@"\n' >"$SY/timeout" && chmod +x "$SY/timeout"
+# The rights of a user are tested above; here the stubs have to write to $SY.
+printf '#!/bin/sh\necho "$*" >>"%s/setpriv.calls"\nshift 3\nexec "$@"\n' "$SY" >"$SY/setpriv" && chmod +x "$SY/setpriv"
 rm -f "$SY/jq"
 run_agent() { # run_agent [PATH]
 	rm -f "$SY/last-run"
 	PATH="$SY:${1:-/opt/jq:$PATH}" TMPDIR="$SY/tmp" SYFT="$SY/syft" LABWARDEN_STATE="$SY/state" LABWARDEN_URL=http://127.0.0.1:9 \
 		LABWARDEN_HOST=h LABWARDEN_IN_CONTAINER='' LABWARDEN_SCAN_PATHS="${PATHS:-}" sh "${AGENT:-$SY/agent}" >"$SY/log" 2>&1
+	run_rc=$?
 }
 echo 1 >"$SY/n"
 run_agent
 check "a run reports the containers of both engines" 0 grep -q '"status":"ok".*"targets":\["web:aa","web:bb (alice)"\],"images":\[{"container":"c1",.*{"container":"alice/c1"' "$SY/last-run"
+check "a user's engine is read as that user" 0 grep -q -- '--euid=1000 --egid=1000 --groups=1000 curl .*/images/sha256:bb/get' "$SY/setpriv.calls"
+check "root's is not" 1 grep -q 'sha256:aa\|/run/docker.sock' "$SY/setpriv.calls"
 check "a run is of the kind docker with root's engine" 0 grep -q '"kind":"docker"' "$SY/last-run"
 check "syft unpacks in the agent's own directory" 1 grep -qv "/labwarden\.[^/]*/syft$" "$SY/tmpdirs"
 check "what a scan leaves there does not pile up" 0 test "$(sort -u "$SY/left")" -eq 1
@@ -741,11 +797,30 @@ echo 1 >"$SY/n"
 _t=$(date +%s)
 AGENT="$SY/agent.small" run_agent
 check "a user's image that unpacks to too much is stopped" 0 test $(($(date +%s) - _t)) -lt 25
-check "the log says why" 0 grep -q 'syft failed on web:bb (alice).*unpacks to more than' "$SY/log"
+check "the log says why" 0 grep -q 'syft failed on web:bb (alice).*needs more than 0 MiB of disk space' "$SY/log"
 check "the run is an error" 0 grep -q '"status":"error"' "$SY/last-run"
 check "root's image was scanned" 0 grep -q 'uploaded web:aa' "$SY/log"
 check "nothing of it is left" 0 test -z "$(ls "$SY/tmp")"
 rm "$SY/bomb"
+: >"$SY/flood"
+AGENT="$SY/agent.small" run_agent
+check "a user's image with an endless package list is stopped too" 0 grep -q 'syft failed on web:bb (alice).*of disk space' "$SY/log"
+rm "$SY/flood" && : >"$SY/hog" && sed 's/^USER_SCAN_KB=.*/USER_SCAN_KB=10240/' "$SY/agent" >"$SY/agent.small"
+AGENT="$SY/agent.small" run_agent
+check "so is one that takes too much memory" 0 grep -q 'syft failed on web:bb (alice).*needs more than 10 MiB of memory' "$SY/log"
+rm "$SY/hog"
+# A dashboard that refuses the final report.
+sed 's/^\*) printf 202 ;;/*) printf 500 ;;/' "$SY/curl.good" >"$SY/curl"
+run_agent
+check "a report the dashboard does not take makes the agent fail" 0 test "$run_rc" -eq 1
+cat "$SY/curl.good" >"$SY/curl"
+# An engine that appears while the paths are scanned waits for the next run.
+rm -r /run/docker.sock /run/user && : >"$SY/late"
+PATHS=/etc run_agent
+check "an engine that turns up during the run does not fail it" 0 grep -q '"status":"ok"' "$SY/last-run"
+check "and was there" 0 test -f /run/podman/podman.sock
+rm -r "$SY/late" /run/podman && mkdir -p /run/user/1000/podman && : >/run/docker.sock && : >/run/user/1000/podman/podman.sock
+chown -R 1000 /run/user/1000
 sed -i 's/USER_ENGINES_SEC=.*/USER_ENGINES_SEC=0/' "$SY/agent"
 run_agent
 check "a user's engine out of time fails the run" 0 grep -q '"status":"error"' "$SY/last-run"

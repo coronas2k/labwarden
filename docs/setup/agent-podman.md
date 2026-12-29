@@ -37,7 +37,7 @@ It answers `OK`.
 
 ## Linux agent
 
-1. Install `jq` from your distribution. The agent needs it to read Podman.
+1. Install `jq` from your distribution. The agent needs it to read Podman. For users' containers it also needs `setpriv` from util-linux, which most distributions have. On Alpine, run `apk add jq setpriv`.
 2. Turn on the socket of every user whose containers you want scanned, as above.
 3. Install the agent with **Add host → Linux machine**. The [Linux agent guide](agent-linux.md) covers the rest.
 
@@ -98,7 +98,7 @@ The [options of the Docker agent](agent-docker.md#options) apply here too. To up
 
 - **A Podman socket is full control over that Podman**, even when it is mounted read-only. Root's socket is therefore root on the host. A user's socket gives no more than that user already has.
 - **The command turns SELinux separation off for the agent's container** (`label=disable`). SELinux otherwise keeps containers from using a socket of the host. The Linux agent doesn't need this.
-- **Users decide what their Podman answers.** The Linux agent runs as root, so it treats a user's Podman as untrusted: it only uses a socket that belongs to that user and is not a link, and reads images only as an exported file. The same goes for any other socket whose path leads through a user's directory, such as `/var/run/docker.sock` linked to a rootless Docker. An answer may take 60 seconds and 4 MiB, an image 15 minutes. It may take up 20 GiB as exported and the same again as unpacked for the scan, or 90% of the free disk space if that is less. The agent checks the unpacked size every second, so it can go over for a moment. All users together get one hour of a run, after root's containers are done, and share the space for containers in the report equally.
+- **Users decide what their Podman answers.** The Linux agent runs as root, so it treats a user's Podman as untrusted: it only uses a socket that belongs to that user and is not a link, connects to it with that user's rights instead of root's, and reads images only as an exported file. The same goes for any other socket whose path leads through a user's directory, such as `/var/run/docker.sock` linked to a rootless Docker. An answer may take 60 seconds and 4 MiB. An image may take 15 minutes to export and 15 to scan. It may take up 20 GiB as exported and the same again during the scan, or 90% of the free disk space if that is less. The scan may use 4 GiB of memory, or 75% of what is available if that is less. The agent checks a scan every second, so it can go over for a moment. All users together get one hour of a run, after root's containers are done, and share the space for containers in the report equally.
 - **A user can report false things about their own containers.** They can hide or invent containers, which always appear under their name. The Images page has one row per image and tag for all hosts, so an invented container that names an image root also runs can add findings to that row or make its build date older. It can't remove findings.
 - **A user's broken Podman shows up as a failed run.** If a socket answers with an error, takes too long or lists too much, the run reports it and the dashboard keeps the host's last container list, root's part included. Root's images are still scanned. To stop reading that user's Podman, set `LABWARDEN_DOCKER_SOCK` as above.
 
@@ -108,8 +108,9 @@ The [options of the Docker agent](agent-docker.md#options) apply here too. To up
 |---|---|
 | No containers of one user | Turn on their socket and lingering, as above. Without lingering, the socket goes away when they log out. |
 | `jq is not installed` in the log | Install `jq` on the host. Until then the agent leaves out the Podman sockets it finds by itself and scans the rest. A socket set in `LABWARDEN_DOCKER_SOCK` makes the run fail instead. |
-| `took too long` in the log | The users' containers together need more than an hour. Read fewer of them with `LABWARDEN_DOCKER_SOCK` or `LABWARDEN_DOCKER_LABEL`. |
+| `setpriv of util-linux is not installed` in the log | Install it (on Alpine: `apk add setpriv`). Until then the agent leaves out users' Podman sockets and scans the rest. A socket set in `LABWARDEN_DOCKER_SOCK`, or `/var/run/docker.sock` of a rootless Docker, makes the run fail instead. |
+| `took too long` in the log | One image needs more than 15 minutes, or the users' containers together more than an hour. Read fewer of them with `LABWARDEN_DOCKER_SOCK` or `LABWARDEN_DOCKER_LABEL`. |
 | `more than 200 containers` in the log | The agent reads up to 200 running containers per user. Limit them with `LABWARDEN_DOCKER_LABEL`. |
 | `too many or too long for one report` in the log | A report holds up to 1000 containers and about 1 MB. The users share equally what root's containers leave. Limit them with `LABWARDEN_DOCKER_LABEL`. |
-| `unpacks to more than` in the log | A user's image is larger than the limits [above](#security), or the disk is nearly full. |
+| `needs more than … to scan` in the log | A user's image goes over the limits [above](#security), or the host is short of disk space or memory. |
 | Permission denied on the socket, agent in a container | Keep `--security-opt label=disable`, and run the agent as the user who owns the socket. |
