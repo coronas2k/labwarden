@@ -434,6 +434,13 @@ check "path_owner: so is it behind a link" 0 test "$(ln -s /srv/open/d.sock /srv
 chmod 755 /srv/open
 check "path_owner: relative links are followed" 0 test "$(path_owner /srv/open/up.sock)" = 1000
 check "path_owner: root's own" 0 test "$(path_owner /srv/open/d.sock)" = 0
+# A file system the user mounts there can claim that everything is root's.
+mkdir -p /run/user/1005/podman && : >/run/user/1005/podman/podman.sock
+check "path_owner: below /run/user the path says whose it is" 0 test "$(path_owner /var/run/user/1005/podman/podman.sock)" = 1005
+rm -r /run/user/1005
+mkdir -p /run/user/0/podman && : >/run/user/0/podman/podman.sock
+check "path_owner: root has a directory there too" 0 test "$(path_owner /run/user/0/podman/podman.sock)" = 0
+rm -r /run/user/0
 check "path_owner: nothing there" 0 test "$(path_owner /srv/none/d.sock)" = ""
 check "path_owner: a link to itself" 0 test "$(path_owner /srv/loop.sock)" = ""
 rm -r /srv/home /srv/open /srv/*.sock
@@ -679,6 +686,10 @@ check "what a scan leaves there does not pile up" 0 test "$(sort -u "$SY/left")"
 rm /run/docker.sock
 run_agent
 check "a user's engine does not change the kind of the host" 0 grep -q '"kind":"vm".*"status":"ok".*"alice/c1"' "$SY/last-run"
+sed -i 's/^alice:/podman:/' /etc/passwd
+run_agent
+check "nor does that of a user called podman" 0 grep -q '"kind":"vm".*"podman/c1"' "$SY/last-run"
+sed -i 's/^podman:/alice:/' /etc/passwd
 : >/run/docker.sock && chown 1000 /run/docker.sock
 run_agent
 check "a rootless Docker at Docker's path does" 0 grep -q '"kind":"docker"' "$SY/last-run"
@@ -691,6 +702,13 @@ echo 150 >"$SY/n"
 small() { sed "s/-gt 950000/-gt $1/" "$SY/agent" >"$SY/agent.small"; } # the lists alone take about 14000 bytes
 small 15500 && AGENT="$SY/agent.small" run_agent
 check "the names of a user's images count towards the size of the report" 0 grep -q 'too many or too long' "$SY/log"
+echo '*/1000/*c150/json) echo "[" >"$out" ;;' >"$SY/bad" # one that cannot be read
+sed "/^\*\/containers\/json/r $SY/bad" "$SY/curl" | sed 's/^case "$url" in/case "$sock$url" in/' >"$SY/curl.bad"
+cp "$SY/curl" "$SY/curl.good" && cat "$SY/curl.bad" >"$SY/curl"
+small 3000 && AGENT="$SY/agent.small" run_agent
+check "a list that failed was one that could not be read" 0 grep -q 'could not be inspected' "$SY/log"
+check "the names of its images count all the same" 1 grep -q 'web:bb' "$SY/last-run"
+cat "$SY/curl.good" >"$SY/curl"
 small 30000 && AGENT="$SY/agent.small" run_agent
 check "a report with room for them holds them" 0 grep -q '"status":"ok"' "$SY/last-run"
 sed -i '$d' "$SY/agent.small" # main "$@": first replace a function

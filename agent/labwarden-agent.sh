@@ -502,6 +502,17 @@ path_owner() {
 		_ls=$(ls -ldn "$_at/$_part" 2>/dev/null | awk 'NR == 1 { print $1, $3 }')
 		case "${_ls#* }" in
 		"") return 0 ;;
+		esac
+		# A user can mount a file system there that reports any owner: below
+		# /run/user only the path says whose it is.
+		case "$_at:$_part" in
+		"/run/user:0" | "/run/user:$_self") ;;
+		/run/user:*)
+			echo "$_part"
+			return 0
+			;;
+		esac
+		case "${_ls#* }" in
 		0 | "$_self") ;;
 		*)
 			echo "${_ls#* }"
@@ -1002,7 +1013,7 @@ main() {
 		# Only an engine without a user's name is the host's own: any user can
 		# put a socket in their directory.
 		KIND=vm
-		if docker_enabled && grep -q '^\(-\|podman\) ' "$WORK/engines"; then KIND=docker; fi
+		if docker_enabled && grep -q -e '^- ' -e ' root ' "$WORK/engines"; then KIND=docker; fi
 	fi
 	HOST_OS=$(host_os)
 	HOST_IP=$(host_ip)
@@ -1073,25 +1084,25 @@ main() {
 				_users=$((_users - 1))
 			fi
 			use_engine "$label" "$trust" "$sock" "$_share"
-			if docker_inventory >"$WORK/inventory.json" 2>"$WORK/inventory.err"; then
-				_count=$((_count + $(wc -l <"$WORK/images.raw"))) _bytes=$((_bytes + $(wc -c <"$WORK/inventory.json") + $(json_str "$(cat "$WORK/images.raw")" | wc -c)))
-				# More than the dashboard takes (1 MiB): then it would refuse root's
-				# list or the package versions too. images.raw stands for the target
-				# names, which the report also holds.
-				if [ "$trust" = user ] && { [ "$_count" -gt 1000 ] || [ "$_bytes" -gt 950000 ]; }; then
-					event error "could not list the containers of ${DOCKER_HOST}: too many or too long for one report"
-					failed=$((failed + 1))
-					_listed=0
-					continue
-				fi
-				_inv=$(sed -e 's/^\[//' -e 's/\]$//' "$WORK/inventory.json")
-				[ -z "$_inv" ] || images="$images${images:+,}$_inv"
-			else
+			if ! docker_inventory >"$WORK/inventory.json" 2>"$WORK/inventory.err"; then
 				# An error run: nothing is retired and the dashboard keeps the last list.
 				event error "could not list the containers of ${DOCKER_HOST}: $(printable "$WORK/inventory.err")"
 				failed=$((failed + 1))
 				_listed=0
+				: >"$WORK/inventory.json"
 			fi
+			_count=$((_count + $(wc -l <"$WORK/images.raw"))) _bytes=$((_bytes + $(wc -c <"$WORK/inventory.json") + $(json_str "$(cat "$WORK/images.raw")" | wc -c)))
+			# More than the dashboard takes (1 MiB): then it would refuse root's
+			# list or the package versions too. images.raw stands for the target
+			# names, which the report also holds.
+			if [ "$trust" = user ] && { [ "$_count" -gt 1000 ] || [ "$_bytes" -gt 950000 ]; }; then
+				event error "could not list the containers of ${DOCKER_HOST}: too many or too long for one report"
+				failed=$((failed + 1))
+				_listed=0
+				continue
+			fi
+			_inv=$(sed -e 's/^\[//' -e 's/\]$//' "$WORK/inventory.json")
+			[ -z "$_inv" ] || images="$images${images:+,}$_inv"
 			sort -u -k1,1 "$WORK/images.raw" >"$WORK/images.txt"
 			while read -r id cid ref; do
 				name=$(image_target "$id" "$ref")
