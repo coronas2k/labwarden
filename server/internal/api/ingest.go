@@ -68,10 +68,20 @@ func deref(s *string) string {
 	return *s
 }
 
-func clean(s string, max int) string {
+// clean is for one-line values: it drops every control character, line breaks
+// included, and cuts the value at max bytes.
+func clean(s string, max int) string { return cleanKeep(s, max, "") }
+
+// cleanLines is clean for text typed into a text area: line breaks (as \n) and
+// tabs stay.
+func cleanLines(s string, max int) string {
+	return cleanKeep(strings.NewReplacer("\r\n", "\n", "\r", "\n").Replace(s), max, "\n\t")
+}
+
+func cleanKeep(s string, max int, keep string) string {
 	s = strings.ToValidUTF8(s, "")
 	s = strings.TrimSpace(strings.Map(func(r rune) rune {
-		if r < 32 || r == 127 {
+		if (r < 32 || r == 127) && !strings.ContainsRune(keep, r) {
 			return -1
 		}
 		return r

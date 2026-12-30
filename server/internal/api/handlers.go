@@ -238,7 +238,7 @@ func (s *Server) setTriage(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	sc := store.TriageScope{Scope: body.Scope, HostID: body.HostID, TargetID: body.TargetID, Group: clean(body.Group, 64)}
-	if err := s.st.SetTriageRule(r.Context(), id, sc, body.Status, clean(body.Note, 2000), body.ExpiresAt); err != nil {
+	if err := s.st.SetTriageRule(r.Context(), id, sc, body.Status, cleanLines(body.Note, 2000), body.ExpiresAt); err != nil {
 		s.storeErr(w, r, err)
 		return
 	}
@@ -278,7 +278,7 @@ func (s *Server) bulkTriage(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	sc := store.TriageScope{Scope: body.Scope, HostID: body.HostID, TargetID: body.TargetID, Group: clean(body.Group, 64)}
-	applied, skipped, err := s.st.BulkSetTriage(r.Context(), body.VulnIDs, sc, body.Status, clean(body.Note, 2000), body.ExpiresAt)
+	applied, skipped, err := s.st.BulkSetTriage(r.Context(), body.VulnIDs, sc, body.Status, cleanLines(body.Note, 2000), body.ExpiresAt)
 	if err != nil {
 		s.storeErr(w, r, err)
 		return
@@ -451,7 +451,7 @@ func (s *Server) updateHost(w http.ResponseWriter, r *http.Request) {
 		body.Group = &g
 	}
 	if body.Notes != nil {
-		n := clean(*body.Notes, 2000)
+		n := cleanLines(*body.Notes, 2000)
 		body.Notes = &n
 	}
 	if err := s.st.UpdateHost(r.Context(), id, body.Group, body.Notes); err != nil {
