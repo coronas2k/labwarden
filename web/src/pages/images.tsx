@@ -93,6 +93,13 @@ export function ImagesPage() {
     [images],
   )
 
+  // Two builds of one tag make two rows that read the same without this.
+  const sameTag = useMemo(() => {
+    const seen = new Map<string, number>()
+    for (const i of images) seen.set(`${i.name}:${i.tag}`, (seen.get(`${i.name}:${i.tag}`) ?? 0) + 1)
+    return seen
+  }, [images])
+
   const statuses = csvList(status)
   const registries = csvList(registry)
   const hostsSel = csvList(host)
@@ -318,6 +325,7 @@ export function ImagesPage() {
                                 <Link to={`/hosts/${h.id}?tab=images`} onClick={(e) => e.stopPropagation()} className="hover:text-foreground hover:underline">{h.name}</Link>
                               </span>
                             ))}
+                            {(sameTag.get(`${i.name}:${i.tag}`) ?? 0) > 1 && ` · ${i.hosts.flatMap((h) => h.containers).join(", ")}`}
                             {major && ` · ${major} is a new major`}
                             {i.check_error && <span className="text-critical"> · {i.check_error}</span>}
                           </p>

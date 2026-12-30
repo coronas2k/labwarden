@@ -2,6 +2,7 @@ import { afterEach, describe, expect, it, vi } from "vitest"
 import { screen, within } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
 import { Route, Routes } from "react-router"
+import { EventList } from "@/components/records"
 import { readScanner } from "@/components/scanner"
 import { Shell } from "@/components/shell"
 import { DAY, imageKey, imageNewest } from "@/lib/model"
@@ -1407,5 +1408,65 @@ describe("Main console pages and Shell", () => {
     // Displays host-1's counts (0 critical / 1 high), not fleet-wide 9 critical!
     expect(within(row).queryByText("9")).not.toBeInTheDocument()
     expect(within(row).getByText("1")).toBeInTheDocument()
+  })
+
+  it("names the scan target that narrows FindingsPage", async () => {
+    const user = userEvent.setup()
+    const r1 = renderWithProviders(<FindingsPage />, { queryClient: seededClient(), initialEntries: ["/findings?target_id=20"] })
+    expect(await screen.findByText("nginx:1.25 on web-01")).toBeInTheDocument()
+    await user.click(screen.getByRole("button", { name: /Remove.*nginx:1.25 on web-01|nginx:1.25 on web-01/ }))
+    expect(screen.queryByText("nginx:1.25 on web-01")).not.toBeInTheDocument()
+    r1.unmount()
+
+    const r2 = renderWithProviders(<FindingsPage />, { queryClient: seededClient(), initialEntries: ["/findings?target_id=10"] })
+    expect(await screen.findByText("The whole system on web-01")).toBeInTheDocument()
+    r2.unmount()
+
+    // Podman names Docker Hub in full, which would push the host out of the chip.
+    const podman = FINDINGS.map((f) => (f.target_id === 20 ? { ...f, target_name: "docker.io/library/nginx:1.25 (alice)" } : f))
+    const r3 = renderWithProviders(<FindingsPage />, { queryClient: seedClientWith([HOST], [IMAGE], podman, VULNS).qc, initialEntries: ["/findings?target_id=20"] })
+    expect(await screen.findByText("nginx:1.25 (alice) on web-01")).toBeInTheDocument()
+    r3.unmount()
+
+    // Nothing was ever found there, so there is no name to show.
+    renderWithProviders(<FindingsPage />, { queryClient: seededClient(), initialEntries: ["/findings?target_id=99"] })
+    expect(await screen.findByText("Target #99")).toBeInTheDocument()
+  })
+
+  it("tells two builds of the same tag apart in ImagesPage", () => {
+    const build = (digest: string, container: string): ImageRow => ({ ...IMAGE, name: "alpine", repository: "alpine", tag: "3.14", ref: "alpine:3.14", digest, hosts: [{ id: 1, name: "web-01", target_id: 20, containers: [container] }] })
+    const { qc } = seedClientWith([HOST], [build("sha256:aaa", "web"), build("sha256:bbb", "alice/web"), IMAGE], FINDINGS, VULNS)
+    renderWithProviders(<ImagesPage />, { queryClient: qc, initialEntries: ["/images"] })
+    const lines = screen.getAllByRole("listitem").map((li) => li.textContent).filter((t) => /container on web-01/.test(t ?? ""))
+    expect(lines.filter((t) => t!.includes("· alice/web"))).toHaveLength(1)
+    expect(lines.filter((t) => t!.includes("web-01 · web"))).toHaveLength(1)
+    // One row for its tag needs no container name.
+    expect(lines.find((t) => t!.includes("nginx"))).not.toContain("proxy")
+  })
+
+  it("keeps when, where and level next to the message when the Log has no room for columns", () => {
+    renderWithProviders(<EventList rows={[{ id: 1, ts: "2026-01-02T10:00:00Z", level: "error", source: "agent", host: "web-01", run_id: "", message: "scan failed" }]} />)
+    const cell = within(screen.getByText("scan failed").closest("td")!)
+    expect(cell.getByText("Error")).toBeInTheDocument()
+    expect(cell.getByRole("link", { name: "web-01" })).toBeInTheDocument()
+    expect(cell.getByText("Error").closest("p")).toHaveClass("md:hidden")
+    expect(screen.getByRole("table")).toHaveClass("max-md:[&_.wide]:hidden")
+  })
+
+  it("opens Last 24 hours at its newest end, with the host names in view", async () => {
+    const width = vi.spyOn(Element.prototype, "scrollWidth", "get").mockReturnValue(544)
+    try {
+      renderWithProviders(
+        <Routes>
+          <Route path="/activity/:view?" element={<ActivityPage />} />
+        </Routes>,
+        { queryClient: seededClient(), initialEntries: ["/activity"] },
+      )
+      const host = await within(screen.getByRole("region", { name: "Scans in the last 24 hours" })).findByRole("link", { name: "web-01" })
+      expect(host).toHaveClass("sticky")
+      expect(host.closest(".overflow-x-auto")!.scrollLeft).toBe(544)
+    } finally {
+      width.mockRestore()
+    }
   })
 })

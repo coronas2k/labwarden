@@ -3,6 +3,7 @@ import { keepPreviousData, queryOptions, useQuery, useSuspenseQuery } from "@tan
 import {
   api,
   ApiError,
+  type FindingRow,
   type FindingsFacets,
   type HostRow,
   type ImageRow,
@@ -34,6 +35,18 @@ export const findingsFacetsQuery = (status = "active") =>
     queryFn: ({ signal }) => api.get<FindingsFacets>("/findings/facets", { status: status || "active" }, signal),
     placeholderData: keepPreviousData,
     staleTime: 30_000,
+  })
+
+/** What a scan target is called, read from any finding of it; "" if it has none. */
+export const targetNameQuery = (id: string) =>
+  queryOptions({
+    queryKey: ["target-name", id] as const,
+    queryFn: async ({ signal }) => {
+      const [f] = (await api.get<List<FindingRow>>("/findings", { target_id: id, status: "all", size: 1 }, signal)).items
+      return f ? `${f.target_name === "/" ? "The whole system" : f.target_name.replace(/^docker\.io\/(library\/)?/, "")} on ${f.host_name}` : ""
+    },
+    enabled: id !== "",
+    staleTime: Infinity,
   })
 
 export const vulnDetailQuery = (id: string) =>

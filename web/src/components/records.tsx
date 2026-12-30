@@ -92,25 +92,31 @@ export const LEVEL: Record<EventRow["level"], string> = { error: "Error", warn: 
 export const SOURCE: Record<string, string> = { agent: "Agent", ingest: "Reports", scanner: "Scanner", triage: "Decisions", auth: "Sign-in", system: "Server" }
 export function EventList({ rows, host = true, onRun }: { rows: (EventRow & { times?: number; since?: string })[]; host?: boolean; onRun?: (run: string) => void }) {
   return (
-    <table className="tbl">
-      <thead><tr><th>When</th>{host && <th>From</th>}<th>Level</th><th>Message</th></tr></thead>
+    <table className="tbl max-md:[&_.wide]:hidden">
+      <thead><tr><th className="wide">When</th>{host && <th className="wide">From</th>}<th className="wide">Level</th><th>Message</th></tr></thead>
       <tbody>
-        {rows.map((e) => (
-          <tr key={e.id} className="group/e">
-            <td className="whitespace-nowrap align-top text-muted-foreground"><time dateTime={e.ts} title={exact(e.ts)}>{stamp(e.ts)}</time></td>
-            {host && <td className="whitespace-nowrap align-top font-medium">{e.host ? <Link to={`/activity/logs?host=${encodeURIComponent(e.host)}`} className="hover:underline">{e.host}</Link> : <span className="font-normal text-muted-foreground">{SOURCE[e.source] ?? e.source}</span>}</td>}
-            <td className={cn("whitespace-nowrap align-top", e.level === "error" ? "font-medium text-critical" : e.level === "warn" ? "font-medium text-foreground" : "text-muted-foreground")}>{LEVEL[e.level]}</td>
-            <td className="align-top">
-              <p className="[overflow-wrap:anywhere] whitespace-pre-line">{e.message}</p>
-              {((e.times ?? 1) > 1 || (onRun && e.run_id)) && (
-                <p className="mt-0.5 flex items-center gap-3 text-xs text-muted-foreground">
-                  {(e.times ?? 1) > 1 && <span className="text-foreground">{num(e.times!)} times since {stamp(e.since!)}</span>}
-                  {onRun && e.run_id && <button type="button" onClick={() => onRun(e.run_id)} className="rounded outline-none hover:text-foreground hover:underline focus-visible:ring-2 focus-visible:ring-ring/50">Only this run</button>}
-                </p>
-              )}
-            </td>
-          </tr>
-        ))}
+        {rows.map((e) => {
+          const when = <time dateTime={e.ts} title={exact(e.ts)}>{stamp(e.ts)}</time>
+          const from = e.host ? <Link to={`/activity/logs?host=${encodeURIComponent(e.host)}`} className="font-medium text-foreground hover:underline">{e.host}</Link> : <span className="text-muted-foreground">{SOURCE[e.source] ?? e.source}</span>
+          const level = <span className={e.level === "error" ? "font-medium text-critical" : e.level === "warn" ? "font-medium text-foreground" : "text-muted-foreground"}>{LEVEL[e.level]}</span>
+          return (
+            <tr key={e.id} className="group/e">
+              <td className="wide whitespace-nowrap align-top text-muted-foreground">{when}</td>
+              {host && <td className="wide whitespace-nowrap align-top">{from}</td>}
+              <td className="wide whitespace-nowrap align-top">{level}</td>
+              <td className="align-top">
+                <p className="flex flex-wrap gap-x-2 text-xs text-muted-foreground md:hidden">{when}{host && from}{level}</p>
+                <p className="[overflow-wrap:anywhere] whitespace-pre-line">{e.message}</p>
+                {((e.times ?? 1) > 1 || (onRun && e.run_id)) && (
+                  <p className="mt-0.5 flex items-center gap-3 text-xs text-muted-foreground">
+                    {(e.times ?? 1) > 1 && <span className="text-foreground">{num(e.times!)} times since {stamp(e.since!)}</span>}
+                    {onRun && e.run_id && <button type="button" onClick={() => onRun(e.run_id)} className="rounded outline-none hover:text-foreground hover:underline focus-visible:ring-2 focus-visible:ring-ring/50">Only this run</button>}
+                  </p>
+                )}
+              </td>
+            </tr>
+          )
+        })}
       </tbody>
     </table>
   )
