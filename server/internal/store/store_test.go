@@ -2027,46 +2027,6 @@ func TestPackageInventoryExcludesSupersededAndFailedIndex(t *testing.T) {
 	}
 }
 
-func TestOlderUploadIsSuperseded(t *testing.T) {
-	ctx := t.Context()
-	s := openTest(t)
-	rep := fixture(t, "alpine312.json")
-	base := time.Now().UTC().Add(-time.Hour)
-	shaA, shaB := strings.Repeat("a", 64), strings.Repeat("b", 64)
-	ingest := func(target, sha string, at time.Time) *IngestResult {
-		t.Helper()
-		res, err := s.IngestReport(ctx, IngestMeta{Host: "h", Kind: "docker", Target: target, SBOMSHA: sha, SBOMSize: 1, UploadedAt: at}, rep)
-		if err != nil {
-			t.Fatal(err)
-		}
-		return res
-	}
-	cur := ingest("web:1", shaB, base.Add(time.Minute))
-	if !ingest("web:1", shaA, base).Superseded {
-		t.Fatal("an older upload replaced a newer one")
-	}
-	if sha, _, err := s.TargetSBOM(ctx, cur.TargetID); err != nil || sha != shaB {
-		t.Fatalf("target sbom = %q, %v; want %q", sha, err, shaB)
-	}
-	// The same SBOM uploaded earlier must not move the stored time back.
-	same, err := s.RecordUnchanged(ctx, IngestMeta{Host: "h", Kind: "docker", Target: "web:1", SBOMSHA: shaB, SBOMSize: 1, UploadedAt: base},
-		rep.Descriptor.Version, rep.DBBuilt())
-	if err != nil || same == nil || !same.Superseded {
-		t.Fatalf("older unchanged upload = %+v, %v; want superseded", same, err)
-	}
-	if ingest("web:1", shaA, base.Add(2*time.Minute)).Superseded {
-		t.Fatal("a newer upload was refused")
-	}
-	if ingest("web:2", shaA, base).Superseded {
-		t.Fatal("an upload was compared with another target's")
-	}
-	// The server's clock ran ahead and was set back.
-	ingest("web:3", shaA, time.Now().Add(48*time.Hour))
-	if ingest("web:3", shaB, time.Now()).Superseded {
-		t.Fatal("a stored time in the future refused a new upload")
-	}
-}
-
 func TestIngestReportRematchDiscardsSupersededSBOM(t *testing.T) {
 	ctx := context.Background()
 	s := openTest(t)

@@ -6,14 +6,19 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"io"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"testing"
 
 	"github.com/coronas2k/labwarden/agent"
+	"github.com/coronas2k/labwarden/server/internal/grype"
+	"github.com/coronas2k/labwarden/server/internal/sboms"
 	"github.com/coronas2k/labwarden/server/internal/store"
 )
 
@@ -418,5 +423,84 @@ func TestRunHostRepos(t *testing.T) {
 	}
 	if code := run(`{"age":-5,"packages":[]}`); code != http.StatusBadRequest {
 		t.Errorf("negative age: status %d, want 400", code)
+	}
+}
+
+// TestAgentListsHeldSBOMs: an agent skips an image only when this list still
+// has the SBOM it uploaded, so it must hold nothing the server could not match.
+func TestAgentListsHeldSBOMs(t *testing.T) {
+	dir := t.TempDir()
+	files, err := sboms.New(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ts, st := newTestServerWith(t, func(c *Config) { c.SBOMs = files })
+	ctx := t.Context()
+	hold := func(host, target, sbom string) string {
+		t.Helper()
+		rep, err := grype.Parse(bytes.NewReader(fixture(t)))
+		if err != nil {
+			t.Fatal(err)
+		}
+		sha, size, err := files.Put(strings.NewReader(sbom))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := st.IngestReport(ctx, store.IngestMeta{Host: host, Kind: "docker", Target: target, RunID: "r1", Source: "agent",
+			SBOMSHA: sha, SBOMSize: size}, rep); err != nil {
+			t.Fatal(err)
+		}
+		return sha
+	}
+	get := func(cred, query string) (int, string) {
+		t.Helper()
+		req, _ := http.NewRequest(http.MethodGet, ts.URL+"/api/v1/ingest/sboms"+query, nil)
+		if cred != "" {
+			req.Header.Set("Authorization", "Bearer "+cred)
+		}
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer resp.Body.Close()
+		b, err := io.ReadAll(resp.Body)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if resp.StatusCode == http.StatusOK && resp.Header.Get("Content-Type") != "text/plain; charset=utf-8" {
+			t.Errorf("content type %q", resp.Header.Get("Content-Type"))
+		}
+		return resp.StatusCode, string(b)
+	}
+
+	web := hold("dock-1", "web:1 (alice)", `{"artifacts":[]}`)
+	db := hold("dock-1", "db:1", `{"artifacts": []}`)
+	lost := hold("dock-1", "lost:1", `{"artifacts":  []}`)
+	hold("dock-1", "gone:1", `{"artifacts":   []}`)
+	hold("dock-2", "other:1", `{"artifacts":[]}`)
+	if _, err := st.CompleteRun(ctx, store.IngestMeta{Host: "dock-1", Kind: "docker"}, "ok", []string{"web:1 (alice)", "db:1", "lost:1"}); err != nil {
+		t.Fatal(err)
+	}
+	// A database restored without its SBOM files.
+	if err := os.Remove(filepath.Join(dir, lost+".json.gz")); err != nil {
+		t.Fatal(err)
+	}
+	cred := enroll(t, st, "dock-1")
+	want := db + " db:1\n" + web + " web:1 (alice)\n"
+	for _, q := range []string{"", "?host=dock-1"} {
+		if code, body := get(cred, q); code != http.StatusOK || body != want {
+			t.Errorf("GET /ingest/sboms%s = %d %q; want 200 %q", q, code, body, want)
+		}
+	}
+	if code, body := get(enroll(t, st, "new"), ""); code != http.StatusOK || body != "" {
+		t.Errorf("a host without scans: %d %q; want 200 and nothing", code, body)
+	}
+	if code, _ := get(cred, "?host=dock-2"); code != http.StatusForbidden {
+		t.Errorf("another host's list: status %d, want 403", code)
+	}
+	for _, c := range []string{"", testToken} {
+		if code, _ := get(c, ""); code != http.StatusUnauthorized {
+			t.Errorf("without a host credential: status %d, want 401", code)
+		}
 	}
 }

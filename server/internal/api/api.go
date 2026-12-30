@@ -53,8 +53,9 @@ type Config struct {
 	// (LABWARDEN_METRICS_TOKEN). A vxr_ api token also works. It is never
 	// logged or sent in a response.
 	MetricsToken string
-	// SBOMs backs the raw SBOM download (GET /targets/{id}/sbom); nil answers
-	// 404 for every target.
+	// SBOMs backs the raw SBOM download (GET /targets/{id}/sbom) and the list
+	// of SBOMs held for an agent; nil answers 404 for every target and an
+	// empty list.
 	SBOMs *sboms.Files
 }
 
@@ -134,6 +135,7 @@ func (s *Server) Handler() http.Handler {
 		r.Post("/ingest/enroll", s.enroll)
 		r.Group(func(r chi.Router) {
 			r.Use(s.requireAgent)
+			r.Get("/ingest/sboms", s.heldSBOMs)
 			r.Post("/ingest/sbom", s.ingestSBOM)
 			r.Post("/ingest/event", s.ingestEvent)
 			r.Post("/ingest/run", s.ingestRun)

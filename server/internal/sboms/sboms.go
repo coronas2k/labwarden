@@ -78,6 +78,16 @@ func (f *Files) Put(r io.Reader) (sha string, size int64, err error) {
 	return sha, size, nil
 }
 
+// Has reports whether the SBOM is on disk.
+func (f *Files) Has(sha string) bool {
+	p, err := f.path(sha)
+	if err != nil {
+		return false
+	}
+	_, err = os.Stat(p)
+	return err == nil
+}
+
 // Open streams the stored SBOM, decompressed, without holding it in memory.
 // When maxBytes > 0 the reader fails with ErrTooLarge once more than
 // maxBytes decompressed bytes are read (a gzip bomb is failed, not

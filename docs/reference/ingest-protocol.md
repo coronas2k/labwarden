@@ -8,12 +8,13 @@ This page describes what agents send to the server. Agents use only `/api/v1/ing
 0. First run only:  POST /api/v1/ingest/enroll  (Bearer vxe_… enrollment token)
                       └─ returns per-host credential (vxa_…)
 1. Start run:       POST /api/v1/ingest/run     { status: "started", ... }
-2. For each target: POST /api/v1/ingest/sbom    (gzipped Syft JSON; not for unchanged images)
-3. On warnings:     POST /api/v1/ingest/event   { host, level, message, run_id }
-4. Finish run:      POST /api/v1/ingest/run     { status: "ok"|"error", targets, images, repos }
+2. Ask what is held: GET /api/v1/ingest/sboms   (skips unchanged images the server has)
+3. For each target: POST /api/v1/ingest/sbom    (gzipped Syft JSON; not for unchanged images)
+4. On warnings:     POST /api/v1/ingest/event   { host, level, message, run_id }
+5. Finish run:      POST /api/v1/ingest/run     { status: "ok"|"error", targets, images, repos }
 ```
 
-Steps 1–4 authenticate with `Authorization: Bearer <vxa_credential>`. Every credential is bound to a single host name — naming a different host returns `403 Forbidden` and logs a warning.
+Steps 1–5 authenticate with `Authorization: Bearer <vxa_credential>`. Every credential is bound to a single host name — naming a different host returns `403 Forbidden` and logs a warning.
 
 ---
 
@@ -60,9 +61,20 @@ Records the start or completion of a scan run.
 
 ---
 
+## `GET /api/v1/ingest/sboms`
+
+Lists the SBOMs the server holds for the host. The agent skips an unchanged container image only when the SBOM it uploaded for it is still listed under the image's target name.
+
+- **Auth:** `Authorization: Bearer <host-credential>`
+- **Query parameters:** `host` (optional; another host's name returns `403`)
+- **Response:** `200 OK`, `text/plain`: one `<sha256> <target>` line per target. `<sha256>` is the hash of the uncompressed SBOM as uploaded; everything after the first space is the target name. Retired targets are left out, and so is an SBOM that is still queued, could not be matched, or whose file is missing. An empty answer means the server holds none.
+- **Compatibility:** needs a server version after 0.7.3. An older one answers `404`, and the agent catalogs and uploads every image.
+
+---
+
 ## `POST /api/v1/ingest/sbom`
 
-Uploads a Syft JSON SBOM for one scan target and queues asynchronous Grype matching and package indexing. Uploads can finish matching out of order; one that arrived before the SBOM the target already has is dropped.
+Uploads a Syft JSON SBOM for one scan target and queues asynchronous Grype matching and package indexing.
 
 - **Auth:** `Authorization: Bearer <host-credential>`
 - **Headers:** `Content-Encoding: gzip` (recommended; plain JSON also accepted)

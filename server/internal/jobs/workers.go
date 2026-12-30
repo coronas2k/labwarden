@@ -255,10 +255,6 @@ func (w *matchSBOMWorker) Work(ctx context.Context, job *river.Job[MatchSBOMArgs
 	if err != nil {
 		return fmt.Errorf("record %s/%s: %w", a.Host, a.Target, err)
 	}
-	if same != nil && same.Superseded {
-		w.q.superseded(ctx, a.Meta, same.Target)
-		return nil
-	}
 	if same != nil {
 		if same.NeedsPackageIndex {
 			w.q.EnqueueIndexPackages(ctx, same.TargetID, a.SHA256)
@@ -275,10 +271,6 @@ func (w *matchSBOMWorker) Work(ctx context.Context, job *river.Job[MatchSBOMArgs
 	res, err := w.q.sc.MatchSBOM(ctx, meta, path)
 	if err != nil { // the error handler records the final failure
 		return fmt.Errorf("match %s/%s: %w", a.Host, a.Target, err)
-	}
-	if res.Superseded { // a newer one finished while grype ran
-		w.q.superseded(ctx, a.Meta, res.Target)
-		return nil
 	}
 	if res.NeedsPackageIndex {
 		w.q.EnqueueIndexPackages(ctx, res.TargetID, a.SHA256)

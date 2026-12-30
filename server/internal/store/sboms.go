@@ -5,34 +5,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
-	"fmt"
-	"time"
 )
-
-// olderUploadTx reports whether the target already holds an SBOM that arrived
-// after m's. A stored time in the future (the clock was set back) is ignored,
-// or it would refuse every upload until then.
-func olderUploadTx(ctx context.Context, tx *sql.Tx, m IngestMeta, target string) (bool, error) {
-	if m.Rematch || m.UploadedAt.IsZero() {
-		return false, nil
-	}
-	var meta string
-	err := tx.QueryRowContext(ctx, `SELECT ts.meta FROM hosts h
-		JOIN targets t ON t.host_id = h.id
-		JOIN target_sboms ts ON ts.target_id = t.id
-		WHERE h.name = ? AND t.name = ?`, m.Host, target).Scan(&meta)
-	if errors.Is(err, sql.ErrNoRows) {
-		return false, nil
-	}
-	if err != nil {
-		return false, fmt.Errorf("look up the current sbom: %w", err)
-	}
-	var cur IngestMeta
-	if err := json.Unmarshal([]byte(meta), &cur); err != nil {
-		return false, fmt.Errorf("read the current sbom's metadata: %w", err)
-	}
-	return cur.UploadedAt.After(m.UploadedAt) && !cur.UploadedAt.After(time.Now()), nil
-}
 
 // SetTargetSBOM records sha as the latest SBOM of a target, with the
 // metadata to re-ingest it with.
@@ -120,6 +93,35 @@ func (s *Store) TargetSBOMExport(ctx context.Context, targetID int64) (*TargetSB
 	info.SHA256 = sha.String
 	info.Retired = retired.Valid
 	return &info, nil
+}
+
+// HeldSBOM is the matched SBOM of a live target.
+type HeldSBOM struct {
+	TargetName string
+	SHA256     string
+}
+
+// HostSBOMs lists the SBOMs of a host's live targets, by target name. An SBOM
+// is recorded together with its first match, so one that is still queued, or
+// that could not be matched, is not listed.
+func (s *Store) HostSBOMs(ctx context.Context, host string) ([]HeldSBOM, error) {
+	rows, err := s.r.QueryContext(ctx, `SELECT t.name, ts.sha256 FROM hosts h
+		JOIN targets t ON t.host_id = h.id AND t.retired_at IS NULL
+		JOIN target_sboms ts ON ts.target_id = t.id
+		WHERE h.name = ? ORDER BY t.name`, host)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var held []HeldSBOM
+	for rows.Next() {
+		var h HeldSBOM
+		if err := rows.Scan(&h.TargetName, &h.SHA256); err != nil {
+			return nil, err
+		}
+		held = append(held, h)
+	}
+	return held, rows.Err()
 }
 
 // LiveSBOMTargets lists targets that are not retired and have an SBOM.

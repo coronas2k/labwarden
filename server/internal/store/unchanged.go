@@ -14,9 +14,6 @@ import (
 // history and diffs look as if Grype had run and found the same. It returns
 // nil, having written nothing, when the SBOM has to be matched.
 //
-// An upload older than the target's stored SBOM is Superseded, and nothing is
-// written.
-//
 // A retired target is always matched, because its findings were deleted.
 func (s *Store) RecordUnchanged(ctx context.Context, m IngestMeta, grypeVersion, dbBuilt string) (*IngestResult, error) {
 	built, err := time.Parse(time.RFC3339, dbBuilt)
@@ -30,11 +27,6 @@ func (s *Store) RecordUnchanged(ctx context.Context, m IngestMeta, grypeVersion,
 	}
 	defer tx.Rollback()
 
-	if old, err := olderUploadTx(ctx, tx, m, m.Target); err != nil {
-		return nil, err
-	} else if old {
-		return &IngestResult{Target: m.Target, Superseded: true}, nil
-	}
 	res := &IngestResult{Target: m.Target}
 	var prevScan int64
 	var targetType, prevBuilt string
