@@ -28,7 +28,7 @@ type IngestMeta struct {
 	RunID        string
 	DurationMS   int64
 	// Rematch marks a re-match of a stored SBOM: the host was not heard
-	// from, so its last_seen stays.
+	// from, so its last_seen and details stay.
 	Rematch bool `json:"-"`
 	// ExpectedTargetID and ExpectedSBOMSHA guard re-match ingestion so a
 	// slow re-match cannot overwrite a newer SBOM's scan and distro.
@@ -378,6 +378,14 @@ func upsertHost(ctx context.Context, tx *sql.Tx, m IngestMeta, ts string) (int64
 		grp = "default"
 	}
 	var id int64
+	if m.Rematch {
+		// The rest of m is as old as the last upload, which can be days: an
+		// agent does not send an unchanged image again.
+		err := tx.QueryRowContext(ctx, `SELECT id FROM hosts WHERE name = ?`, m.Host).Scan(&id)
+		if !errors.Is(err, sql.ErrNoRows) {
+			return id, err
+		}
+	}
 	// Group is taken from the agent only when the host is first created, so a
 	// regrouping done in the UI is not overwritten by the next report.
 	err := tx.QueryRowContext(ctx, `
@@ -390,9 +398,9 @@ func upsertHost(ctx context.Context, tx *sql.Tx, m IngestMeta, ts string) (int64
 		  ip=CASE WHEN excluded.ip <> '' OR ? THEN excluded.ip ELSE hosts.ip END,
 		  agent_version=CASE WHEN excluded.agent_version <> '' THEN excluded.agent_version ELSE hosts.agent_version END,
 		  interval_sec=CASE WHEN excluded.interval_sec > 0 THEN excluded.interval_sec ELSE hosts.interval_sec END,
-		  last_seen=CASE WHEN ? THEN hosts.last_seen ELSE excluded.last_seen END
+		  last_seen=excluded.last_seen
 		RETURNING id`,
-		m.Host, kind, grp, m.OS, m.Arch, m.IP, m.AgentVersion, m.IntervalSec, ts, ts, m.HostFacts, m.HostFacts, m.Rematch).Scan(&id)
+		m.Host, kind, grp, m.OS, m.Arch, m.IP, m.AgentVersion, m.IntervalSec, ts, ts, m.HostFacts, m.HostFacts).Scan(&id)
 	return id, err
 }
 

@@ -11,6 +11,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -443,7 +444,8 @@ func TestRematchUsesTheStoredSBOMAndLeavesTheHostAlone(t *testing.T) {
 	if err := q.Start(ctx); err != nil {
 		t.Fatal(err)
 	}
-	m := store.IngestMeta{Host: "vm1", Kind: "vm", Target: "/", RunID: "r1", Source: "agent"}
+	m := store.IngestMeta{Host: "vm1", Kind: "vm", Target: "/", RunID: "r1", Source: "agent",
+		OS: "Debian 12", Arch: "x86_64", IP: "192.0.2.1", AgentVersion: "1.0.0", IntervalSec: 3600}
 	if _, err := q.SubmitSBOM(ctx, m, strings.NewReader(`{"artifacts":[]}`)); err != nil {
 		t.Fatal(err)
 	}
@@ -462,6 +464,11 @@ func TestRematchUsesTheStoredSBOMAndLeavesTheHostAlone(t *testing.T) {
 		}
 		return l.Items[0]
 	}
+	// The host changed since: its later runs skipped the unchanged image.
+	if _, err := st.Heartbeat(ctx, store.IngestMeta{Host: "vm1", Kind: "docker", OS: "Debian 13", Arch: "aarch64", IP: "192.0.2.2",
+		HostFacts: true, AgentVersion: "2.0.0", IntervalSec: 86400}); err != nil {
+		t.Fatal(err)
+	}
 	before := host()
 	time.Sleep(1100 * time.Millisecond) // last_seen has second precision
 
@@ -475,8 +482,8 @@ func TestRematchUsesTheStoredSBOMAndLeavesTheHostAlone(t *testing.T) {
 		_, perr := time.Parse(time.RFC3339, st.LastRematch)
 		return err == nil && perr == nil && st.Rematching == 0
 	})
-	if after := host(); after.LastSeen != before.LastSeen {
-		t.Fatalf("re-match moved last_seen from %s to %s", before.LastSeen, after.LastSeen)
+	if after := host(); !reflect.DeepEqual(after, before) {
+		t.Fatalf("re-match changed the host from %+v to %+v", before, after)
 	}
 }
 
