@@ -108,6 +108,7 @@ sudo LABWARDEN_URL=https://labwarden.example.lan LABWARDEN_TOKEN=<token> \
   systemctl list-timers labwarden-agent.timer     # when the next scan runs
   journalctl -u labwarden-agent -f                # follow a scan
   sudo systemctl start labwarden-agent.service    # scan now
+  sudo systemctl stop labwarden-agent.service     # end a scan that is running
   ```
 
 - **On a cron machine:** `tail -f /var/log/labwarden-agent.log`.
