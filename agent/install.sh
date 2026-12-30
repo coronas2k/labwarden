@@ -159,6 +159,26 @@ fetch() {
 	return 1
 }
 
+# needs_setpriv [root]: true when this machine has a user's Podman socket but no
+# setpriv that can become that user: BusyBox has one that cannot.
+needs_setpriv() {
+	! setpriv --euid=65534 --egid=65534 --clear-groups true 2>/dev/null || return 1
+	for _s in "${1:-}"/run/user/*/podman/podman.sock; do
+		[ ! -S "$_s" ] || return 0
+	done
+	return 1
+}
+
+# needs_jq [root]: true when this machine has a Podman socket but no jq. Podman
+# hosts seldom have the docker CLI, the only other way to read an engine.
+needs_jq() {
+	! command -v jq >/dev/null 2>&1 || return 1
+	for _s in "${1:-}"/run/podman/podman.sock "${1:-}"/run/user/*/podman/podman.sock; do
+		[ ! -S "$_s" ] || return 0
+	done
+	return 1
+}
+
 # verify <file> <sha256>
 verify() { [ "$(sha256sum "$1" | awk '{print $1}')" = "$2" ]; }
 
@@ -195,6 +215,12 @@ if plain_http_remote "$LABWARDEN_URL"; then
 fi
 
 for c in curl gzip sha256sum tar; do command -v "$c" >/dev/null 2>&1 || die "$c is required"; done
+if [ "${LABWARDEN_SCAN_DOCKER:-auto}" != false ] && needs_jq; then
+	say "warning: this machine runs Podman, but jq is not installed. Install jq, or the agent cannot read its containers"
+fi
+if [ "${LABWARDEN_SCAN_DOCKER:-auto}" != false ] && needs_setpriv; then
+	say "warning: a user of this machine runs Podman, but setpriv of util-linux is not installed. Install it, or the agent cannot read users' containers"
+fi
 matches "$AGENT_SHA256" '[0-9a-f]{64}' || die "download install.sh from the dashboard; this copy carries no agent checksum"
 TMP=$(mktemp -d)
 trap 'rm -rf "$TMP"' EXIT
@@ -285,7 +311,8 @@ TimeoutStartSec=2h
 # CAP_DAC_OVERRIDE lets it unpack a container filesystem with read-only
 # directories into its private /var/tmp. No RestrictSUIDSGID: under it GNU tar
 # 1.35 (openat2) cannot create files, so container exports unpack empty; the
-# agent clears setuid/setgid bits itself after unpacking.
+# agent clears setuid/setgid bits itself after unpacking. CAP_SETUID and
+# CAP_SETGID let it take on the rights of the user whose Podman socket it reads.
 Environment=XDG_CACHE_HOME=/var/lib/labwarden/cache
 # Image exports and Syft's unpacked layers go to the private /var/tmp, on disk
 # (the private /tmp sits in the host's /tmp, a tmpfs on Debian 13, Fedora and
@@ -299,7 +326,7 @@ PrivateTmp=yes
 PrivateDevices=yes
 UMask=0077
 NoNewPrivileges=yes
-CapabilityBoundingSet=CAP_DAC_READ_SEARCH CAP_DAC_OVERRIDE
+CapabilityBoundingSet=CAP_DAC_READ_SEARCH CAP_DAC_OVERRIDE CAP_SETUID CAP_SETGID
 ProtectKernelTunables=yes
 ProtectKernelModules=yes
 ProtectKernelLogs=yes
@@ -312,12 +339,14 @@ RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK
 LockPersonality=yes
 MemoryDenyWriteExecute=yes
 SystemCallArchitectures=native
-# What ordinary services call, minus the calls that need privileges. A refused
+# What ordinary services call, minus the calls that need privileges, except those
+# setpriv makes to use the last two capabilities above. A refused
 # call fails (EPERM) instead of killing the scan. @resources stays allowed: Syft
 # raises its open-files limit. No ProtectProc: the stale-lock check in the agent
 # has to see other processes of root.
 SystemCallFilter=@system-service
 SystemCallFilter=~@privileged
+SystemCallFilter=@setuid capset
 SystemCallErrorNumber=EPERM
 EOF
 	cat >"$UNIT_DIR/labwarden-agent.timer" <<EOF

@@ -491,6 +491,94 @@ func TestImageTargetLinkingAndCounts(t *testing.T) {
 	}
 }
 
+// Rootless Podman: every user's engine has its own containers and images, so
+// what one of them holds under a reference says nothing about another's.
+func TestImageTargetLinkingPerEngine(t *testing.T) {
+	for _, listFirst := range []bool{true, false} {
+		s := openTest(t)
+		ctx := context.Background()
+		img := fixture(t, "alpine312.json")
+		const repo = "docker.io/library/nginx"
+		id := func(c string) string { return "sha256:" + strings.Repeat(c, 64) }
+		ctr := func(name, imageID string) ContainerImage {
+			return ContainerImage{Container: name, Ref: "nginx:1.27", Registry: "docker.io", Repository: repo, Tag: "1.27", ImageID: imageID}
+		}
+		byID := ContainerImage{Container: "alice/by-id", Ref: id("4"), ImageID: id("4")}
+		// The agent cuts a name so that the user still fits into 512 bytes.
+		longRef := "registry.example/" + strings.Repeat("a", 495)
+		long := ContainerImage{Container: "alice/long", Ref: longRef, ImageID: id("5")}
+		longTarget := longRef[:504] + " (alice)"
+		// bob has root's very image, but nothing of bob's was scanned.
+		list := []ContainerImage{ctr("web", id("1")), ctr("alice/web", id("2")), byID, long, ctr("bob/web", id("1"))}
+		want := map[string]string{"web": "nginx:1.27", "alice/web": "nginx:1.27 (alice)", "alice/by-id": shortID(id("4")) + " (alice)", "alice/long": longTarget, "bob/web": ""}
+
+		if _, err := s.Heartbeat(ctx, IngestMeta{Host: "pod-1", Kind: "docker"}); err != nil {
+			t.Fatal(err)
+		}
+		if listFirst {
+			if err := s.ReplaceHostImages(ctx, "pod-1", list); err != nil {
+				t.Fatal(err)
+			}
+		}
+		for _, target := range []string{"nginx:1.27", "nginx:1.27 (alice)", shortID(id("4")) + " (alice)", longTarget} {
+			if _, err := s.IngestReport(ctx, IngestMeta{Host: "pod-1", Kind: "docker", Target: target}, img); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if !listFirst {
+			if err := s.ReplaceHostImages(ctx, "pod-1", list); err != nil {
+				t.Fatal(err)
+			}
+		}
+		for container, target := range want {
+			var got string
+			if err := s.r.QueryRowContext(ctx, `SELECT COALESCE(t.name,'') FROM container_images ci
+				LEFT JOIN targets t ON t.id = ci.target_id WHERE ci.container = ?`, container).Scan(&got); err != nil {
+				t.Fatal(err)
+			}
+			if got != target {
+				t.Errorf("list first %v: %s links to %q, want %q", listFirst, container, got, target)
+			}
+		}
+	}
+}
+
+// Root and a user can run the same image on one host. Both scans belong to the
+// image: one left out would get fixes for the host's own packages.
+func TestImageWithTwoTargetsOnOneHost(t *testing.T) {
+	ctx := context.Background()
+	s := openTest(t)
+	id := "sha256:" + strings.Repeat("1", 64)
+	var targets []int64
+	for _, target := range []string{"nginx:1.27", "nginx:1.27 (alice)"} {
+		res, err := s.IngestReport(ctx, IngestMeta{Host: "pod-1", Kind: "docker", Target: target}, fixture(t, "alpine312.json"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		targets = append(targets, res.TargetID)
+	}
+	img := ContainerImage{Container: "web", Ref: "nginx:1.27", Registry: "docker.io", Repository: "docker.io/library/nginx", Tag: "1.27", ImageID: id}
+	alice := img
+	alice.Container = "alice/web"
+	if err := s.ReplaceHostImages(ctx, "pod-1", []ContainerImage{img, alice}); err != nil {
+		t.Fatal(err)
+	}
+	tx, err := s.r.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback()
+	c, err := loadPatchContext(ctx, tx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, id := range targets {
+		if len(c.imagesByTarget[id]) != 1 {
+			t.Errorf("target %d belongs to %d images, want 1", id, len(c.imagesByTarget[id]))
+		}
+	}
+}
+
 func TestReplaceHostImagesUnknownHost(t *testing.T) {
 	if err := openTest(t).ReplaceHostImages(context.Background(), "nobody", nil); err == nil {
 		t.Error("unknown host accepted")

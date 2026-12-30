@@ -48,9 +48,10 @@ Serve the dashboard over HTTPS before you sign in from other machines or connect
 
 1. Open the dashboard at its HTTPS address, not `localhost`: the commands use the address in your browser. Then click **Add host** in the top bar.
 2. Choose the kind of host:
-   - **Linux machine:** scans the machine's packages and, if Docker is present, its running containers.
+   - **Linux machine:** scans the machine's packages and, if Docker or Podman is present, its running containers.
    - **Docker host:** scans running container images through the Docker socket.
    - **Docker Compose:** the same, through a read-only socket proxy. This is the recommended choice for Docker hosts.
+   - **Podman host:** scans the images of root's Podman containers. For rootless ones, see [Podman](../setup/agent-podman.md).
 3. Create the enrollment token. LabWarden fills in the commands with your dashboard URL, the token and, for Linux, the installer checksum.
 4. Run the commands on the host.
 

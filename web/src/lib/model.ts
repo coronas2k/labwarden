@@ -80,6 +80,10 @@ export const imageKey = (i: Pick<ImageRow, "repository" | "tag" | "pinned_digest
 export const imageNewest = (i: Pick<ImageRow, "newest_tag" | "newest_in_major">) => i.newest_in_major || i.newest_tag || ""
 export const imageMajor = (i: Pick<ImageRow, "newest_tag" | "newest_in_major">) =>
   i.newest_in_major && i.newest_tag && i.newest_tag !== i.newest_in_major ? i.newest_tag : ""
+// What the agent calls the scan of an image: a container started from a bare
+// ID has no reference, so its first 12 characters stand in.
+export const imageScanName = (i: Pick<ImageRow, "ref" | "name">) =>
+  i.ref.startsWith("sha256:") ? i.ref.slice(7, 19) : i.ref || i.name
 export const imageScanned = (i: Pick<ImageRow, "total" | "target_id" | "hosts">) =>
   i.total > 0 || i.target_id > 0 || i.hosts.some((h) => Boolean(h.target_id))
 

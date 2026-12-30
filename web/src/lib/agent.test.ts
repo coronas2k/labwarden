@@ -48,6 +48,13 @@ describe("agent snippets", () => {
     expect(s.docker).toContain(agentImage)
     expect(s.docker).toContain("LABWARDEN_TOKEN=vxe_placeholder_token")
 
+    expect(s.podman).toContain("systemctl enable --now podman.socket")
+    expect(s.podman).toContain("--cap-drop ALL --cap-add DAC_OVERRIDE")
+    expect(s.podman).toContain("--security-opt no-new-privileges --security-opt label=disable")
+    expect(s.podman).toContain("/run/podman/podman.sock:/var/run/docker.sock:ro")
+    expect(s.podman).toContain(agentImage)
+    expect(s.podman).toContain("LABWARDEN_TOKEN=vxe_placeholder_token")
+
     expect(s.compose).toContain("tecnativa/docker-socket-proxy:lts@sha256:")
     expect(s.compose).toContain('INFO: "1", POST: "0"')
     expect(s.compose).toContain("read_only: true")

@@ -158,7 +158,7 @@ The installer runs as root, so it checks everything it downloads:
 The agent runs as root (it has to read the whole filesystem and, optionally, Docker), so it is written defensively:
 
 - **Secrets stay off the command line.** The token and credential are passed to `curl` through a private file, never as command arguments, so other users on the host can't see them in the process list.
-- **It never evaluates host files.** The OS name is parsed from `/etc/os-release` (or, in the Docker agent, from Docker's engine information) as text instead of being run as shell code. The settings file `/etc/labwarden/agent.env` is only loaded if root owns it and nobody else can write to it.
+- **It never evaluates host files.** The OS name is parsed from `/etc/os-release` (or, in the Docker agent, from Docker's or Podman's engine information) as text instead of being run as shell code. The settings file `/etc/labwarden/agent.env` is only loaded if root owns it and nobody else can write to it.
 - **Its lock is private.** The lock that stops two runs at once lives in `/var/lib/labwarden`, not in the shared `/tmp`.
 - **What it prints is cleaned.** Control characters are stripped from what it sends and from what it logs, so a crafted package name or server reply can't mess with your terminal or logs.
 - **Unpacked container images are kept harmless.** When it unpacks a container's filesystem to catalogue it, it doesn't keep the original owners or permissions, and clears any setuid or setgid bits.
@@ -187,6 +187,8 @@ You have two options:
 ## Docker access
 
 Access to the Docker socket is effectively root on that host, even when it is mounted read-only. To limit this, a Docker agent can read Docker through a **socket proxy** instead of the socket itself. The Compose snippet in **Add host → Docker Compose** sets this up with `tecnativa/docker-socket-proxy`, allowing only reading containers, images and general engine information (`CONTAINERS=1 IMAGES=1 INFO=1 POST=0`). Engine information includes details such as the host name, kernel version and configured registries; the agent keeps only the name of the operating system. Point the agent at it with `LABWARDEN_DOCKER_URL`.
+
+Podman's root socket is just as powerful. A [rootless Podman](setup/agent-podman.md#security) socket belongs to an ordinary user, who decides what it answers. The Linux agent, which runs as root, treats it as untrusted: it only uses a socket owned by that user, connects with that user's rights so a socket that turns into a link leads nowhere they could not go themselves, limits the time, disk space and memory it takes, and scans images only from an exported file. Any other socket counts as root's only if root owns every directory and link on the way to it. What it finds is labelled with the user's name, so one user can't stand in for another or for root. If you point the agent at a single socket, there is nothing to tell apart and the label is left out.
 
 ## The containers themselves
 
