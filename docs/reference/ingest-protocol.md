@@ -8,12 +8,13 @@ This page describes what agents send to the server. Agents use only `/api/v1/ing
 0. First run only:  POST /api/v1/ingest/enroll  (Bearer vxe_… enrollment token)
                       └─ returns per-host credential (vxa_…)
 1. Start run:       POST /api/v1/ingest/run     { status: "started", ... }
-2. For each target: POST /api/v1/ingest/sbom    (gzipped Syft JSON)
-3. On warnings:     POST /api/v1/ingest/event   { host, level, message, run_id }
-4. Finish run:      POST /api/v1/ingest/run     { status: "ok"|"error", targets, images, repos }
+2. Ask what is held: GET /api/v1/ingest/sboms   (skips unchanged images the server has)
+3. For each target: POST /api/v1/ingest/sbom    (gzipped Syft JSON; not for unchanged images)
+4. On warnings:     POST /api/v1/ingest/event   { host, level, message, run_id }
+5. Finish run:      POST /api/v1/ingest/run     { status: "ok"|"error", targets, images, repos }
 ```
 
-Steps 1–4 authenticate with `Authorization: Bearer <vxa_credential>`. Every credential is bound to a single host name — naming a different host returns `403 Forbidden` and logs a warning.
+Steps 1–5 authenticate with `Authorization: Bearer <vxa_credential>`. Every credential is bound to a single host name — naming a different host returns `403 Forbidden` and logs a warning.
 
 ---
 
@@ -51,12 +52,23 @@ Records the start or completion of a scan run.
 | `run_id` | `string` | No | Identifier correlating run, SBOMs, and events |
 | `status` | `string` | Yes | `started`, `ok`, or `error` |
 | `message` | `string` | No | Optional human-readable summary |
-| `targets` | `string[]` | On `ok` | Complete list of scanned target names. On `status="ok"`, targets absent from this list are **retired** (`[]` retires all; omitted/`null` retires none; ignored on `error`). |
+| `targets` | `string[]` | On `ok` | Complete list of target names, including unchanged images whose SBOM was not sent again. On `status="ok"`, targets absent from this list are **retired** (`[]` retires all; omitted/`null` retires none; ignored on `error`). |
 | `images` | `object[]` | Docker only | Complete list of running containers on this host (max `1000` entries; more returns `400`). Each entry has `{ container, ref, image_id, repo_digests, created }`. `container` is the container's name, or `<label>/<name>` when it runs on another engine than the host's main one, such as a user's rootless Podman. The target of such an image is named `<ref> (<label>)`. Replaces the host's stored container list and queues upstream image checks. Omit the field to keep the stored list; `[]` means nothing is running. An entry with an invalid name, reference or image ID is dropped with a warning in **Activity → Log**. |
 | `repos` | `object` | No | What the host's package manager would install, on the final call: `{ age, packages }`. `age` is the number of seconds since the package lists were refreshed. `packages` lists every installed OS package (max `10000`; more returns `400`) as `{ name, version, candidate, origin, held, source }`: `candidate` only when a newer version is on offer, `origin` only when the distribution did not publish the package, `held` only when it is on hold, `source` (the version of the source package the candidate was built from) only when the package manager tells it. Replaces the host's stored answer; omitting it on the final call removes that answer. |
 
 - **Compatibility:** `images` requires LabWarden 0.3.0 or later, and `repos` a version after 0.7.3. An older server answers `400` to an unknown field, and the agent sends the run again without it. Upgrade the server before the agents. When a server refuses the container list for another reason, the agent reports the run as an error with that reason.
 - **Response:** `202 Accepted` (`{"ok": true}` on `started`; `{"ok": true, "retired": <count>}` on `ok`/`error`).
+
+---
+
+## `GET /api/v1/ingest/sboms`
+
+Lists the SBOMs the server holds for the host and has matched with its current Grype version and database. The agent skips an unchanged container image only when the SBOM it uploaded for it is still listed under the image's target name.
+
+- **Auth:** `Authorization: Bearer <host-credential>`
+- **Query parameters:** `host` (optional; another host's name returns `403`)
+- **Response:** `200 OK`, `text/plain`: one `<sha256> <target>` line per target. `<sha256>` is the hash of the uncompressed SBOM as uploaded; everything after the first space is the target name. Retired targets are left out, and so is an SBOM that is still queued, could not be matched, was last matched with another Grype version or database, could not be indexed for the package inventory, or whose file is missing or empty. An empty answer means that every image has to be uploaded, for example because the server has no Grype database yet.
+- **Compatibility:** needs a server version after 0.7.3. An older one answers `404`, and the agent catalogs and uploads every image.
 
 ---
 

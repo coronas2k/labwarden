@@ -7,7 +7,7 @@ This page explains when scans run and what hardware they need. Agents list packa
 | Source | Mechanism |
 |---|---|
 | **Linux VMs** | `install.sh` sets up a **systemd timer** (`OnCalendar` every 6 hours, `RandomizedDelaySec=15m`, `Persistent=true` so missed runs catch up after reboot). Without systemd (Alpine, containers), it writes `/etc/cron.d/labwarden-agent` at a random minute. A lock in `/var/lib/labwarden` prevents overlapping runs. |
-| **Docker hosts** | The `labwarden-agent` container runs a scan, sleeps `LABWARDEN_INTERVAL` seconds (default `21600`), and repeats. It lists running containers through the Docker socket (mounted read-only) or a socket proxy and catalogs each distinct image. If a tag moved due to a rebuild, it scans the exact image ID currently running; if that image was already deleted, it falls back to the container filesystem. `LABWARDEN_DOCKER_LABEL` restricts scanning to labeled containers. |
+| **Docker hosts** | The `labwarden-agent` container runs a scan, sleeps `LABWARDEN_INTERVAL` seconds (default `21600`), and repeats. It lists running containers through the Docker socket (mounted read-only) or a socket proxy and catalogs each distinct image that is new or [has changed](#when-nothing-changed). If a tag moved due to a rebuild, it scans the exact image ID currently running; if that image was already deleted, it falls back to the container filesystem. `LABWARDEN_DOCKER_LABEL` restricts scanning to labeled containers. |
 | **Central registry scans** | Added under **Settings → Registry scans**. Every configured interval, the server catalogs `registry:<ref>` with Syft, stores the SBOM, and queues Grype matching — no agent needed. |
 | **Nightly Grype DB update** | At `LABWARDEN_DB_UPDATE_AT` (default `03:00` in `TZ`), the server checks for a new Grype DB (~3.4 GB), downloads it beside the live copy, and swaps it in atomically so scans never wait. A new DB queues a re-match of every stored SBOM. On startup, the DB is only checked if missing or older than 36 hours. |
 
@@ -15,7 +15,25 @@ This page explains when scans run and what hardware they need. Agents list packa
 
 ### When nothing changed
 
-An agent often uploads the same package list as last time. When the SBOM, the Grype version and the Grype database are all the same as in the target's latest scan, the result cannot differ, so the server keeps the findings and does not run Grype. The same goes for registry scans.
+**On the agent:** a container image that has not changed since its last upload is not cataloged again for 7 days (`LABWARDEN_RESCAN_DAYS`; `0` catalogs every image on every run). The image stays in the run's report, and the server matches its stored SBOM against every new Grype database, so new vulnerabilities still show up. The agent catalogs an image earlier when:
+
+- the image, its name, the agent or Syft is new,
+- it was not running, or not scanned, on the run before,
+- the server does not hold the SBOM this agent uploaded for it: the upload or its matching failed, another image's SBOM replaced it, or you restored a backup of the dashboard,
+- the server's result for it is not from the current Grype version and database (a re-match failed or is still running, the server was upgraded, or you restored an older database), or its package list could not be read,
+- the agent has an SBOM left over from an earlier failed upload to send,
+- the image was deleted while its container runs, so the agent scans the container's own files,
+- two running images share its name, as during a rolling update.
+
+::: tip Update the database between agent runs
+A run that starts while the nightly update re-matches the stored SBOMs catalogs the images still waiting again. With the default schedule, Linux agents run at 00:00, 06:00, 12:00 and 18:00 in the host's time zone, plus up to 15 minutes, and the server updates at 03:00 UTC. That is 06:00 in UTC+3, for example. If the two meet, set `LABWARDEN_DB_UPDATE_AT` to a time between runs, such as `04:30`, and `TZ` to your time zone.
+:::
+
+The agent asks the server at the start of each run which SBOMs it holds with a current result. An image left out is cataloged and uploaded again, which repairs it. A server older than the agent does not know that question; the agent then catalogs every image on every run.
+
+File systems (`LABWARDEN_SCAN_PATHS`) are cataloged on every run.
+
+**On the server:** an agent often uploads the same package list as last time. When the SBOM, the Grype version and the Grype database are all the same as in the target's latest scan, the result cannot differ, so the server keeps the findings and does not run Grype. The same goes for registry scans.
 
 The run still counts: the host stays fresh, and the scan appears under **Activity → All scans** with no new or fixed findings. **Activity → Log** says that the SBOM and the database are unchanged. **Match again** and a new database always match every SBOM. If you changed a Grype setting on the server, use **Match again** to apply it right away.
 
@@ -41,7 +59,7 @@ LabWarden keeps its data in SQLite files on the server and is built to run as a 
 
 ## Agent resource cost
 
-An agent run is a short burst followed by idle sleep. Measured on 6 CPUs with pinned Syft `1.57` and agent defaults (file hashing disabled, `GOGC=50`):
+An agent run is a short burst followed by idle sleep. Unchanged container images cost next to nothing until they are [cataloged again](#when-nothing-changed). Measured on 6 CPUs with pinned Syft `1.57` and agent defaults (file hashing disabled, `GOGC=50`):
 
 | Target | Scan duration | Peak Syft RAM | Temporary disk |
 |---|---|---|---|

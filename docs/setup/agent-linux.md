@@ -69,7 +69,7 @@ Don't work around certificate errors with `curl -k`. That turns off the very che
 | `/usr/local/bin/syft` | Syft, the tool that lists packages |
 | `/etc/labwarden/agent.env` | Settings, readable by root only. It still contains the enrollment token. |
 | `/etc/labwarden/ca.pem` | Your CA certificate, if you gave one |
-| `/var/lib/labwarden/` | The host's own credential and unsent results, readable by root only |
+| `/var/lib/labwarden/` | The host's own credential, unsent results and the list of container images already uploaded, readable by root only |
 | `labwarden-agent.service` and `.timer` | The systemd schedule, every 6 hours plus a random delay of up to 15 minutes. Missed runs catch up after a reboot. |
 | `/etc/cron.d/labwarden-agent` | The cron schedule on machines without systemd, logging to `/var/log/labwarden-agent.log` |
 
@@ -88,6 +88,7 @@ Pass these on the installer's command line, next to `LABWARDEN_URL` and `LABWARD
 | `LABWARDEN_CRON` | every 6 hours at a random minute | cron schedule, used without systemd |
 | `LABWARDEN_INTERVAL` | `21600` | Seconds between scans. If you change the schedule, change this to match, so the dashboard knows when a host has gone quiet. |
 | `LABWARDEN_CA_FILE` | none | CA certificate to trust for the dashboard |
+| `LABWARDEN_RESCAN_DAYS` | `7` | With container scans: days before a container image that hasn't changed is scanned again. The dashboard keeps each image's package list and checks it against every new vulnerability database, so new vulnerabilities still show up in between. `0` scans every image on every run. The filesystem is scanned on every run. |
 | `LABWARDEN_RUN_NOW` | `1` | Set to `0` to skip the first scan |
 
 Example: scan only `/opt` and `/srv` once a day at 02:00, in the group `media`:
@@ -100,7 +101,7 @@ sudo LABWARDEN_URL=https://labwarden.example.lan LABWARDEN_TOKEN=<token> \
 
 ## Checking that it works
 
-- **In the dashboard:** the host appears under **Hosts**, and each run is listed under **Activity → All scans**. Errors and warnings from the agent appear under **Activity → Log**.
+- **In the dashboard:** the host appears under **Hosts**, and what each run uploads is listed under **Activity → All scans**. Container images that have not changed are not uploaded again ([details](../concepts/scanning-and-sizing.md#when-nothing-changed)), so a run without anything new adds no scan. Errors and warnings from the agent appear under **Activity → Log**.
 - **On a systemd machine:**
 
   ```bash

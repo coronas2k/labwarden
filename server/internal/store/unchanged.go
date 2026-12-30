@@ -81,7 +81,7 @@ func (s *Store) RecordUnchanged(ctx context.Context, m IngestMeta, grypeVersion,
 	if err := pruneTargetFindingsTx(ctx, tx, res.TargetID); err != nil {
 		return nil, err
 	}
-	// Also stores m, which a later re-match reports the host with.
+	// Also stores m, which names the host and target of a later re-match.
 	if res.NeedsPackageIndex, err = upsertTargetSBOMTx(ctx, tx, res.TargetID, m.SBOMSHA, m.SBOMSize, m, ts); err != nil {
 		return nil, fmt.Errorf("record target sbom: %w", err)
 	}

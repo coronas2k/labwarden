@@ -138,6 +138,32 @@ func (s *Server) ingestSBOM(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
+// heldSBOMs lists the SBOMs of the agent's host that are matched with the
+// current Grype and DB, one line per live target: "<SHA-256 of the
+// uncompressed SBOM> <target>". The agent skips an unchanged image only when
+// the SBOM it uploaded for it is still listed; anything left out is uploaded
+// again, which repairs it. Plain text, because the agent has no JSON parser on
+// every host.
+func (s *Server) heldSBOMs(w http.ResponseWriter, r *http.Request) {
+	host, ok := s.agentHost(w, r, strings.TrimSpace(r.URL.Query().Get("host")))
+	if !ok {
+		return
+	}
+	sc := s.scan.Status()
+	held, err := s.st.HostSBOMs(r.Context(), host, sc.GrypeVersion, sc.DBBuilt)
+	if err != nil {
+		s.storeErr(w, r, err)
+		return
+	}
+	w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+	for _, h := range held {
+		// After a restore of the database alone, a file can be missing.
+		if s.cfg.SBOMs != nil && s.cfg.SBOMs.Has(h.SHA256) {
+			fmt.Fprintf(w, "%s %s\n", h.SHA256, h.TargetName)
+		}
+	}
+}
+
 type eventIn struct {
 	Host    string `json:"host"`
 	Level   string `json:"level"`

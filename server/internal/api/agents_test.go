@@ -6,14 +6,21 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"fmt"
+	"io"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"testing"
 
 	"github.com/coronas2k/labwarden/agent"
+	"github.com/coronas2k/labwarden/server/internal/grype"
+	"github.com/coronas2k/labwarden/server/internal/sboms"
+	"github.com/coronas2k/labwarden/server/internal/scanner"
 	"github.com/coronas2k/labwarden/server/internal/store"
 )
 
@@ -418,5 +425,151 @@ func TestRunHostRepos(t *testing.T) {
 	}
 	if code := run(`{"age":-5,"packages":[]}`); code != http.StatusBadRequest {
 		t.Errorf("negative age: status %d, want 400", code)
+	}
+}
+
+// fakeScanner has a Grype of this version and a DB of this build. The DB file
+// is not one, so the scanner asks grype about it.
+func fakeScanner(t *testing.T, files *sboms.Files, st *store.Store, version, built string) *scanner.Scanner {
+	t.Helper()
+	dir := t.TempDir()
+	if err := os.Mkdir(filepath.Join(dir, "6"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for name, content := range map[string]string{
+		"6/vulnerability.db": "not a database",
+		"6/import.json":      `{"digest":"xxh64:0"}`,
+		"grype": fmt.Sprintf(`#!/bin/sh
+case "$1 $2" in
+version*) echo '{"version":%q}' ;;
+"db check") echo '{"updateAvailable":false}' ;;
+"db status") echo '{"schemaVersion":"v6.1.10","built":%q,"valid":true}' ;;
+*) exit 1 ;;
+esac
+`, version, built),
+	} {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(content), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Setenv("GRYPE_DB_CACHE_DIR", dir)
+	sc := scanner.New(filepath.Join(dir, "grype"), "", files, st, slog.New(slog.DiscardHandler))
+	sc.Init(t.Context())
+	if _, err := sc.UpdateDB(t.Context(), 0); err != nil {
+		t.Fatal(err)
+	}
+	if got := sc.Status(); got.GrypeVersion != version || got.DBBuilt != built {
+		t.Fatalf("fake scanner status = %+v", got)
+	}
+	return sc
+}
+
+// TestAgentListsHeldSBOMs: an agent skips an image only when this list still
+// has the SBOM it uploaded, so it must leave out whatever another upload would
+// repair: no match, one made with an older Grype or DB, no package index, no file.
+func TestAgentListsHeldSBOMs(t *testing.T) {
+	dir := t.TempDir()
+	files, err := sboms.New(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv, st := newTestAPI(t, func(c *Config) { c.SBOMs = files })
+	ts := httptest.NewServer(srv.Handler())
+	t.Cleanup(ts.Close)
+	ctx := t.Context()
+	current, err := grype.Parse(bytes.NewReader(fixture(t)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var targets []string
+	holdMatched := func(host, target, sbom, version, built string) (string, int64) {
+		t.Helper()
+		rep := *current
+		rep.Descriptor.Version, rep.Descriptor.DB.Status.Built = version, built
+		sha, size, err := files.Put(strings.NewReader(sbom))
+		if err != nil {
+			t.Fatal(err)
+		}
+		res, err := st.IngestReport(ctx, store.IngestMeta{Host: host, Kind: "docker", Target: target, RunID: "r1", Source: "agent",
+			SBOMSHA: sha, SBOMSize: size}, &rep)
+		if err != nil {
+			t.Fatal(err)
+		}
+		targets = append(targets, target)
+		return sha, res.TargetID
+	}
+	version, built := current.Descriptor.Version, current.DBBuilt()
+	hold := func(host, target, sbom string) (string, int64) {
+		t.Helper()
+		return holdMatched(host, target, sbom, version, built)
+	}
+	get := func(cred, query string) (int, string) {
+		t.Helper()
+		req, _ := http.NewRequest(http.MethodGet, ts.URL+"/api/v1/ingest/sboms"+query, nil)
+		if cred != "" {
+			req.Header.Set("Authorization", "Bearer "+cred)
+		}
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer resp.Body.Close()
+		b, err := io.ReadAll(resp.Body)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if resp.StatusCode == http.StatusOK && resp.Header.Get("Content-Type") != "text/plain; charset=utf-8" {
+			t.Errorf("content type %q", resp.Header.Get("Content-Type"))
+		}
+		return resp.StatusCode, string(b)
+	}
+
+	web, _ := hold("dock-1", "web:1 (alice)", `{"artifacts":[]}`)
+	db, _ := hold("dock-1", "db:1", `{"artifacts": []}`)
+	// A database restored without its SBOM files, and a file cut short.
+	lost, _ := hold("dock-1", "lost:1", `{"artifacts":  []}`)
+	if err := os.Remove(filepath.Join(dir, lost+".json.gz")); err != nil {
+		t.Fatal(err)
+	}
+	empty, _ := hold("dock-1", "empty:1", `{"artifacts":   []}`)
+	if err := os.Truncate(filepath.Join(dir, empty+".json.gz"), 0); err != nil {
+		t.Fatal(err)
+	}
+	unindexed, id := hold("dock-1", "unindexed:1", `{"artifacts":    []}`)
+	if err := st.MarkTargetPackagesFailed(ctx, id, unindexed, "cannot open stored SBOM"); err != nil {
+		t.Fatal(err)
+	}
+	// Restored from a backup, or left by a re-match that gave up.
+	holdMatched("dock-1", "old-db:1", `{"artifacts":     []}`, version, "2026-01-01T00:00:00Z")
+	holdMatched("dock-1", "old-grype:1", `{"artifacts":      []}`, "0.1.0", built)
+	if _, err := st.CompleteRun(ctx, store.IngestMeta{Host: "dock-1", Kind: "docker"}, "ok", targets); err != nil {
+		t.Fatal(err)
+	}
+	hold("dock-1", "retired:1", `{"artifacts":       []}`)
+	if _, err := st.CompleteRun(ctx, store.IngestMeta{Host: "dock-1", Kind: "docker"}, "ok", targets[:len(targets)-1]); err != nil {
+		t.Fatal(err)
+	}
+	hold("dock-2", "other:1", `{"artifacts":[]}`)
+	cred := enroll(t, st, "dock-1")
+	if code, body := get(cred, ""); code != http.StatusOK || body != "" {
+		t.Errorf("without a Grype DB: %d %q; want 200 and nothing", code, body)
+	}
+	srv.scan = fakeScanner(t, files, st, version, built)
+	want := db + " db:1\n" + web + " web:1 (alice)\n"
+	for _, q := range []string{"", "?host=dock-1"} {
+		if code, body := get(cred, q); code != http.StatusOK || body != want {
+			t.Errorf("GET /ingest/sboms%s = %d %q; want 200 %q", q, code, body, want)
+		}
+	}
+	if code, body := get(enroll(t, st, "new"), ""); code != http.StatusOK || body != "" {
+		t.Errorf("a host without scans: %d %q; want 200 and nothing", code, body)
+	}
+	if code, _ := get(cred, "?host=dock-2"); code != http.StatusForbidden {
+		t.Errorf("another host's list: status %d, want 403", code)
+	}
+	for _, c := range []string{"", testToken} {
+		if code, _ := get(c, ""); code != http.StatusUnauthorized {
+			t.Errorf("without a host credential: status %d, want 401", code)
+		}
 	}
 }

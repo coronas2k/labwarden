@@ -107,7 +107,7 @@ LabWarden is built for a home lab or a small trusted network. Don't expose it to
 | Admin password, or an account you let in through your [identity provider](docs/guides/single-sign-on.md) | Everything in the web UI. Sessions can be ended from Settings, and password logins are rate limited. |
 | Read-only API token (`vxr_…`) | Read a fixed list of dashboard endpoints (and `/metrics` when enabled) until it expires. It cannot change anything or read secrets, logs, system status or raw SBOMs. |
 | Enrollment token (`vxe_…`) | Only enroll new hosts, within its expiry and host limit. |
-| Host credential (`vxa_…`) | Send reports for its own host only. If one is stolen, reset it on the host's page and revoke the token that enrolled the host. |
+| Host credential (`vxa_…`) | Send reports for its own host only, and list which SBOMs the server holds for it. If one is stolen, reset it on the host's page and revoke the token that enrolled the host. |
 
 - **Use HTTPS.** Without TLS, the admin password, tokens, credentials and SBOMs cross your network in clear text.
 - **Check the installer.** It runs as root. Download it, compare its SHA-256 with the one shown in the dashboard, then run it.

@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"time"
 )
 
 // SetTargetSBOM records sha as the latest SBOM of a target, with the
@@ -93,6 +94,45 @@ func (s *Store) TargetSBOMExport(ctx context.Context, targetID int64) (*TargetSB
 	info.SHA256 = sha.String
 	info.Retired = retired.Valid
 	return &info, nil
+}
+
+// HeldSBOM is an SBOM of a live target that needs no new upload.
+type HeldSBOM struct {
+	TargetName string
+	SHA256     string
+}
+
+// HostSBOMs lists the SBOMs of a host's live targets, by target name, that
+// another upload would not improve: the latest scan used this Grype version
+// and DB build (as in RecordUnchanged), and the packages could be indexed. An
+// SBOM is recorded together with its first match, so one that is still queued,
+// or that could not be matched, is not listed either.
+func (s *Store) HostSBOMs(ctx context.Context, host, grypeVersion, dbBuilt string) ([]HeldSBOM, error) {
+	built, err := time.Parse(time.RFC3339, dbBuilt)
+	if err != nil || grypeVersion == "" {
+		return nil, nil
+	}
+	rows, err := s.r.QueryContext(ctx, `SELECT t.name, ts.sha256, sc.db_built FROM hosts h
+		JOIN targets t ON t.host_id = h.id AND t.retired_at IS NULL
+		JOIN target_sboms ts ON ts.target_id = t.id AND ts.pkgs_status <> 'failed'
+		JOIN scans sc ON sc.id = t.latest_scan_id
+		WHERE h.name = ? AND sc.grype_version = ? ORDER BY t.name`, host, grypeVersion)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var held []HeldSBOM
+	for rows.Next() {
+		var h HeldSBOM
+		var scanBuilt string
+		if err := rows.Scan(&h.TargetName, &h.SHA256, &scanBuilt); err != nil {
+			return nil, err
+		}
+		if t, err := time.Parse(time.RFC3339, scanBuilt); err == nil && t.Equal(built) {
+			held = append(held, h)
+		}
+	}
+	return held, rows.Err()
 }
 
 // LiveSBOMTargets lists targets that are not retired and have an SBOM.
