@@ -1026,6 +1026,13 @@ watch_scan() {
 	done
 }
 
+# stop_watch <pid>: ends watch_scan. With KILL, because a TERM that arrives while
+# the new shell still has this one's traps is lost, and wait would never return.
+stop_watch() {
+	kill -9 "$1" 2>/dev/null
+	wait "$1" 2>/dev/null
+}
+
 # scan <syft-source> <target-name>
 scan() {
 	_src=$1 _name=$2
@@ -1057,10 +1064,7 @@ scan() {
 	# shellcheck disable=SC2086,SC2016 # $$ is that of the shell that becomes Syft
 	GOGC=$SYFT_GOGC TMPDIR="$WORK/syft" $_limit sh -c 'echo $$ >"$0" && exec "$@"' "$WORK/syft.pid" \
 		$LOWER "$SYFT" scan "$_src" -o syft-json -q $_excl >"$WORK/syft/sbom.json" 2>"$WORK/syft.err" || _rc=$?
-	if [ -n "$_watch" ]; then
-		kill "$_watch" 2>/dev/null
-		wait "$_watch" 2>/dev/null
-	fi
+	[ -z "$_watch" ] || stop_watch "$_watch"
 	if [ "$_rc" -ne 0 ]; then
 		set +f
 		rm -rf "$WORK/syft"
