@@ -19,7 +19,8 @@ This page explains when scans run and what hardware they need. Agents list packa
 
 - the image, its name, the agent or Syft is new,
 - it was not running, or not scanned, on the run before,
-- its last upload failed,
+- its last upload failed, or an SBOM left over from an earlier failed upload was sent on the run before,
+- the image was deleted while its container runs, so the agent scans the container's own files,
 - two running images share its name, as during a rolling update.
 
 File systems (`LABWARDEN_SCAN_PATHS`) are cataloged on every run.

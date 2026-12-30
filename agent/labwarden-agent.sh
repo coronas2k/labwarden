@@ -907,7 +907,8 @@ export_container() {
 # again until its entry is LABWARDEN_RESCAN_DAYS old. Each run rewrites the file
 # with only the images it still runs, so an image that comes back after a pause
 # is uploaded again; a run without container scans, a new credential, or a
-# spooled upload that went through late, removes it.
+# spooled upload that went through late, removes it. A container scanned from
+# its own files is never listed: they change under the same image ID.
 
 # unchanged <image-id> <target-name>: prints when this image was uploaded, if
 # that was recent enough.
@@ -977,6 +978,7 @@ scan_image() {
 	fi
 	rm -f "$WORK/image.tar"
 	log info "image of $3 was removed while its container runs; scanning the container filesystem"
+	_from_files=1
 	if ! export_container "$2" "$WORK/rootfs"; then
 		_why=$(printable "$WORK/export.err")
 		event error "could not export container ${2%"${2#????????????}"} ($3)${_why:+: $_why}"
@@ -1024,8 +1026,12 @@ flush_spool() {
 		if upload "$f" "$(cat "$_base.query")" 2>/dev/null; then
 			rm -f "$f" "$_base.query"
 			# It replaced whatever the dashboard held under its name, maybe a
-			# newer image's SBOM: catalog every image again this run.
+			# newer image's SBOM: catalog every image again this run. The
+			# server matches uploads in parallel, so this one may still finish
+			# last: main keeps no cache of this run, and the next one catalogs
+			# every image once more.
 			rm -f "$SCANNED"
+			_late=1
 			event info "uploaded spooled SBOM $(basename "$f")"
 		elif [ $? -eq 2 ]; then
 			rm -f "$f" "$_base.query" # would block every newer spooled upload forever
@@ -1210,6 +1216,7 @@ main() {
 		enroll && run_status started "$_started"
 	fi
 	[ "$_code" = 202 ] || log warn "dashboard at $LABWARDEN_URL did not accept the run (HTTP ${_code:-none}); SBOMs will be spooled"
+	_late=0
 	flush_spool
 
 	failed=0
@@ -1295,15 +1302,16 @@ main() {
 					break
 				fi
 				forget_scanned "$name"
+				_from_files=0
 				if scan_image "$id" "$cid" "$ref" "$name"; then
-					keep_scanned "$id" "$name" "$(date +%s)"
+					[ "$_from_files" -eq 1 ] || keep_scanned "$id" "$name" "$(date +%s)"
 					scanned=$((scanned + 1))
 				else
 					failed=$((failed + 1))
 				fi
 			done <"$WORK/images.txt"
 		done 3<"$WORK/engines"
-		mv "$SCANNED.new" "$SCANNED"
+		if [ "$_late" -eq 0 ]; then mv "$SCANNED.new" "$SCANNED"; else rm -f "$SCANNED.new"; fi
 		if [ "$_listed" -eq 1 ]; then images="[$images]"; else images=""; fi
 	else
 		# This run retires the targets of the images; upload them again

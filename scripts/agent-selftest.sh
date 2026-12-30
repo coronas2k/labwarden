@@ -749,6 +749,7 @@ run_agent() { # run_agent [PATH]
 	run_rc=$?
 }
 echo 1 >"$SY/n"
+[ -n "$(ls "$SY/state/spool")" ] && rm -r "$SY/state/spool" # left by the runs above; sending it late would keep this run out of the cache
 run_agent
 check "a run reports the containers of both engines" 0 grep -q '"status":"ok".*"targets":\["web:aa","web:bb (alice)"\],"images":\[{"container":"c1",.*{"container":"alice/c1"' "$SY/last-run"
 check "a user's engine is read as that user" 0 grep -q -- '--euid=1000 --egid=1000 --groups=1000 curl .*/images/sha256:bb/get' "$SY/setpriv.calls"
@@ -1055,9 +1056,11 @@ case "$1 $2" in
 "ps -q") cut -d' ' -f1 "$STUB/containers" ;;
 "inspect --format") grep "^$4 " "$STUB/containers" | awk '{printf "\"/%s\",\"ref\":\"%s\",\"image_id\":\"%s\"\n", $1, $3, $2}' ;;
 "image inspect")
+	[ ! -e "$STUB/gone" ] || exit 1
 	case "$4" in *RepoDigests*) echo '"repo_digests":[],"created":""' && exit 0 ;; esac
 	eval "n=\${$#}" && awk -v n="$n" '$3 == n {print $2}' "$STUB/containers" | head -n1 ;;
-"save -o") echo tar >"$3" ;;
+"save -o") [ ! -e "$STUB/gone" ] && echo tar >"$3" ;;
+"export -o") tar -cf "$3" -C "$STUB/rootfs" etc ;;
 *) exit 1 ;;
 esac
 EOT
@@ -1166,6 +1169,23 @@ agent_run
 check "cache: a spooled upload that fails again stays spooled" 0 test -n "$(ls "$STUB/state/spool")"
 agent_run
 check "cache: images are cataloged again after a late spooled upload" 0 cataloged "docker:nginx:latest docker:redis:7 "
+# The server may still finish matching the late one after the newer uploads.
+agent_run
+check "cache: and once more on the run after it" 0 cataloged "docker:nginx:latest docker:redis:7 "
+agent_run
+check "cache: then they are unchanged" 0 cataloged ""
+# Without its image, the container's own files are scanned, and those change
+# under the same image ID.
+mkdir -p "$STUB/rootfs/etc" && echo ID=test >"$STUB/rootfs/etc/os-release"
+rm "$STUB/state/scanned"
+touch "$STUB/gone"
+agent_run
+from_container() { [ "$(grep -c '^dir:' "$STUB/cataloged")" = 2 ] && [ "$(grep -c . "$STUB/cataloged")" = 2 ]; }
+check "cache: containers without their image are cataloged from their files" 0 from_container
+agent_run
+check "cache: a container's files are cataloged on every run" 0 from_container
+rm "$STUB/gone"
+agent_run
 # A run killed after it uploaded a newer image, which is then rolled back.
 printf 'c1 sha256:i1 nginx:latest\nc3 sha256:i8 redis:7\n' >"$STUB/containers"
 touch "$STUB/kill"
