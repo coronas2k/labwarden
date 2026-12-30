@@ -164,6 +164,6 @@ describe("SettingsPage", () => {
     }
     expect(await remove(0)).toContain("It is no longer scanned, and its findings are closed.")
     expect(await remove(1)).not.toContain("the host")
-    expect(await remove(2)).toContain("It is the last image under alone, so that host is removed too, with its history, notes and decisions.")
+    expect(await remove(2)).toContain("It is the last image under alone. Unless an agent reports there too, that host is removed with its history, notes and decisions.")
   })
 })

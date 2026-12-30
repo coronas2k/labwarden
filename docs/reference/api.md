@@ -124,7 +124,7 @@ All mutating operations and sensitive reads require an admin session cookie. Req
 - **Triage:** `PUT /api/v1/vulnerabilities/{id}/triage`, `POST /api/v1/triage` (bulk), `DELETE /api/v1/triage/{id}`
 - **Hosts & SBOMs:** `PATCH /api/v1/hosts/{id}`, `DELETE /api/v1/hosts/{id}`, `DELETE /api/v1/hosts/{id}/credential`, `GET /api/v1/targets/{id}/sbom`
 - **Tokens & credentials:** `GET|POST /api/v1/tokens`, `DELETE /api/v1/tokens/{id}`, `GET /api/v1/agent-credentials`, `GET|POST /api/v1/api-tokens`, `DELETE /api/v1/api-tokens/{id}`
-- **Central scans:** `GET|POST /api/v1/central-targets`, `PATCH|DELETE /api/v1/central-targets/{id}`, `POST /api/v1/central-targets/{id}/scan`. `DELETE` also closes the image's findings, and removes its host when it was the last image there.
+- **Central scans:** `GET|POST /api/v1/central-targets`, `PATCH|DELETE /api/v1/central-targets/{id}`, `POST /api/v1/central-targets/{id}/scan`. `DELETE` also closes the image's findings, and removes its host when it was the last image there and no agent reports for that host.
 - **Notification channels:** `GET|POST /api/v1/notify/channels`, `PATCH|DELETE /api/v1/notify/channels/{id}`, `POST /api/v1/notify/channels/{id}/test` (see below)
 - **Operations & logs:** `GET /api/v1/events`, `GET /api/v1/system` (includes monotonic `data_version`), `POST /api/v1/images/check`, `POST /api/v1/db/update`, `POST /api/v1/rematch`, `POST /api/v1/notify/test`
 

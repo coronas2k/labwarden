@@ -27,6 +27,9 @@ type IngestMeta struct {
 	Source       string // agent | server
 	RunID        string
 	DurationMS   int64
+	// CentralID is the central target that is scanned. Nothing is stored, and
+	// ErrCentralRemoved returned, once it is gone.
+	CentralID int64 `json:"-"`
 	// Rematch marks a re-match of a stored SBOM: the host was not heard
 	// from, so its last_seen and details stay.
 	Rematch bool `json:"-"`
@@ -378,6 +381,17 @@ func upsertHost(ctx context.Context, tx *sql.Tx, m IngestMeta, ts string) (int64
 		grp = "default"
 	}
 	var id int64
+	if m.CentralID != 0 {
+		// SQLite gives the ID of a removed row to a new one, so it is not enough.
+		var there bool
+		if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM central_targets WHERE id=? AND ref=? AND host_name=?)`,
+			m.CentralID, m.Target, m.Host).Scan(&there); err != nil {
+			return 0, err
+		}
+		if !there {
+			return 0, ErrCentralRemoved
+		}
+	}
 	if m.Rematch {
 		// The rest of m is as old as the last upload, which can be days: an
 		// agent does not send an unchanged image again.
@@ -467,16 +481,6 @@ func (s *Store) CompleteRunWithImages(ctx context.Context, m IngestMeta, status 
 			if err := dropRetiredFindingsTx(ctx, tx, hostID); err != nil {
 				return 0, err
 			}
-			// Containers still running under a retired target's image lose
-			// their findings link (skipped when imgs != nil since replaceHostImagesTx
-			// immediately overwrites target_id for all running containers).
-			if imgs == nil {
-				if _, err := tx.ExecContext(ctx, `UPDATE container_images SET target_id = NULL
-					WHERE host_id = ? AND target_id IN (SELECT id FROM targets WHERE host_id = ? AND retired_at IS NOT NULL)`,
-					hostID, hostID); err != nil {
-					return 0, err
-				}
-			}
 		}
 	}
 	if imgs != nil {
@@ -497,11 +501,17 @@ func (s *Store) CompleteRunWithImages(ctx context.Context, m IngestMeta, status 
 	return retired, nil
 }
 
-// dropRetiredFindingsTx deletes the findings of a host's retired targets.
+// dropRetiredFindingsTx deletes the findings of a host's retired targets, and
+// the links to them of containers that still run the image.
 func dropRetiredFindingsTx(ctx context.Context, tx *sql.Tx, hostID int64) error {
 	if _, err := tx.ExecContext(ctx, `DELETE FROM findings WHERE scan_id IN (
 		SELECT s.id FROM scans s JOIN targets t ON t.id = s.target_id
 		WHERE t.host_id = ? AND t.retired_at IS NOT NULL)`, hostID); err != nil {
+		return err
+	}
+	if _, err := tx.ExecContext(ctx, `UPDATE container_images SET target_id = NULL
+		WHERE host_id = ? AND target_id IN (SELECT id FROM targets WHERE host_id = ? AND retired_at IS NOT NULL)`,
+		hostID, hostID); err != nil {
 		return err
 	}
 	// Forget the indexed SHA on retired targets and reclaim any

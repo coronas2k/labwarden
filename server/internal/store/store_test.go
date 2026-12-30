@@ -2537,6 +2537,87 @@ func TestDeleteCentralTargetClosesFindings(t *testing.T) {
 			t.Errorf("%s: %s, want 1/1 (not touched)", h, got)
 		}
 	}
+
+	// An image removed by an older version still has its target: the host goes
+	// all the same, because no agent was ever there.
+	left := add("alpine:3.18", "leftover")
+	scan(left.Ref, "leftover", "central")
+	scan("alpine:3.17", "leftover", "central")
+	remove(left, "leftover", "gone")
+}
+
+// Before v0.5.0 an agent and a registry image could share a host. Whichever
+// reported last, removing the image leaves what the agent reported.
+func TestDeleteCentralTargetKeepsAgentHost(t *testing.T) {
+	for _, tc := range []struct {
+		name            string
+		images          []string
+		agentLast       bool
+		revoked, silent bool // the agent's credential was reset; it never reported
+		want            string
+	}{
+		{name: "image last", images: []string{"alpine:3.20"}, want: "/"},
+		{name: "agent last", images: []string{"alpine:3.20"}, agentLast: true, want: "/"},
+		{name: "two images", images: []string{"alpine:3.20", "nginx:1.27"}, want: "/,nginx:1.27"},
+		{name: "two images, agent last", images: []string{"alpine:3.20", "nginx:1.27"}, agentLast: true, want: "/,nginx:1.27"},
+		{name: "credential reset", images: []string{"alpine:3.20"}, revoked: true, want: "/"},
+		{name: "agent never reported", images: []string{"alpine:3.20"}, silent: true, want: ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := t.Context()
+			st := openTest(t)
+			_, tok, err := st.CreateToken(ctx, "lab", time.Hour, 0)
+			if err != nil {
+				t.Fatal(err)
+			}
+			cred, err := st.Enroll(ctx, tok, "nas", "")
+			if err != nil {
+				t.Fatal(err)
+			}
+			scan := func(target, kind string) {
+				t.Helper()
+				if _, err := st.IngestReport(ctx, IngestMeta{Host: "nas", Kind: kind, Target: target, Source: "server"}, fixture(t, "alpine312.json")); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if !tc.silent {
+				scan("/", "vm")
+			}
+			for i, ref := range tc.images { // CreateCentralTarget refuses this today
+				if _, err := st.w.ExecContext(ctx, `INSERT INTO central_targets(id, ref, host_name, created_at) VALUES (?,?,'nas',?)`, i+1, ref, now()); err != nil {
+					t.Fatal(err)
+				}
+				scan(ref, "central")
+			}
+			if tc.agentLast {
+				scan("/", "vm")
+			}
+			if tc.revoked {
+				if err := st.RevokeCredential(ctx, "nas"); err != nil {
+					t.Fatal(err)
+				}
+			}
+
+			if err := st.DeleteCentralTarget(ctx, 1); err != nil {
+				t.Fatal(err)
+			}
+			for what, q := range map[string]string{
+				"live targets": `SELECT t.name FROM targets t JOIN hosts h ON h.id=t.host_id WHERE h.name='nas' AND t.retired_at IS NULL ORDER BY t.name`,
+				"findings":     `SELECT DISTINCT t.name FROM findings f JOIN scans s ON s.id=f.scan_id JOIN targets t ON t.id=s.target_id ORDER BY t.name`,
+			} {
+				var got string
+				if err := st.r.QueryRowContext(ctx, `SELECT COALESCE(group_concat(name), '') FROM (`+q+`)`).Scan(&got); err != nil || got != tc.want {
+					t.Errorf("%s = %q, %v; want %q", what, got, err, tc.want)
+				}
+			}
+			if hosts, err := st.ListHosts(ctx, HostFilter{}, Page{}); err != nil || hosts.Total != 1 {
+				t.Errorf("hosts = %+v, %v; want nas", hosts, err)
+			}
+			if _, err := st.VerifyCredential(ctx, cred, ""); (err != nil) != tc.revoked {
+				t.Errorf("agent credential: %v", err)
+			}
+		})
+	}
 }
 
 func TestOpenPragmasPoolAndURIEncoding(t *testing.T) {
