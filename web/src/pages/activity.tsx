@@ -247,7 +247,7 @@ function Day() {
           <Failed what="The scans" error={scans.error!} onRetry={() => void scans.refetch()} />
         ) : (
           <>
-            <div ref={toNewest} className="overflow-x-auto pb-1">
+            <div ref={toNewest} className="scroll-pl-32 overflow-x-auto pb-1">
               <div className="min-w-[34rem]">
                 <div className="relative ml-32 h-6 text-xs text-muted-foreground">
                   {MARKS.map((x) => (

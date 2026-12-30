@@ -1,11 +1,13 @@
 import { afterEach, describe, expect, it, vi } from "vitest"
-import { screen, within } from "@testing-library/react"
+import { act, screen, within } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
+import { useQuery } from "@tanstack/react-query"
 import { Route, Routes } from "react-router"
 import { EventList } from "@/components/records"
 import { readScanner } from "@/components/scanner"
 import { Shell } from "@/components/shell"
-import { DAY, imageKey, imageNewest } from "@/lib/model"
+import { DAY, imageKey, imageNewest, useDataSync } from "@/lib/model"
+import { targetNameQuery } from "@/lib/queries"
 import { useStore } from "@/lib/store"
 import type { FindingsFacets, FindingRow, HostRow, ImageRow, PatchCounts, PatchFix, PatchHostCell, PatchResponse, SystemInfo, VulnRow } from "@/lib/api"
 import { ActivityPage } from "@/pages/activity"
@@ -1438,10 +1440,35 @@ describe("Main console pages and Shell", () => {
     const { qc } = seedClientWith([HOST], [build("sha256:aaa", "web"), build("sha256:bbb", "alice/web"), IMAGE], FINDINGS, VULNS)
     renderWithProviders(<ImagesPage />, { queryClient: qc, initialEntries: ["/images"] })
     const lines = screen.getAllByRole("listitem").map((li) => li.textContent).filter((t) => /container on web-01/.test(t ?? ""))
-    expect(lines.filter((t) => t!.includes("· alice/web"))).toHaveLength(1)
-    expect(lines.filter((t) => t!.includes("web-01 · web"))).toHaveLength(1)
+    // First on the line: a phone cuts off its end.
+    expect(lines.filter((t) => t!.includes("alice/web · 1 container on web-01"))).toHaveLength(1)
+    expect(lines.filter((t) => /(^|[^/])web · 1 container on web-01/.test(t!))).toHaveLength(1)
     // One row for its tag needs no container name.
     expect(lines.find((t) => t!.includes("nginx"))).not.toContain("proxy")
+  })
+
+  it("names a container once when several hosts run it in ImagesPage", () => {
+    const hosts = ["web-01", "web-02", "web-03"].map((name, n) => ({ id: n + 1, name, target_id: 20 + n, containers: ["web"] }))
+    const build = (digest: string): ImageRow => ({ ...IMAGE, name: "alpine", repository: "alpine", tag: "3.14", ref: "alpine:3.14", digest, containers: 3, hosts })
+    const { qc } = seedClientWith([HOST], [build("sha256:aaa"), build("sha256:bbb")], FINDINGS, VULNS)
+    renderWithProviders(<ImagesPage />, { queryClient: qc, initialEntries: ["/images"] })
+    expect(screen.getAllByRole("listitem").filter((li) => li.textContent!.includes("web · 3 containers on web-01, web-02, web-03"))).toHaveLength(2)
+    expect(screen.queryByText(/web, web/)).not.toBeInTheDocument()
+  })
+
+  it("looks up a target's name again when new data arrives", async () => {
+    // The target has no finding yet, then gets its first.
+    const qc = seededClient()
+    const findings = { items: [] as FindingRow[] }
+    vi.stubGlobal("fetch", vi.fn(async () => new Response(JSON.stringify(findings), { status: 200 })))
+    const Name = () => { useDataSync(); return <p>name: {useQuery(targetNameQuery("20")).data}</p> }
+    qc.setQueryDefaults(["system"], { staleTime: Infinity })
+    qc.setQueryData(["system"], { ...SYSTEM, data_version: 1 })
+    renderWithProviders(<Name />, { queryClient: qc })
+    await vi.waitFor(() => expect(qc.getQueryData(["target-name", "20"])).toBe(""))
+    findings.items = FINDINGS.filter((f) => f.target_id === 20)
+    act(() => { qc.setQueryData(["system"], { ...SYSTEM, data_version: 2 }) })
+    expect(await screen.findByText("name: nginx:1.25 on web-01")).toBeInTheDocument()
   })
 
   it("keeps when, where and level next to the message when the Log has no room for columns", () => {
@@ -1463,7 +1490,9 @@ describe("Main console pages and Shell", () => {
         { queryClient: seededClient(), initialEntries: ["/activity"] },
       )
       const host = await within(screen.getByRole("region", { name: "Scans in the last 24 hours" })).findByRole("link", { name: "web-01" })
-      expect(host).toHaveClass("sticky")
+      expect(host).toHaveClass("sticky", "w-32")
+      // A mark that gets the focus is scrolled out from under the names.
+      expect(host.closest(".overflow-x-auto")).toHaveClass("scroll-pl-32")
       expect(host.closest(".overflow-x-auto")!.scrollLeft).toBe(544)
     } finally {
       width.mockRestore()

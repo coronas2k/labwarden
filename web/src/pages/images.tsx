@@ -318,6 +318,7 @@ export function ImagesPage() {
                             {!newest && i.drift && <span className="shrink-0 text-xs font-medium text-primary">newer build</span>}
                           </div>
                           <p className="mt-0.5 truncate text-xs text-muted-foreground">
+                            {(sameTag.get(`${i.name}:${i.tag}`) ?? 0) > 1 && `${[...new Set(i.hosts.flatMap((h) => h.containers))].join(", ")} · `}
                             {plural(i.containers, "container")} on{" "}
                             {i.hosts.map((h, n) => (
                               <span key={h.id}>
@@ -325,7 +326,6 @@ export function ImagesPage() {
                                 <Link to={`/hosts/${h.id}?tab=images`} onClick={(e) => e.stopPropagation()} className="hover:text-foreground hover:underline">{h.name}</Link>
                               </span>
                             ))}
-                            {(sameTag.get(`${i.name}:${i.tag}`) ?? 0) > 1 && ` · ${i.hosts.flatMap((h) => h.containers).join(", ")}`}
                             {major && ` · ${major} is a new major`}
                             {i.check_error && <span className="text-critical"> · {i.check_error}</span>}
                           </p>
