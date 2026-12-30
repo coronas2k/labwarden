@@ -20,11 +20,12 @@ This page explains when scans run and what hardware they need. Agents list packa
 - the image, its name, the agent or Syft is new,
 - it was not running, or not scanned, on the run before,
 - the server does not hold the SBOM this agent uploaded for it: the upload or its matching failed, another image's SBOM replaced it, or you restored a backup of the dashboard,
+- the server's result for it is not from the current Grype version and database (a re-match failed or is still running, the server was upgraded, or you restored an older database), or its package list could not be read,
 - the agent has an SBOM left over from an earlier failed upload to send,
 - the image was deleted while its container runs, so the agent scans the container's own files,
 - two running images share its name, as during a rolling update.
 
-The agent asks the server at the start of each run which SBOMs it holds. A server older than the agent does not know that question; the agent then catalogs every image on every run.
+The agent asks the server at the start of each run which SBOMs it holds with a current result. An image left out is cataloged and uploaded again, which repairs it. A server older than the agent does not know that question; the agent then catalogs every image on every run.
 
 File systems (`LABWARDEN_SCAN_PATHS`) are cataloged on every run.
 

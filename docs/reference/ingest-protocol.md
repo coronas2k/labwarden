@@ -63,11 +63,11 @@ Records the start or completion of a scan run.
 
 ## `GET /api/v1/ingest/sboms`
 
-Lists the SBOMs the server holds for the host. The agent skips an unchanged container image only when the SBOM it uploaded for it is still listed under the image's target name.
+Lists the SBOMs the server holds for the host and has matched with its current Grype version and database. The agent skips an unchanged container image only when the SBOM it uploaded for it is still listed under the image's target name.
 
 - **Auth:** `Authorization: Bearer <host-credential>`
 - **Query parameters:** `host` (optional; another host's name returns `403`)
-- **Response:** `200 OK`, `text/plain`: one `<sha256> <target>` line per target. `<sha256>` is the hash of the uncompressed SBOM as uploaded; everything after the first space is the target name. Retired targets are left out, and so is an SBOM that is still queued, could not be matched, or whose file is missing. An empty answer means the server holds none.
+- **Response:** `200 OK`, `text/plain`: one `<sha256> <target>` line per target. `<sha256>` is the hash of the uncompressed SBOM as uploaded; everything after the first space is the target name. Retired targets are left out, and so is an SBOM that is still queued, could not be matched, was last matched with another Grype version or database, could not be indexed for the package inventory, or whose file is missing or empty. An empty answer means that every image has to be uploaded, for example because the server has no Grype database yet.
 - **Compatibility:** needs a server version after 0.7.3. An older one answers `404`, and the agent catalogs and uploads every image.
 
 ---

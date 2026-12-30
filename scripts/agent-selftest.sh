@@ -798,6 +798,10 @@ check "cache: a user's list that fails keeps root's image unchanged" 0 grep -q '
 echo 1 >"$SY/n"
 DAYS=7 run_agent
 check "cache: the user's image is then cataloged again" 0 eval 'grep -q "uploaded web:bb (alice)" "$SY/log" && grep -q "1 unchanged" "$SY/log"'
+sed -i '/web:bb/s|/user |/root |' "$SY/state/scanned" # listed when root's engine had it
+check "cache: the list tells whose engine had an image" 0 grep -q '/root .* web:bb (alice)$' "$SY/state/scanned"
+DAYS=7 run_agent
+check "cache: an image listed from root's engine is not taken for a user's" 0 eval 'grep -q "uploaded web:bb (alice)" "$SY/log" && grep -q "1 unchanged" "$SY/log"'
 sed 's/"$(engine_time)" -le 0 \]/0 -le 0 ]/' "$SY/agent" >"$SY/agent.small" # the time is up once the list is read
 DAYS=7 AGENT="$SY/agent.small" run_agent
 check "cache: an unchanged image needs none of a user's time" 0 grep -q '2 unchanged' "$SY/log"

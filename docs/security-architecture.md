@@ -24,7 +24,7 @@ There are four kinds of secret, each with a narrow job:
 |---|---|---|---|
 | Admin password, or an account you let in through your identity provider | You | Everything in the web UI | — |
 | Enrollment token (`vxe_…`) | You, briefly, while installing an agent | Register a *new* host, within its expiry and use limit | Read anything, or report for any host |
-| Host credential (`vxa_…`) | One agent, created at enrollment | Report SBOMs, events and run status for **its own host only** | Read the dashboard, or speak for any other host |
+| Host credential (`vxa_…`) | One agent, created at enrollment | Report SBOMs, events and run status for **its own host only**, and list the names and SBOM hashes the server holds for that host | Read the rest of the dashboard, or speak for any other host |
 | API token (`vxr_…`) | A tool you choose (dashboard, scraper, CLI) | `GET` the read-only dashboard endpoints, within its expiry | Change anything, or read secrets, the event log or system status |
 
 ## Signing in to the dashboard
@@ -87,7 +87,7 @@ With `LABWARDEN_METRICS=bearer` the dashboard exposes a Prometheus text expositi
 3. From then on the agent uses only its credential. The token isn't needed any more, and revoking it doesn't affect hosts that already enrolled.
 
 What this protects against:
-- **One host cannot speak for another.** If a credential is used to report as a different host, the dashboard refuses (403) and records a warning. A stolen credential can only feed false data for its own host.
+- **One host cannot speak for another.** If a credential is used to report as a different host, the dashboard refuses (403) and records a warning. A stolen credential can only feed false data for its own host and list that host's target names and SBOM hashes.
 - **A host cannot be enrolled twice.** If someone tries to enroll a name that already has a credential, they get an error until you click **Reset credential** on that host's page.
 - **Credentials are stored hashed.** The dashboard keeps only a hash of each token and credential, so a copy of its database does not hand out working secrets.
 - **Revocation sticks.** A revoked enrollment token stays revoked after a restart, including the bootstrap token from `LABWARDEN_INGEST_TOKEN`. Deleting a host also revokes its credential.

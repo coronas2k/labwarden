@@ -101,7 +101,7 @@ sudo LABWARDEN_URL=https://labwarden.example.lan LABWARDEN_TOKEN=<token> \
 
 ## Checking that it works
 
-- **In the dashboard:** the host appears under **Hosts**, and each run is listed under **Activity → All scans**. Errors and warnings from the agent appear under **Activity → Log**.
+- **In the dashboard:** the host appears under **Hosts**, and what each run uploads is listed under **Activity → All scans**. Container images that have not changed are not uploaded again ([details](../concepts/scanning-and-sizing.md#when-nothing-changed)), so a run without anything new adds no scan. Errors and warnings from the agent appear under **Activity → Log**.
 - **On a systemd machine:**
 
   ```bash

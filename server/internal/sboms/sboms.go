@@ -78,14 +78,15 @@ func (f *Files) Put(r io.Reader) (sha string, size int64, err error) {
 	return sha, size, nil
 }
 
-// Has reports whether the SBOM is on disk.
+// Has reports whether the SBOM is on disk. An empty file, as a crash can
+// leave, does not count.
 func (f *Files) Has(sha string) bool {
 	p, err := f.path(sha)
 	if err != nil {
 		return false
 	}
-	_, err = os.Stat(p)
-	return err == nil
+	fi, err := os.Stat(p)
+	return err == nil && fi.Size() > 0
 }
 
 // Open streams the stored SBOM, decompressed, without holding it in memory.
