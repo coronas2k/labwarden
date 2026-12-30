@@ -906,6 +906,17 @@ export_container c1 $WORK/cli2"
 fi
 rm -rf "$WORK"
 
+# A watcher that is stopped right after it was started, as when Syft fails at
+# once, must not hold up a run, which has traps of its own.
+check "a scan that ends at once does not wait for its watcher" 0 timeout -s KILL 20 sh -c "trap : EXIT INT TERM
+$(sed -n '/^watch_scan()/,/^}/p; /^stop_watch()/,/^}/p' agent/labwarden-agent.sh)"'
+WORK=/nonexistent i=0
+while [ $i -lt 30 ]; do
+	watch_scan 1 1 >/dev/null 2>&1 &
+	stop_watch $!
+	i=$((i + 1))
+done'
+
 # Upload spool lifecycle: transient failure keeps spooled pairs, permanent HTTP
 # rejection drops the bad pair and keeps flushing newer ones, and spool() bounds
 # the queue to 20 pairs without leaving orphan .query files behind.
