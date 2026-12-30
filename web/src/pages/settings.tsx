@@ -196,7 +196,7 @@ function Registry() {
                 ) : <span className="text-muted-foreground">Not yet</span>}
               </td>
               <td><Switch checked={t.enabled} disabled={toggle.isPending} aria-label={`Scan ${t.ref} on schedule`} onCheckedChange={() => toggle.mutate(t)} /></td>
-              <td className="n whitespace-nowrap"><Button size="sm" variant="ghost" className="align-middle" disabled={scan.isPending} onClick={() => scan.mutate(t)}><Play /> Scan now</Button><Confirm quiet danger label="Remove" title={`Remove ${t.ref}?`} body="It is no longer scanned. Its findings go with the host it is listed under." run={() => api.del(`/central-targets/${t.id}`)} done={`${t.ref} removed`} invalidate={[["central"]]} /></td>
+              <td className="n whitespace-nowrap"><Button size="sm" variant="ghost" className="align-middle" disabled={scan.isPending} onClick={() => scan.mutate(t)}><Play /> Scan now</Button><Confirm quiet danger label="Remove" title={`Remove ${t.ref}?`} body={`It is no longer scanned, and its findings are closed.${ts.some((x) => x.id !== t.id && x.host_name === t.host_name) ? "" : ` It is the last image under ${t.host_name}, so that host is removed too, with its history, notes and decisions.`}`} run={() => api.del(`/central-targets/${t.id}`)} done={`${t.ref} removed`} invalidate={[["central"], ["system"]]} /></td>
             </tr>
           )
         })}</tbody></table>

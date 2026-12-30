@@ -464,18 +464,7 @@ func (s *Store) CompleteRunWithImages(ctx context.Context, m IngestMeta, status 
 		}
 		retired, _ = res.RowsAffected()
 		if retired > 0 {
-			if _, err := tx.ExecContext(ctx, `DELETE FROM findings WHERE scan_id IN (
-				SELECT s.id FROM scans s JOIN targets t ON t.id = s.target_id
-				WHERE t.host_id = ? AND t.retired_at IS NOT NULL)`, hostID); err != nil {
-				return 0, err
-			}
-			// Forget the indexed SHA on retired targets and reclaim any
-			// sbom_package_sets no longer referenced by a live target.
-			if _, err := tx.ExecContext(ctx, `UPDATE target_sboms SET pkgs_sha='', pkgs_status='pending', pkgs_error=''
-				WHERE target_id IN (SELECT id FROM targets WHERE host_id=? AND retired_at IS NOT NULL)`, hostID); err != nil {
-				return 0, err
-			}
-			if _, err := pruneOrphanSBOMPackagesTx(ctx, tx); err != nil {
+			if err := dropRetiredFindingsTx(ctx, tx, hostID); err != nil {
 				return 0, err
 			}
 			// Containers still running under a retired target's image lose
@@ -506,6 +495,23 @@ func (s *Store) CompleteRunWithImages(ctx context.Context, m IngestMeta, status 
 	}
 	s.bumpGen()
 	return retired, nil
+}
+
+// dropRetiredFindingsTx deletes the findings of a host's retired targets.
+func dropRetiredFindingsTx(ctx context.Context, tx *sql.Tx, hostID int64) error {
+	if _, err := tx.ExecContext(ctx, `DELETE FROM findings WHERE scan_id IN (
+		SELECT s.id FROM scans s JOIN targets t ON t.id = s.target_id
+		WHERE t.host_id = ? AND t.retired_at IS NOT NULL)`, hostID); err != nil {
+		return err
+	}
+	// Forget the indexed SHA on retired targets and reclaim any
+	// sbom_package_sets no longer referenced by a live target.
+	if _, err := tx.ExecContext(ctx, `UPDATE target_sboms SET pkgs_sha='', pkgs_status='pending', pkgs_error=''
+		WHERE target_id IN (SELECT id FROM targets WHERE host_id=? AND retired_at IS NOT NULL)`, hostID); err != nil {
+		return err
+	}
+	_, err := pruneOrphanSBOMPackagesTx(ctx, tx)
+	return err
 }
 
 // refreshDaily snapshots today's active exposure for trend charts.

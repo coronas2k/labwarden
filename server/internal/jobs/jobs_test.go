@@ -5,6 +5,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"fmt"
 	"io"
 	"log/slog"
 	"net/http"
@@ -307,6 +308,43 @@ func TestUnchangedCentralScanIsNotMatchedAgain(t *testing.T) {
 	}
 	if n := grypeRuns(t); n != 1 {
 		t.Fatalf("grype ran %d times, want 1", n)
+	}
+}
+
+// A scan can take minutes. An image removed meanwhile must not come back,
+// whether the scan then succeeds or fails.
+func TestCentralTargetRemovedDuringItsScan(t *testing.T) {
+	q, st := setup(t, true)
+	ctx := t.Context()
+	dir := filepath.Dir(os.Getenv("FAKE_REPORT"))
+	started, resume := filepath.Join(dir, "started"), filepath.Join(dir, "resume")
+	for _, end := range []string{strings.TrimPrefix(fakeSyft, "#!/bin/sh\n"), "exit 1\n"} {
+		script := fmt.Sprintf("#!/bin/sh\ntouch %s\nwhile [ ! -e %s ]; do sleep 0.02; done\n%s", started, resume, end)
+		if err := os.WriteFile(filepath.Join(dir, "syft"), []byte(script), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		c, err := st.CreateCentralTarget(ctx, store.CentralTarget{Ref: "alpine:3.20", HostName: "reg", IntervalMin: 60})
+		if err != nil {
+			t.Fatal(err)
+		}
+		done := make(chan error, 1)
+		go func() { done <- q.sc.ScanCentral(ctx, c.ID) }()
+		waitFor(t, "the scan to start", func() bool { _, err := os.Stat(started); return err == nil })
+		if err := st.DeleteCentralTarget(ctx, c.ID); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(resume, nil, 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if err := <-done; err != nil { // an error would make the queue try again
+			t.Errorf("scan of a removed image: %v", err)
+		}
+		hosts, err := st.ListHosts(ctx, store.HostFilter{}, store.Page{})
+		if err != nil || hosts.Total != 0 {
+			t.Errorf("hosts = %+v, %v; want none", hosts, err)
+		}
+		os.Remove(started)
+		os.Remove(resume)
 	}
 }
 

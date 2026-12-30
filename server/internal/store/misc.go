@@ -2,6 +2,8 @@ package store
 
 import (
 	"context"
+	"database/sql"
+	"errors"
 	"fmt"
 	"strings"
 	"time"
@@ -203,14 +205,66 @@ func (s *Store) CreateCentralTarget(ctx context.Context, c CentralTarget) (*Cent
 	return &c, nil
 }
 
+// DeleteCentralTarget stops scanning a registry image and closes its findings.
+// The host it is listed under goes with its last image.
 func (s *Store) DeleteCentralTarget(ctx context.Context, id int64) error {
-	res, err := s.w.ExecContext(ctx, `DELETE FROM central_targets WHERE id=?`, id)
+	tx, err := s.w.BeginTx(ctx, nil)
 	if err != nil {
 		return err
 	}
-	if n, _ := res.RowsAffected(); n == 0 {
+	defer tx.Rollback()
+	var host string
+	err = tx.QueryRowContext(ctx, `DELETE FROM central_targets WHERE id=? RETURNING host_name`, id).Scan(&host)
+	if errors.Is(err, sql.ErrNoRows) {
 		return ErrNotFound
 	}
+	if err != nil {
+		return err
+	}
+	return s.pruneCentralHost(ctx, tx, host)
+}
+
+// PruneCentralHost removes what a scan stored for an image that was deleted
+// while it ran.
+func (s *Store) PruneCentralHost(ctx context.Context, host string) error {
+	tx, err := s.w.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	return s.pruneCentralHost(ctx, tx, host)
+}
+
+// pruneCentralHost retires the targets of a central host that are no longer in
+// central_targets, or deletes the host when it has none left there: nothing
+// would report for it again, so it would only turn silent. It commits tx.
+func (s *Store) pruneCentralHost(ctx context.Context, tx *sql.Tx, host string) error {
+	var id int64
+	var used bool
+	err := tx.QueryRowContext(ctx, `SELECT id, EXISTS(SELECT 1 FROM central_targets WHERE host_name=hosts.name)
+		FROM hosts WHERE name=? AND kind='central'`, host).Scan(&id, &used)
+	if errors.Is(err, sql.ErrNoRows) { // never scanned
+		return tx.Commit()
+	}
+	if err != nil {
+		return err
+	}
+	if used {
+		if _, err := tx.ExecContext(ctx, `UPDATE targets SET retired_at=? WHERE host_id=? AND retired_at IS NULL
+			AND name NOT IN (SELECT ref FROM central_targets WHERE host_name=?)`, now(), id, host); err != nil {
+			return err
+		}
+		if err := dropRetiredFindingsTx(ctx, tx, id); err != nil {
+			return err
+		}
+	} else if err := deleteHostTx(ctx, tx, id); err != nil {
+		return err
+	}
+	if err := tx.Commit(); err != nil {
+		return err
+	}
+	s.markDailyDirty()
+	s.bumpGen()
 	return nil
 }
 

@@ -214,8 +214,8 @@ CID=$(api -H 'Content-Type: application/json' -d '{"ref":"alpine:3.12","host_nam
 central_ok() { api "$URL/api/v1/central-targets" | jqr -e --argjson id "$CID" '.[] | select(.id == $id) | .last_status == "ok"'; }
 wait_for 600 "central scan of alpine:3.12" central_ok
 api -o /dev/null -X DELETE "$URL/api/v1/central-targets/$CID"
-api -o /dev/null -X DELETE "$URL/api/v1/hosts/$(host_id e2e-registry)"
-pass "central scan target and its host cleaned up"
+api "$URL/api/v1/hosts?q=e2e-registry" | jqr -e '.total == 0' >/dev/null || fail "the host of a removed registry image is still listed"
+pass "removing the registry image removes its host"
 
 echo "== stale agent lock"
 # A run killed mid-scan (e.g. the container was stopped) leaves its lock behind.

@@ -88,6 +88,15 @@ func (s *Scanner) ScanCentral(ctx context.Context, id int64) error {
 	if err != nil {
 		return err
 	}
+	err = s.scanCentral(ctx, c)
+	// Removed while it was scanned: the scan must not bring it back.
+	if _, gone := s.st.GetCentralTarget(ctx, id); errors.Is(gone, sql.ErrNoRows) {
+		return s.st.PruneCentralHost(ctx, c.HostName)
+	}
+	return err
+}
+
+func (s *Scanner) scanCentral(ctx context.Context, c *store.CentralTarget) error {
 	s.mu.Lock()
 	s.status.Running = c.Ref
 	s.mu.Unlock()
@@ -106,7 +115,7 @@ func (s *Scanner) ScanCentral(ctx context.Context, id int64) error {
 		if res.NeedsPackageIndex && s.onSBOMStored != nil {
 			s.onSBOMStored(ctx, res.TargetID, meta.SBOMSHA)
 		}
-		_ = s.st.MarkCentralRun(ctx, id, "ok")
+		_ = s.st.MarkCentralRun(ctx, c.ID, "ok")
 		_, _ = s.st.CompleteRun(ctx, meta, "ok", nil)
 		result := fmt.Sprintf("%d findings (%d new, %d fixed)", res.Findings, res.New, res.Fixed)
 		if unchanged {
@@ -116,7 +125,7 @@ func (s *Scanner) ScanCentral(ctx context.Context, id int64) error {
 			c.Ref, time.Since(start).Round(time.Second), result))
 		return nil
 	}
-	_ = s.st.MarkCentralRun(ctx, id, "error: "+trim(err.Error(), 300))
+	_ = s.st.MarkCentralRun(ctx, c.ID, "error: "+trim(err.Error(), 300))
 	_, _ = s.st.CompleteRun(ctx, meta, "error", nil)
 	s.event(ctx, "error", c.HostName, "central scan of "+c.Ref+" failed: "+trim(err.Error(), 1500))
 	return err

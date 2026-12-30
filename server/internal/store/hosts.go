@@ -277,6 +277,18 @@ func (s *Store) DeleteHost(ctx context.Context, id int64) error {
 		return err
 	}
 	defer tx.Rollback()
+	if err := deleteHostTx(ctx, tx, id); err != nil {
+		return err
+	}
+	if err := tx.Commit(); err != nil {
+		return err
+	}
+	s.markDailyDirty()
+	s.bumpGen()
+	return nil
+}
+
+func deleteHostTx(ctx context.Context, tx *sql.Tx, id int64) error {
 	if _, err := tx.ExecContext(ctx, `UPDATE agent_credentials SET revoked_at=? WHERE revoked_at IS NULL
 		AND host=(SELECT name FROM hosts WHERE id=?)`, now(), id); err != nil {
 		return err
@@ -293,15 +305,8 @@ func (s *Store) DeleteHost(ctx context.Context, id int64) error {
 	if n, _ := res.RowsAffected(); n == 0 {
 		return ErrNotFound
 	}
-	if _, err := pruneOrphanSBOMPackagesTx(ctx, tx); err != nil {
-		return err
-	}
-	if err := tx.Commit(); err != nil {
-		return err
-	}
-	s.markDailyDirty()
-	s.bumpGen()
-	return nil
+	_, err = pruneOrphanSBOMPackagesTx(ctx, tx)
+	return err
 }
 
 type TargetRow struct {
