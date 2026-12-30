@@ -38,6 +38,10 @@ type IngestMeta struct {
 	// in the same write transaction as the scan and findings.
 	SBOMSHA  string `json:"-"`
 	SBOMSize int64  `json:"-"`
+	// UploadedAt is when an agent's SBOM arrived. Uploads are matched in
+	// parallel and retried, so they can finish out of order; it is kept with
+	// the target's SBOM so an older one never replaces a newer one.
+	UploadedAt time.Time
 }
 
 type IngestResult struct {
@@ -110,6 +114,12 @@ func (s *Store) IngestReport(ctx context.Context, m IngestMeta, rep *grype.Repor
 		if err != nil {
 			return nil, fmt.Errorf("check rematch sbom: %w", err)
 		}
+	}
+
+	if old, err := olderUploadTx(ctx, tx, m, targetName); err != nil {
+		return nil, err
+	} else if old {
+		return &IngestResult{Target: targetName, Superseded: true}, nil
 	}
 
 	hostID, err := upsertHost(ctx, tx, m, ts)

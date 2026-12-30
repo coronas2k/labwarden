@@ -1058,7 +1058,7 @@ case "$1 $2" in
 "image inspect")
 	[ ! -e "$STUB/gone" ] || exit 1
 	case "$4" in *RepoDigests*) echo '"repo_digests":[],"created":""' && exit 0 ;; esac
-	eval "n=\${$#}" && awk -v n="$n" '$3 == n {print $2}' "$STUB/containers" | head -n1 ;;
+	eval "n=\${$#}" && awk -v n="$n" '$3 == n || $2 == n {print $2}' "$STUB/containers" | head -n1 ;;
 "save -o") [ ! -e "$STUB/gone" ] && echo tar >"$3" ;;
 "export -o") tar -cf "$3" -C "$STUB/rootfs" etc ;;
 *) exit 1 ;;
@@ -1169,7 +1169,7 @@ agent_run
 check "cache: a spooled upload that fails again stays spooled" 0 test -n "$(ls "$STUB/state/spool")"
 agent_run
 check "cache: images are cataloged again after a late spooled upload" 0 cataloged "docker:nginx:latest docker:redis:7 "
-# The server may still finish matching the late one after the newer uploads.
+# The server may still fail to match the newer uploads.
 agent_run
 check "cache: and once more on the run after it" 0 cataloged "docker:nginx:latest docker:redis:7 "
 agent_run
@@ -1177,11 +1177,10 @@ check "cache: then they are unchanged" 0 cataloged ""
 # Without its image, the container's own files are scanned, and those change
 # under the same image ID.
 mkdir -p "$STUB/rootfs/etc" && echo ID=test >"$STUB/rootfs/etc/os-release"
-rm "$STUB/state/scanned"
-touch "$STUB/gone"
+touch "$STUB/gone" # both images are in the cache
 agent_run
 from_container() { [ "$(grep -c '^dir:' "$STUB/cataloged")" = 2 ] && [ "$(grep -c . "$STUB/cataloged")" = 2 ]; }
-check "cache: containers without their image are cataloged from their files" 0 from_container
+check "cache: containers whose cached image was deleted are cataloged from their files" 0 from_container
 agent_run
 check "cache: a container's files are cataloged on every run" 0 from_container
 rm "$STUB/gone"

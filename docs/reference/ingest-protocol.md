@@ -62,7 +62,7 @@ Records the start or completion of a scan run.
 
 ## `POST /api/v1/ingest/sbom`
 
-Uploads a Syft JSON SBOM for one scan target and queues asynchronous Grype matching and package indexing.
+Uploads a Syft JSON SBOM for one scan target and queues asynchronous Grype matching and package indexing. Uploads can finish matching out of order; one that arrived before the SBOM the target already has is dropped.
 
 - **Auth:** `Authorization: Bearer <host-credential>`
 - **Headers:** `Content-Encoding: gzip` (recommended; plain JSON also accepted)

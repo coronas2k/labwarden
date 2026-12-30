@@ -933,6 +933,11 @@ unchanged() {
 		}' "$SCANNED"
 }
 
+# image_kept <image-id>: a container that outlived its image is scanned from its
+# own files, on every run. Not so on a user's engine (see scan_image), so that
+# one is not asked.
+image_kept() { [ "$ENGINE_TRUST" = user ] || [ -n "$(image_id_of "$1")" ]; }
+
 # keep_scanned <image-id> <target-name> <epoch>: list the image in this run's file.
 keep_scanned() { printf '%s %s %s %s\n' "$1" "$TOOLS/$ENGINE_TRUST" "$3" "$2" >>"$SCANNED.new"; }
 
@@ -1026,10 +1031,10 @@ flush_spool() {
 		if upload "$f" "$(cat "$_base.query")" 2>/dev/null; then
 			rm -f "$f" "$_base.query"
 			# It replaced whatever the dashboard held under its name, maybe a
-			# newer image's SBOM: catalog every image again this run. The
-			# server matches uploads in parallel, so this one may still finish
-			# last: main keeps no cache of this run, and the next one catalogs
-			# every image once more.
+			# newer image's SBOM: catalog every image again this run. If the
+			# server then fails to match a newer upload, this one stays: main
+			# keeps no cache of this run, and the next one catalogs every image
+			# once more.
 			rm -f "$SCANNED"
 			_late=1
 			event info "uploaded spooled SBOM $(basename "$f")"
@@ -1290,7 +1295,7 @@ main() {
 			while read -r id cid ref; do
 				name=$(image_target "$id" "$ref")
 				add_target "$name"
-				if _at=$(unchanged "$id" "$name"); then
+				if _at=$(unchanged "$id" "$name") && image_kept "$id"; then
 					log info "$name has not changed since its last upload; not cataloged again"
 					keep_scanned "$id" "$name" "$_at"
 					skipped=$((skipped + 1))

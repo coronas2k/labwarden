@@ -385,6 +385,7 @@ func (q *Queue) SubmitSBOM(ctx context.Context, m store.IngestMeta, r io.Reader)
 	if err != nil {
 		return 0, err
 	}
+	m.UploadedAt = time.Now().UTC()
 	res, err := q.client.Insert(ctx, MatchSBOMArgs{SHA256: sha, Size: size, Host: m.Host, Target: m.Target,
 		RunID: m.RunID, Meta: m}, nil)
 	if err != nil {
@@ -398,6 +399,10 @@ func (q *Queue) event(ctx context.Context, level string, m store.IngestMeta, msg
 		Message: msg}); err != nil {
 		q.log.Error("add event", "err", err)
 	}
+}
+
+func (q *Queue) superseded(ctx context.Context, m store.IngestMeta, target string) {
+	q.event(ctx, "info", m, fmt.Sprintf("dropped an older SBOM for %s: a newer one is already matched", target))
 }
 
 // Stats counts jobs by state for the system page.

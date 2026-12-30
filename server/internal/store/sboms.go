@@ -5,7 +5,34 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"time"
 )
+
+// olderUploadTx reports whether the target already holds an SBOM that arrived
+// after m's. A stored time in the future (the clock was set back) is ignored,
+// or it would refuse every upload until then.
+func olderUploadTx(ctx context.Context, tx *sql.Tx, m IngestMeta, target string) (bool, error) {
+	if m.Rematch || m.UploadedAt.IsZero() {
+		return false, nil
+	}
+	var meta string
+	err := tx.QueryRowContext(ctx, `SELECT ts.meta FROM hosts h
+		JOIN targets t ON t.host_id = h.id
+		JOIN target_sboms ts ON ts.target_id = t.id
+		WHERE h.name = ? AND t.name = ?`, m.Host, target).Scan(&meta)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, nil
+	}
+	if err != nil {
+		return false, fmt.Errorf("look up the current sbom: %w", err)
+	}
+	var cur IngestMeta
+	if err := json.Unmarshal([]byte(meta), &cur); err != nil {
+		return false, fmt.Errorf("read the current sbom's metadata: %w", err)
+	}
+	return cur.UploadedAt.After(m.UploadedAt) && !cur.UploadedAt.After(time.Now()), nil
+}
 
 // SetTargetSBOM records sha as the latest SBOM of a target, with the
 // metadata to re-ingest it with.

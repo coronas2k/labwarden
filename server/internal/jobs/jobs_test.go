@@ -229,7 +229,7 @@ func TestSubmittedSBOMIsMatchedAndKept(t *testing.T) {
 		return true
 	})
 	sha, got, err := st.TargetSBOM(ctx, targetID)
-	if err != nil || len(sha) != 64 || got.Host != "vm1" || got.Target != "/" {
+	if err != nil || len(sha) != 64 || got.Host != "vm1" || got.Target != "/" || got.UploadedAt.IsZero() {
 		t.Fatalf("target sbom = %q %+v %v", sha, got, err)
 	}
 }
@@ -242,6 +242,37 @@ func grypeRuns(t *testing.T) int {
 		t.Fatal(err)
 	}
 	return strings.Count(string(b), "\n")
+}
+
+func TestOlderUploadDoesNotReplaceANewerOne(t *testing.T) {
+	q, st := setup(t, true)
+	ctx := t.Context()
+	at := time.Now().UTC().Add(-time.Hour)
+	match := func(sbom string, uploaded time.Time) string {
+		t.Helper()
+		sha, size, err := q.sboms.Put(strings.NewReader(sbom))
+		if err != nil {
+			t.Fatal(err)
+		}
+		m := store.IngestMeta{Host: "vm1", Kind: "docker", Target: "web:1", RunID: "r", Source: "agent", UploadedAt: uploaded}
+		job := &river.Job[MatchSBOMArgs]{JobRow: &rivertype.JobRow{}, Args: MatchSBOMArgs{Host: m.Host, Target: m.Target, SHA256: sha, Size: size, Meta: m}}
+		if err := (&matchSBOMWorker{q: q}).Work(ctx, job); err != nil {
+			t.Fatal(err)
+		}
+		return sha
+	}
+	newer := match(`{"artifacts":[]}`, at.Add(time.Minute))
+	match(`{"artifacts": []}`, at) // its first attempts failed
+	ids, err := st.LiveSBOMTargets(ctx)
+	if err != nil || len(ids) != 1 {
+		t.Fatalf("targets = %v, %v", ids, err)
+	}
+	if sha, _, err := st.TargetSBOM(ctx, ids[0]); err != nil || sha != newer {
+		t.Fatalf("target sbom = %q, %v; want the newer %q", sha, err, newer)
+	}
+	if n := grypeRuns(t); n != 1 {
+		t.Fatalf("grype ran %d times, want 1", n)
+	}
 }
 
 func TestUnchangedSBOMIsNotMatchedAgain(t *testing.T) {
