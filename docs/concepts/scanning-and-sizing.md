@@ -25,6 +25,10 @@ This page explains when scans run and what hardware they need. Agents list packa
 - the image was deleted while its container runs, so the agent scans the container's own files,
 - two running images share its name, as during a rolling update.
 
+::: tip Update the database between agent runs
+A run that starts while the nightly update re-matches the stored SBOMs catalogs the images still waiting again. With the default schedule, Linux agents run at 00:00, 06:00, 12:00 and 18:00 in the host's time zone, plus up to 15 minutes, and the server updates at 03:00 UTC. That is 06:00 in UTC+3, for example. If the two meet, set `LABWARDEN_DB_UPDATE_AT` to a time between runs, such as `04:30`, and `TZ` to your time zone.
+:::
+
 The agent asks the server at the start of each run which SBOMs it holds with a current result. An image left out is cataloged and uploaded again, which repairs it. A server older than the agent does not know that question; the agent then catalogs every image on every run.
 
 File systems (`LABWARDEN_SCAN_PATHS`) are cataloged on every run.

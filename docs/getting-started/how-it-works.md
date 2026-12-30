@@ -38,7 +38,7 @@ Between database updates, an SBOM that is the same as the target's last one is [
 ## Security at a glance
 
 - **Agents only push.** The server never connects to them or runs commands on them.
-- **Each host has its own credential.** An enrollment token (`vxe_…`) only enrolls hosts. The credential a host receives (`vxa_…`) can only report for that host.
+- **Each host has its own credential.** An enrollment token (`vxe_…`) only enrolls hosts. The credential a host receives (`vxa_…`) can only report for that host and list which SBOMs the server holds for it.
 - **Read access is scoped.** Scripts and monitoring tools use read-only API tokens (`vxr_…`) that can only read a fixed list of endpoints.
 
 See [Security Architecture](../security-architecture.md) for details.

@@ -69,7 +69,7 @@ Don't work around certificate errors with `curl -k`. That turns off the very che
 | `/usr/local/bin/syft` | Syft, the tool that lists packages |
 | `/etc/labwarden/agent.env` | Settings, readable by root only. It still contains the enrollment token. |
 | `/etc/labwarden/ca.pem` | Your CA certificate, if you gave one |
-| `/var/lib/labwarden/` | The host's own credential and unsent results, readable by root only |
+| `/var/lib/labwarden/` | The host's own credential, unsent results and the list of container images already uploaded, readable by root only |
 | `labwarden-agent.service` and `.timer` | The systemd schedule, every 6 hours plus a random delay of up to 15 minutes. Missed runs catch up after a reboot. |
 | `/etc/cron.d/labwarden-agent` | The cron schedule on machines without systemd, logging to `/var/log/labwarden-agent.log` |
 
