@@ -35,6 +35,19 @@ export const stamp = (t: string | number) => date(t, { day: "numeric", month: "s
 /** For hovers: the full date and time with its zone. */
 export const exact = (t: string | number) => date(t, { day: "numeric", month: "short", year: "numeric", hour: "2-digit", minute: "2-digit", second: "2-digit", timeZoneName: "short" })
 
+/** The viewer's own calendar day as a date field holds it: yyyy-mm-dd. */
+export const localDay = (t: string | number = Date.now()) => {
+  const d = new Date(t)
+  return `${String(d.getFullYear()).padStart(4, "0")}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`
+}
+/** The last second of that day where the viewer is, as the API takes it. */
+export const endOfDay = (day: string) => new Date(`${day}T23:59:59`).toISOString().replace(".000Z", "Z")
+export const daysFromNow = (n: number) => {
+  const d = new Date()
+  d.setDate(d.getDate() + n)
+  return localDay(d.getTime())
+}
+
 export async function copy(text: string) {
   // The clipboard API needs HTTPS or localhost; dashboards are often opened over LAN HTTP.
   if (navigator.clipboard && window.isSecureContext) return navigator.clipboard.writeText(text)
