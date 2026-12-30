@@ -17,6 +17,8 @@
 #           LABWARDEN_SCHEDULE (systemd OnCalendar, default every 6h),
 #           LABWARDEN_CRON (cron expression used when systemd is absent),
 #           LABWARDEN_INTERVAL (seconds; must match the schedule, default 21600),
+#           LABWARDEN_RESCAN_DAYS (days before an unchanged container image is
+#           cataloged again, default 7, 0 = every run),
 #           LABWARDEN_RUN_NOW=0 to skip the first scan.
 #           Kept from agent.env if added there by hand: LABWARDEN_EXCLUDES,
 #           LABWARDEN_DOCKER_LABEL, LABWARDEN_KIND, LABWARDEN_DOCKER_SOCK.
@@ -69,6 +71,8 @@ validate() {
 	! has_ctrl "${LABWARDEN_SCAN_PATHS:-}" || die "LABWARDEN_SCAN_PATHS must not contain control characters"
 	matches "${LABWARDEN_SCAN_DOCKER:-auto}" 'auto|true|false' || die "LABWARDEN_SCAN_DOCKER must be auto, true or false"
 	matches "${LABWARDEN_INTERVAL:-21600}" '[0-9]{1,7}' || die "LABWARDEN_INTERVAL must be a number of seconds"
+	[ -z "${LABWARDEN_RESCAN_DAYS:-}" ] || matches "$LABWARDEN_RESCAN_DAYS" '0|[1-9][0-9]{0,3}' ||
+		die "LABWARDEN_RESCAN_DAYS must be a number of days"
 	[ -z "${LABWARDEN_SCHEDULE:-}" ] || matches "$LABWARDEN_SCHEDULE" '[A-Za-z0-9*:/,. ~-]{1,100}' ||
 		die "LABWARDEN_SCHEDULE must be a systemd OnCalendar expression"
 	[ -z "${LABWARDEN_CRON:-}" ] || matches "$LABWARDEN_CRON" '[0-9*/,-]+( [0-9*/,-]+){4}' ||
@@ -88,7 +92,7 @@ validate() {
 # LABWARDEN_CRON are only read by install.sh (the agent ignores them).
 SETTINGS="LABWARDEN_URL LABWARDEN_TOKEN LABWARDEN_HOST LABWARDEN_GROUP LABWARDEN_SCAN_PATHS LABWARDEN_SCAN_DOCKER
 LABWARDEN_INTERVAL LABWARDEN_CA_FILE LABWARDEN_DOCKER_URL LABWARDEN_SCHEDULE LABWARDEN_CRON
-LABWARDEN_EXCLUDES LABWARDEN_DOCKER_LABEL LABWARDEN_KIND LABWARDEN_DOCKER_SOCK"
+LABWARDEN_EXCLUDES LABWARDEN_DOCKER_LABEL LABWARDEN_KIND LABWARDEN_DOCKER_SOCK LABWARDEN_RESCAN_DAYS"
 
 # trusted <file>: the agent's rule for a file it sources: owned by root, not
 # group- or world-writable.
@@ -278,7 +282,7 @@ umask 077
 	[ -n "${LABWARDEN_SCHEDULE:-}" ] && printf 'LABWARDEN_SCHEDULE=%s\n' "$(shq "$LABWARDEN_SCHEDULE")"
 	[ -n "${LABWARDEN_CRON:-}" ] && printf 'LABWARDEN_CRON=%s\n' "$(shq "$LABWARDEN_CRON")"
 	[ -n "${LABWARDEN_EXCLUDES+x}" ] && printf 'LABWARDEN_EXCLUDES=%s\n' "$(shq "$LABWARDEN_EXCLUDES")"
-	for _v in LABWARDEN_DOCKER_LABEL LABWARDEN_KIND LABWARDEN_DOCKER_SOCK; do
+	for _v in LABWARDEN_DOCKER_LABEL LABWARDEN_KIND LABWARDEN_DOCKER_SOCK LABWARDEN_RESCAN_DAYS; do
 		eval "_x=\${$_v:-}"
 		[ -z "$_x" ] || printf '%s=%s\n' "$_v" "$(shq "$_x")"
 	done

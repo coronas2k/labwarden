@@ -7,7 +7,7 @@ This page explains when scans run and what hardware they need. Agents list packa
 | Source | Mechanism |
 |---|---|
 | **Linux VMs** | `install.sh` sets up a **systemd timer** (`OnCalendar` every 6 hours, `RandomizedDelaySec=15m`, `Persistent=true` so missed runs catch up after reboot). Without systemd (Alpine, containers), it writes `/etc/cron.d/labwarden-agent` at a random minute. A lock in `/var/lib/labwarden` prevents overlapping runs. |
-| **Docker hosts** | The `labwarden-agent` container runs a scan, sleeps `LABWARDEN_INTERVAL` seconds (default `21600`), and repeats. It lists running containers through the Docker socket (mounted read-only) or a socket proxy and catalogs each distinct image. If a tag moved due to a rebuild, it scans the exact image ID currently running; if that image was already deleted, it falls back to the container filesystem. `LABWARDEN_DOCKER_LABEL` restricts scanning to labeled containers. |
+| **Docker hosts** | The `labwarden-agent` container runs a scan, sleeps `LABWARDEN_INTERVAL` seconds (default `21600`), and repeats. It lists running containers through the Docker socket (mounted read-only) or a socket proxy and catalogs each distinct image that is new or [has changed](#when-nothing-changed). If a tag moved due to a rebuild, it scans the exact image ID currently running; if that image was already deleted, it falls back to the container filesystem. `LABWARDEN_DOCKER_LABEL` restricts scanning to labeled containers. |
 | **Central registry scans** | Added under **Settings → Registry scans**. Every configured interval, the server catalogs `registry:<ref>` with Syft, stores the SBOM, and queues Grype matching — no agent needed. |
 | **Nightly Grype DB update** | At `LABWARDEN_DB_UPDATE_AT` (default `03:00` in `TZ`), the server checks for a new Grype DB (~3.4 GB), downloads it beside the live copy, and swaps it in atomically so scans never wait. A new DB queues a re-match of every stored SBOM. On startup, the DB is only checked if missing or older than 36 hours. |
 
@@ -15,7 +15,16 @@ This page explains when scans run and what hardware they need. Agents list packa
 
 ### When nothing changed
 
-An agent often uploads the same package list as last time. When the SBOM, the Grype version and the Grype database are all the same as in the target's latest scan, the result cannot differ, so the server keeps the findings and does not run Grype. The same goes for registry scans.
+**On the agent:** a container image that has not changed since its last upload is not cataloged again for 7 days (`LABWARDEN_RESCAN_DAYS`; `0` catalogs every image on every run). The image stays in the run's report, and the server matches its stored SBOM against every new Grype database, so new vulnerabilities still show up. The agent catalogs an image earlier when:
+
+- the image, its name, the agent or Syft is new,
+- it was not running, or not scanned, on the run before,
+- its last upload failed,
+- two running images share its name, as during a rolling update.
+
+File systems (`LABWARDEN_SCAN_PATHS`) are cataloged on every run.
+
+**On the server:** an agent often uploads the same package list as last time. When the SBOM, the Grype version and the Grype database are all the same as in the target's latest scan, the result cannot differ, so the server keeps the findings and does not run Grype. The same goes for registry scans.
 
 The run still counts: the host stays fresh, and the scan appears under **Activity → All scans** with no new or fixed findings. **Activity → Log** says that the SBOM and the database are unchanged. **Match again** and a new database always match every SBOM. If you changed a Grype setting on the server, use **Match again** to apply it right away.
 
@@ -41,7 +50,7 @@ LabWarden keeps its data in SQLite files on the server and is built to run as a 
 
 ## Agent resource cost
 
-An agent run is a short burst followed by idle sleep. Measured on 6 CPUs with pinned Syft `1.57` and agent defaults (file hashing disabled, `GOGC=50`):
+An agent run is a short burst followed by idle sleep. Unchanged container images cost next to nothing until they are [cataloged again](#when-nothing-changed). Measured on 6 CPUs with pinned Syft `1.57` and agent defaults (file hashing disabled, `GOGC=50`):
 
 | Target | Scan duration | Peak Syft RAM | Temporary disk |
 |---|---|---|---|

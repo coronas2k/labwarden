@@ -21,7 +21,7 @@ nl='
 good() {
 	LABWARDEN_URL=http://labwarden.lan:8080 LABWARDEN_TOKEN=vxe_0123456789abcdef0123
 	LABWARDEN_HOST='' LABWARDEN_GROUP='' LABWARDEN_CRON='' LABWARDEN_SCHEDULE='' LABWARDEN_SCAN_PATHS='' LABWARDEN_INTERVAL=''
-	LABWARDEN_SCAN_DOCKER='' LABWARDEN_DOCKER_URL='' LABWARDEN_CA_FILE=''
+	LABWARDEN_SCAN_DOCKER='' LABWARDEN_DOCKER_URL='' LABWARDEN_CA_FILE='' LABWARDEN_RESCAN_DAYS=''
 }
 with() { good && eval "$1" && validate; } # with <assignments>: validate a good config changed by them
 check "good settings pass" 0 with ':'
@@ -40,6 +40,10 @@ check "cron with a newline fails" 1 with 'LABWARDEN_CRON="5 * * * *${nl}* * * * 
 check "cron with a command fails" 1 with 'LABWARDEN_CRON="5 * * * * root"'
 check "systemd calendar with a newline fails" 1 with 'LABWARDEN_SCHEDULE="daily${nl}ExecStart=/bin/sh"'
 check "interval with letters fails" 1 with 'LABWARDEN_INTERVAL=6h'
+check "rescan days pass" 0 with 'LABWARDEN_RESCAN_DAYS=14'
+check "rescan days of 0 pass" 0 with 'LABWARDEN_RESCAN_DAYS=0'
+check "rescan days with a leading zero fail" 1 with 'LABWARDEN_RESCAN_DAYS=08'
+check "rescan days with letters fail" 1 with 'LABWARDEN_RESCAN_DAYS=7d'
 check "scan docker yes fails" 1 with 'LABWARDEN_SCAN_DOCKER=yes'
 check "socket proxy URL passes" 0 with 'LABWARDEN_DOCKER_URL=tcp://socket-proxy:2375'
 check "http socket proxy URL fails" 1 with 'LABWARDEN_DOCKER_URL=http://socket-proxy:2375'
@@ -740,7 +744,8 @@ rm -f "$SY/jq"
 run_agent() { # run_agent [PATH]
 	rm -f "$SY/last-run"
 	PATH="$SY:${1:-/opt/jq:$PATH}" TMPDIR="$SY/tmp" SYFT="$SY/syft" LABWARDEN_STATE="$SY/state" LABWARDEN_URL=http://127.0.0.1:9 \
-		LABWARDEN_HOST=h LABWARDEN_IN_CONTAINER='' LABWARDEN_SCAN_PATHS="${PATHS:-}" sh "${AGENT:-$SY/agent}" >"$SY/log" 2>&1
+		LABWARDEN_HOST=h LABWARDEN_IN_CONTAINER='' LABWARDEN_SCAN_PATHS="${PATHS:-}" \
+		LABWARDEN_RESCAN_DAYS="${DAYS:-0}" sh "${AGENT:-$SY/agent}" >"$SY/log" 2>&1
 	run_rc=$?
 }
 echo 1 >"$SY/n"
@@ -749,6 +754,17 @@ check "a run reports the containers of both engines" 0 grep -q '"status":"ok".*"
 check "a user's engine is read as that user" 0 grep -q -- '--euid=1000 --egid=1000 --groups=1000 curl .*/images/sha256:bb/get' "$SY/setpriv.calls"
 check "root's is not" 1 grep -q 'sha256:aa\|/run/docker.sock' "$SY/setpriv.calls"
 check "a run is of the kind docker with root's engine" 0 grep -q '"kind":"docker"' "$SY/last-run"
+DAYS=7 run_agent
+check "cache: a user's image is skipped too, and stays in the report" 0 eval 'grep -q "2 unchanged" "$SY/log" && grep -q "\"targets\":\[\"web:aa\",\"web:bb (alice)\"\]" "$SY/last-run"'
+echo 201 >"$SY/n"
+DAYS=7 run_agent
+check "cache: a user's list that fails keeps root's image unchanged" 0 grep -q '1 unchanged, 1 failed' "$SY/log"
+echo 1 >"$SY/n"
+DAYS=7 run_agent
+check "cache: the user's image is then cataloged again" 0 eval 'grep -q "uploaded web:bb (alice)" "$SY/log" && grep -q "1 unchanged" "$SY/log"'
+sed 's/"$(engine_time)" -le 0 \]/0 -le 0 ]/' "$SY/agent" >"$SY/agent.small" # the time is up once the list is read
+DAYS=7 AGENT="$SY/agent.small" run_agent
+check "cache: an unchanged image needs none of a user's time" 0 grep -q '2 unchanged' "$SY/log"
 check "syft unpacks in the agent's own directory" 1 grep -qv "/labwarden\.[^/]*/syft$" "$SY/tmpdirs"
 check "what a scan leaves there does not pile up" 0 test "$(sort -u "$SY/left")" -eq 1
 rm /run/docker.sock
@@ -912,6 +928,7 @@ rm -rf "$WORK"
 eval "$(sed -n '/^upload()/,/^}/p; /^rejected()/,/^}/p; /^flush_spool()/,/^}/p; /^spool()/,/^}/p' agent/labwarden-agent.sh)"
 WORK=$(mktemp -d)
 LABWARDEN_SPOOL="$WORK/spool"
+export SCANNED="$WORK/scanned"
 : >"$WORK/events"
 log() { printf '%s %s\n' "$1" "$2" >>"$WORK/log"; }
 event() { printf '%s %s\n' "$1" "$2" >>"$WORK/events"; }
@@ -1025,5 +1042,142 @@ kill -TERM "$ep_pid2" 2>/dev/null || true
 wait "$ep_pid2" || true
 check "entrypoint does not clear a TMPDIR outside /var/lib/labwarden/tmp" 0 test -f "$EP/other-tmp/keep"
 rm -rf "$EP" /usr/local/bin/labwarden-agent /var/lib/labwarden
+
+# The unchanged-image cache, through whole agent runs with stub docker, syft
+# and curl: an image is cataloged again only when it changed, came back, failed
+# to upload, expired, or the tools or the credential changed.
+STUB=$(mktemp -d)
+export STUB
+mkdir "$STUB/bin" "$STUB/state"
+cat >"$STUB/bin/docker" <<'EOT'
+#!/bin/sh
+case "$1 $2" in
+"ps -q") cut -d' ' -f1 "$STUB/containers" ;;
+"inspect --format") grep "^$4 " "$STUB/containers" | awk '{printf "\"/%s\",\"ref\":\"%s\",\"image_id\":\"%s\"\n", $1, $3, $2}' ;;
+"image inspect")
+	case "$4" in *RepoDigests*) echo '"repo_digests":[],"created":""' && exit 0 ;; esac
+	eval "n=\${$#}" && awk -v n="$n" '$3 == n {print $2}' "$STUB/containers" | head -n1 ;;
+"save -o") echo tar >"$3" ;;
+*) exit 1 ;;
+esac
+EOT
+cat >"$STUB/bin/syft" <<'EOT'
+#!/bin/sh
+[ "$1" = version ] && echo "Version: $(cat "$STUB/syft-version")" && exit 0
+echo "$2" >>"$STUB/cataloged" && echo '{}'
+EOT
+cat >"$STUB/bin/curl" <<'EOT'
+#!/bin/sh
+out="" w="" url=""
+while [ $# -gt 0 ]; do
+	case "$1" in -o) out=$2 && shift ;; -w) w=1 ;; http*) url=$1 ;; esac
+	shift
+done
+case "$url" in
+*/ingest/enroll) printf '{"credential":"vxa_new"}' >"$out" && printf 201 && exit 0 ;;
+*/ingest/sbom*)
+	[ -e "$STUB/fail-once" ] && rm "$STUB/fail-once" && { [ -n "$w" ] && printf 503; exit 22; }
+	[ -e "$STUB/fail" ] && { [ -n "$w" ] && printf 503; exit 22; }
+	[ -e "$STUB/kill" ] && rm "$STUB/kill" && kill -9 "$(cat "$STUB/state/agent.lock/pid")" ;;
+esac
+[ -n "$w" ] && printf 202
+exit 0
+EOT
+chmod +x "$STUB/bin/"*
+echo 1.0.0 >"$STUB/syft-version"
+printf 'vxa_old' >"$STUB/state/credential" && printf h >"$STUB/state/credential.host"
+# A file stands in for Docker's socket, as above.
+sed 's/\[ -S /[ -f /' agent/labwarden-agent.sh >"$STUB/agent"
+: >/run/docker.sock
+agent_run() { # agent_run [VAR=value...]: one run; leaves what Syft cataloged in $STUB/cataloged
+	: >"$STUB/cataloged"
+	env PATH="$STUB/bin:$PATH" LABWARDEN_URL=http://127.0.0.1:9 LABWARDEN_STATE="$STUB/state" LABWARDEN_HOST=h \
+		LABWARDEN_TOKEN=vxe_0123456789abcdef0123 LABWARDEN_SCAN_PATHS='' LABWARDEN_SCAN_DOCKER=true "$@" \
+		sh "$STUB/agent" >"$STUB/out" 2>&1
+}
+cataloged() { [ "$(sort "$STUB/cataloged" | tr '\n' ' ')" = "$1" ]; }
+printf 'c1 sha256:i1 nginx:1\nc2 sha256:i2 redis:7\n' >"$STUB/containers"
+agent_run
+check "cache: the first run catalogs every image" 0 cataloged "docker:nginx:1 docker:redis:7 "
+agent_run
+check "cache: an unchanged image is not cataloged again" 0 cataloged ""
+check "cache: the run counts it as unchanged" 0 grep -q "2 unchanged" "$STUB/out"
+printf 'c1 sha256:i1 nginx:1\nc2 sha256:i3 redis:7\n' >"$STUB/containers"
+agent_run
+check "cache: a new image ID is cataloged" 0 cataloged "docker:redis:7 "
+printf 'c1 sha256:i1 nginx:latest\nc2 sha256:i3 redis:7\n' >"$STUB/containers"
+agent_run
+check "cache: a new name is cataloged" 0 cataloged "docker:nginx:latest "
+printf 'c2 sha256:i3 redis:7\n' >"$STUB/containers"
+agent_run
+printf 'c1 sha256:i1 nginx:latest\nc2 sha256:i3 redis:7\n' >"$STUB/containers"
+agent_run
+check "cache: an image that comes back is cataloged (its target was retired)" 0 cataloged "docker:nginx:latest "
+agent_run LABWARDEN_RESCAN_DAYS=0
+check "cache: LABWARDEN_RESCAN_DAYS=0 catalogs every image" 0 cataloged "docker:nginx:latest docker:redis:7 "
+agent_run LABWARDEN_RESCAN_DAYS=08
+check "cache: a malformed LABWARDEN_RESCAN_DAYS catalogs every image" 0 cataloged "docker:nginx:latest docker:redis:7 "
+sed -i 's/^\(sha256:i3 [^ ]*\) [0-9]*/\1 1/' "$STUB/state/scanned"
+agent_run
+check "cache: an expired image is cataloged" 0 cataloged "docker:redis:7 "
+echo 1.1.0 >"$STUB/syft-version"
+agent_run
+check "cache: a new Syft catalogs every image" 0 cataloged "docker:nginx:latest docker:redis:7 "
+agent_run SYFT_FILE_METADATA_SELECTION="owned-by-package x"
+check "cache: another Syft file selection catalogs every image" 0 cataloged "docker:nginx:latest docker:redis:7 "
+agent_run
+check "cache: back to the default file selection catalogs every image" 0 cataloged "docker:nginx:latest docker:redis:7 "
+printf 'c1 sha256:i1 nginx:latest\nc2 sha256:i4 redis:7\n' >"$STUB/containers"
+touch "$STUB/fail"
+agent_run
+rm "$STUB/fail"
+rm -r "$STUB/state/spool" # its upload would catalog every image (tested below)
+agent_run
+check "cache: a failed upload is cataloged again" 0 cataloged "docker:redis:7 "
+rm "$STUB/state/credential" "$STUB/state/credential.host"
+agent_run
+check "cache: enrolling again catalogs every image" 0 cataloged "docker:nginx:latest docker:redis:7 "
+# A rolling update: two running images under one name, which the dashboard
+# keeps one SBOM for. The one whose tag moved is scanned from an export.
+printf 'c1 sha256:i1 nginx:latest\nc2 sha256:i4 redis:7\nc3 sha256:i5 redis:7\n' >"$STUB/containers"
+redis_both() { [ "$(grep -c . "$STUB/cataloged")" = 2 ] && grep -qx docker:redis:7 "$STUB/cataloged" && grep -q '^docker-archive:' "$STUB/cataloged"; }
+agent_run
+check "cache: two running images under one name are both cataloged" 0 redis_both
+agent_run
+check "cache: images that share a name are cataloged on every run" 0 redis_both
+printf 'c1 sha256:i1 nginx:latest\nc3 sha256:i5 redis:7\n' >"$STUB/containers"
+agent_run
+check "cache: the image left under a shared name is cataloged again" 0 cataloged "docker:redis:7 "
+agent_run
+check "cache: then it is unchanged" 0 cataloged ""
+# Docker scanning paused for a run retires the images' targets.
+agent_run LABWARDEN_SCAN_DOCKER=false
+agent_run
+check "cache: images are cataloged again after a run without Docker scanning" 0 cataloged "docker:nginx:latest docker:redis:7 "
+# A spooled SBOM that reaches the dashboard late replaces the newer one under
+# its name, so the images are cataloged again after it.
+printf 'c1 sha256:i1 nginx:latest\nc3 sha256:i6 redis:7\n' >"$STUB/containers"
+touch "$STUB/fail"
+agent_run
+rm "$STUB/fail"
+printf 'c1 sha256:i1 nginx:latest\nc3 sha256:i7 redis:7\n' >"$STUB/containers"
+touch "$STUB/fail-once" # the spooled upload fails, the newer image's goes through
+agent_run
+check "cache: a spooled upload that fails again stays spooled" 0 test -n "$(ls "$STUB/state/spool")"
+agent_run
+check "cache: images are cataloged again after a late spooled upload" 0 cataloged "docker:nginx:latest docker:redis:7 "
+# A run killed after it uploaded a newer image, which is then rolled back.
+printf 'c1 sha256:i1 nginx:latest\nc3 sha256:i8 redis:7\n' >"$STUB/containers"
+touch "$STUB/kill"
+agent_run
+check "cache: the run was killed after the upload" 0 cataloged "docker:redis:7 "
+printf 'c1 sha256:i1 nginx:latest\nc3 sha256:i7 redis:7\n' >"$STUB/containers"
+agent_run
+check "cache: an image rolled back to after a killed run is cataloged" 0 cataloged "docker:redis:7 "
+check "cache: the other image is still unchanged" 0 grep -q "1 unchanged" "$STUB/out"
+sed -i 's/^\(sha256:i7 [^ ]*\) [0-9]*/\1 99999999999/' "$STUB/state/scanned"
+agent_run
+check "cache: an upload dated in the future is cataloged again" 0 cataloged "docker:redis:7 "
+rm -rf "$STUB" /run/docker.sock
 
 [ "$fails" -eq 0 ] || { echo "$fails check(s) failed" && exit 1; }

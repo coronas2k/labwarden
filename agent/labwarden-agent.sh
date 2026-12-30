@@ -25,6 +25,8 @@
 #   LABWARDEN_INTERVAL     seconds between runs, reported so the dashboard can flag silent hosts
 #   LABWARDEN_STATE        directory for the host credential (default: /var/lib/labwarden)
 #   LABWARDEN_SPOOL        directory for SBOMs that failed to upload (default: $LABWARDEN_STATE/spool)
+#   LABWARDEN_RESCAN_DAYS  catalog an unchanged container image again after this many
+#                          days (default: 7; 0 catalogs every image on every run)
 set -u
 
 # Set by release-please to the LabWarden release version.
@@ -62,7 +64,10 @@ LABWARDEN_EXCLUDES=${LABWARDEN_EXCLUDES-./proc/** ./sys/** ./dev/** ./run/** ./t
 LABWARDEN_INTERVAL=${LABWARDEN_INTERVAL:-21600}
 LABWARDEN_STATE=${LABWARDEN_STATE:-/var/lib/labwarden}
 LABWARDEN_SPOOL=${LABWARDEN_SPOOL:-$LABWARDEN_STATE/spool}
+LABWARDEN_RESCAN_DAYS=${LABWARDEN_RESCAN_DAYS:-7}
 CRED_FILE="$LABWARDEN_STATE/credential"
+SCANNED="$LABWARDEN_STATE/scanned"
+TOOLS="$AGENT_VERSION" # agent and Syft version and file selection, set in main
 CRED=""
 SYFT=${SYFT:-syft}
 export SYFT_CHECK_FOR_APP_UPDATE=false
@@ -198,6 +203,7 @@ enroll() {
 	(umask 077 && printf '%s' "$_cred" >"$CRED_FILE.tmp" && printf '%s' "$LABWARDEN_HOST" >"$CRED_FILE.host") &&
 		mv "$CRED_FILE.tmp" "$CRED_FILE" || { log error "could not store the credential in $CRED_FILE" && return 1; }
 	CRED=$_cred
+	rm -f "$SCANNED" # a new credential: the dashboard may hold none of our SBOMs
 	log info "enrolled $LABWARDEN_HOST with the dashboard"
 }
 
@@ -894,6 +900,50 @@ export_container() {
 	}
 }
 
+# The container images uploaded on earlier runs, one per line:
+# "<image-id> <tools>/<engine trust> <epoch> <target-name>"; only the name can
+# hold spaces. The dashboard keeps each SBOM and matches it again against every
+# new vulnerability DB, so an image that has not changed since is not cataloged
+# again until its entry is LABWARDEN_RESCAN_DAYS old. Each run rewrites the file
+# with only the images it still runs, so an image that comes back after a pause
+# is uploaded again; a run without container scans, a new credential, or a
+# spooled upload that went through late, removes it.
+
+# unchanged <image-id> <target-name>: prints when this image was uploaded, if
+# that was recent enough.
+unchanged() {
+	# Not a plain number (shell arithmetic would read 08 as bad octal): no cache.
+	case "$LABWARDEN_RESCAN_DAYS" in "" | 0* | *[!0-9]*) return 1 ;; esac
+	[ -f "$SCANNED" ] || return 1
+	# The dashboard keeps one SBOM per name. While two running images share a
+	# name (a rolling update), catalog both; once one stops, the cache still
+	# lists two for the name, so the one left is uploaded again.
+	[ "$(grep -cxF -e "$2" "$WORK/names.txt")" -eq 1 ] || return 1
+	_now=$(date +%s)
+	# The name goes through the environment: awk -v would read its backslashes.
+	NAME=$2 awk -v id="$1" -v v="$TOOLS/$ENGINE_TRUST" -v max="$_now" -v min=$((_now - LABWARDEN_RESCAN_DAYS * 86400)) '
+		substr($0, length($1 $2 $3) + 4) == ENVIRON["NAME"] {
+			n++
+			if ($1 == id && $2 == v && $3 >= min && $3 <= max) at = $3
+		}
+		END {
+			if (n != 1 || at == "") exit 1
+			print at
+		}' "$SCANNED"
+}
+
+# keep_scanned <image-id> <target-name> <epoch>: list the image in this run's file.
+keep_scanned() { printf '%s %s %s %s\n' "$1" "$TOOLS/$ENGINE_TRUST" "$3" "$2" >>"$SCANNED.new"; }
+
+# forget_scanned <target-name>: before an upload replaces what the dashboard
+# holds under this name. A run killed after it would leave the old line, and an
+# image that is rolled back to would count as unchanged.
+forget_scanned() {
+	[ -f "$SCANNED" ] || return 0
+	NAME=$1 awk 'substr($0, length($1 $2 $3) + 4) != ENVIRON["NAME"]' "$SCANNED" >"$SCANNED.tmp" && mv "$SCANNED.tmp" "$SCANNED" ||
+		rm -f "$SCANNED"
+}
+
 # scan_image <image-id> <container-id> <ref> <target-name>. In order of preference:
 #  1. by tag, when it still points at the running image;
 #  2. an export of the image, when the tag moved but the image still exists;
@@ -973,6 +1023,9 @@ flush_spool() {
 		_base=${f%.sbom.gz}
 		if upload "$f" "$(cat "$_base.query")" 2>/dev/null; then
 			rm -f "$f" "$_base.query"
+			# It replaced whatever the dashboard held under its name, maybe a
+			# newer image's SBOM: catalog every image again this run.
+			rm -f "$SCANNED"
 			event info "uploaded spooled SBOM $(basename "$f")"
 		elif [ $? -eq 2 ]; then
 			rm -f "$f" "$_base.query" # would block every newer spooled upload forever
@@ -1144,7 +1197,10 @@ main() {
 
 	LOWER=$(lower_cmd)
 	_t0=$(date +%s)
-	_started="scan run started (agent $AGENT_VERSION, $($SYFT version 2>/dev/null | awk '/^Version:/{print "syft " $2}'))"
+	_syft=$($SYFT version 2>/dev/null | awk '/^Version:/{print $2}')
+	# One field of a line in $SCANNED: no spaces.
+	TOOLS="$AGENT_VERSION/${_syft:-unknown}/$(printf '%s' "$SYFT_FILE_METADATA_SELECTION" | tr -c 'A-Za-z0-9_-' '_')"
+	_started="scan run started (agent $AGENT_VERSION, syft ${_syft:-unknown})"
 	run_status started "$_started"
 	# A credential that was reset, or a dashboard rebuilt from scratch: enroll again, once.
 	if [ "$_code" = 401 ] && [ -n "$CRED" ]; then
@@ -1158,6 +1214,7 @@ main() {
 
 	failed=0
 	scanned=0
+	skipped=0
 	targets=""
 	add_target() { targets="$targets$(json_str "$1"),"; }
 
@@ -1187,6 +1244,7 @@ main() {
 	if docker_enabled; then
 		_listed=1 _count=0 _bytes=$(printf '%s' "$repos" | wc -c)
 		_users=$(grep -c ' user ' "$WORK/engines") _until=0
+		: >"$SCANNED.new"
 		while read -r label trust sock <&3; do
 			_share=0
 			if [ "$trust" = user ]; then
@@ -1220,20 +1278,41 @@ main() {
 			[ -z "$_inv" ] || images="$images${images:+,}$_inv"
 			sort -u -k1,1 "$WORK/images.raw" >"$WORK/images.txt"
 			while read -r id cid ref; do
+				image_target "$id" "$ref" && echo
+			done <"$WORK/images.txt" >"$WORK/names.txt"
+			while read -r id cid ref; do
 				name=$(image_target "$id" "$ref")
 				add_target "$name"
+				if _at=$(unchanged "$id" "$name"); then
+					log info "$name has not changed since its last upload; not cataloged again"
+					keep_scanned "$id" "$name" "$_at"
+					skipped=$((skipped + 1))
+					continue
+				fi
 				if [ "$trust" = user ] && [ "$(engine_time)" -le 0 ]; then
 					event error "the containers of ${DOCKER_HOST} took too long; $name and the images after it were not scanned"
 					failed=$((failed + 1))
 					break
 				fi
-				if scan_image "$id" "$cid" "$ref" "$name"; then scanned=$((scanned + 1)); else failed=$((failed + 1)); fi
+				forget_scanned "$name"
+				if scan_image "$id" "$cid" "$ref" "$name"; then
+					keep_scanned "$id" "$name" "$(date +%s)"
+					scanned=$((scanned + 1))
+				else
+					failed=$((failed + 1))
+				fi
 			done <"$WORK/images.txt"
 		done 3<"$WORK/engines"
+		mv "$SCANNED.new" "$SCANNED"
 		if [ "$_listed" -eq 1 ]; then images="[$images]"; else images=""; fi
+	else
+		# This run retires the targets of the images; upload them again
+		# when container scans are back.
+		rm -f "$SCANNED"
 	fi
 
 	msg="scanned $scanned target(s) in $(($(date +%s) - _t0))s"
+	[ "$skipped" -eq 0 ] || msg="$msg, $skipped unchanged"
 	if [ "$failed" -gt 0 ]; then
 		msg="$msg, $failed failed"
 		run_status error "$msg" "[${targets%,}]" "$images" "$repos" || log error "could not report run status"
