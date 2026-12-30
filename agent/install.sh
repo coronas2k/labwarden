@@ -310,6 +310,8 @@ IOSchedulingClass=idle
 CPUWeight=20
 IOWeight=20
 TimeoutStartSec=2h
+# A run that is stopped exits with 143, which is not a failure.
+SuccessExitStatus=143
 # Root is needed to read every file and the Docker socket, nothing more:
 # read-only everywhere except the agent's state, no privilege gain.
 # CAP_DAC_OVERRIDE lets it unpack a container filesystem with read-only

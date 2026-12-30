@@ -1123,6 +1123,7 @@ cat >"$STUB/bin/syft" <<'EOT'
 #!/bin/sh
 [ "$1" = version ] && echo "Version: $(cat "$STUB/syft-version")" && exit 0
 echo "$2" >>"$STUB/cataloged"
+[ ! -e "$STUB/stop" ] || kill -s "$(cat "$STUB/stop")" "$(cat "$STUB/state/agent.lock/pid")"
 case "$2" in
 docker:*)
 	[ ! -e "$STUB/move" ] || mv "$STUB/move" "$STUB/moved"
@@ -1323,6 +1324,23 @@ running 'c1 sha256:i1 nginx:latest' 'c2 sha256:i9 redis:7'
 agent_run
 check "cache: an image rolled back to after a killed run is cataloged" 0 cataloged "docker:redis:7 "
 check "cache: and held" 0 holds redis:7 sha256:i9
+
+# A run that is stopped (systemctl stop, a reboot, Ctrl-C) while Syft reads the
+# first of two images ends there: it must not go on without its lock.
+mkdir "$STUB/tmp"
+stopped() { # stopped <signal> <exit status>
+	echo "$1" >"$STUB/stop"
+	agent_run LABWARDEN_RESCAN_DAYS=0 TMPDIR="$STUB/tmp"
+	_rc=$?
+	check "stop: $1 ends the run with status $2" 0 test "$_rc" -eq "$2"
+	check "stop: $1 leaves the other image alone" 0 test "$(wc -l <"$STUB/cataloged")" -eq 1
+	check "stop: $1 removes the lock and the work files" 0 test -z "$(ls -d "$STUB/state/agent.lock" "$STUB/tmp/"* 2>/dev/null)"
+	rm "$STUB/stop"
+}
+stopped TERM 143
+stopped INT 130
+agent_run LABWARDEN_RESCAN_DAYS=0
+check "stop: the next run catalogs every image" 0 cataloged "$all"
 rm -rf "$STUB" /run/docker.sock
 
 [ "$fails" -eq 0 ] || { echo "$fails check(s) failed" && exit 1; }

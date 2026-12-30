@@ -95,7 +95,10 @@ REPORT_BYTES=950000
 RUN_ID="$(date +%s)-$$"
 WORK=$(mktemp -d "${TMPDIR:-/tmp}/labwarden.XXXXXX") || exit 1
 LOCK="$LABWARDEN_STATE/agent.lock"
-trap 'rm -rf "$WORK"' EXIT INT TERM
+trap 'rm -rf "$WORK"' EXIT
+# A stopped run has to end: a trap that only cleans up would let it go on.
+trap 'exit 130' INT
+trap 'exit 143' TERM
 (umask 077 && : >"$WORK/auth.hdr") # no credential yet: no Authorization header
 
 log() { printf '%s [%s] %s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$1" "$2"; }
@@ -1175,7 +1178,7 @@ main() {
 		mkdir "$LOCK" 2>/dev/null || { log warn "another labwarden-agent run took the lock; exiting"; exit 0; }
 	fi
 	printf '%s\n' "$$" >"$LOCK/pid"
-	trap 'rm -rf "$WORK" "$LOCK"' EXIT INT TERM
+	trap 'rm -rf "$WORK" "$LOCK"' EXIT
 
 	# Root's engines first: a user's cannot delay them.
 	docker_engines | sort -s -k2,2 >"$WORK/engines"
