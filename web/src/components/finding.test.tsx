@@ -151,6 +151,23 @@ describe("DecisionForm and RemoveRule", () => {
       expect(screen.getByLabelText("Expiration date")).toHaveValue("2027-01-15")
     })
 
+    it("counts the days of a preset from the local day", async () => {
+      vi.useFakeTimers({ now: new Date("2027-01-15T22:30:00Z"), toFake: ["Date"] })
+      const fetchMock = vi.fn().mockResolvedValue(new Response(JSON.stringify({ applied: 1, skipped: [] }), { status: 200 }))
+      vi.stubGlobal("fetch", fetchMock)
+      const user = userEvent.setup()
+      const onDone = vi.fn()
+      renderWithProviders(<DecisionForm vulns={[makeDecisionVuln("CVE-2026-0005")]} onDone={onDone} />)
+      screen.getByRole("combobox", { name: "Ends on" }).focus()
+      await user.keyboard("{ArrowDown}")
+      await user.click(await screen.findByRole("option", { name: "In 7 days" }))
+      await user.type(screen.getByLabelText(/Reason/), "Until the rebuild")
+      await user.click(screen.getByRole("button", { name: "Save decision" }))
+      await waitFor(() => expect(onDone).toHaveBeenCalledTimes(1))
+      const body = JSON.parse((fetchMock.mock.calls[0][1] as RequestInit).body as string)
+      expect(body.expires_at).toBe({ "Asia/Riyadh": "2027-01-23T20:59:59Z", UTC: "2027-01-22T23:59:59Z", "America/New_York": "2027-01-23T04:59:59Z" }[zone])
+    })
+
     it("offers the local day as the earliest one", () => {
       vi.useFakeTimers({ now: new Date("2027-01-15T22:30:00Z") })
       renderWithProviders(<DecisionForm vulns={[makeDecisionVuln("CVE-2026-0004")]} rules={[rule({ expires_at: stored.replace("2027", "2028") })]} />)

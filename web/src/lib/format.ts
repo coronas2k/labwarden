@@ -40,12 +40,15 @@ export const localDay = (t: string | number = Date.now()) => {
   const d = new Date(t)
   return `${String(d.getFullYear()).padStart(4, "0")}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`
 }
-/** The last second of that day where the viewer is, as the API takes it. */
-export const endOfDay = (day: string) => new Date(`${day}T23:59:59`).toISOString().replace(".000Z", "Z")
+/** The last second of that day where the viewer is, as the API takes it. Counted
+ * back from the next midnight: clock changes can skip or repeat 23:59:59. */
+export const endOfDay = (day: string) => {
+  const [y, m, d] = day.split("-").map(Number)
+  return new Date(new Date(y, m - 1, d + 1).getTime() - 1000).toISOString().replace(".000Z", "Z")
+}
 export const daysFromNow = (n: number) => {
   const d = new Date()
-  d.setDate(d.getDate() + n)
-  return localDay(d.getTime())
+  return localDay(new Date(d.getFullYear(), d.getMonth(), d.getDate() + n, 12).getTime())
 }
 
 export async function copy(text: string) {
