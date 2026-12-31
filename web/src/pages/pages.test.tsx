@@ -1507,6 +1507,8 @@ describe("Main console pages and Shell", () => {
       const host = await within(screen.getByRole("region", { name: "Scans in the last 24 hours" })).findByRole("link", { name: "web-01" })
       expect(host).toHaveClass("sticky", "w-32")
       expect(host.closest(".overflow-x-auto")!.scrollLeft).toBe(544)
+      // A mark that is scrolled into view must stop next to the names, not behind them.
+      expect(host.closest(".overflow-x-auto")).toHaveClass("scroll-pl-32")
     } finally {
       width.mockRestore()
     }
@@ -1534,19 +1536,22 @@ describe("Main console pages and Shell", () => {
 
   it("shows the column that sorts Findings by file at every width", async () => {
     const row: LocationRow = { ...HOST, location: "/usr/lib/libssl.so", host_id: 1, host_name: "web-01", target_id: 10, target_name: "/", packages: "openssl", vulns: 2, kev: 0, max_risk: 4.2, first_seen: HOST.last_seen }
-    // Columns with "wider" are hidden below 1536 px.
+    // Columns with "wider" are hidden below 1536 px, those with "wide" on phones.
     const hidden = async (sort: string) => {
       const queryClient = seededClient()
       answer("/api/v1/findings/by-location", { items: [row], total: 1, page: 1, size: 100 })
       const r = renderWithProviders(<FindingsPage />, { queryClient, initialEntries: [`/findings?view=locations&sort=${sort}`] })
       await screen.findByRole("link", { name: "web-01" })
-      const heads = [...document.querySelectorAll("thead th.wider")].map((th) => th.textContent)
-      const cells = document.querySelectorAll("tbody td.wider").length
+      const at = (rows: string) => [...document.querySelectorAll(`${rows} > tr > *`)].flatMap((c, i) => c.matches(".wide, .wider") ? [i] : [])
+      const names = [...document.querySelectorAll("thead th.wide, thead th.wider")].map((th) => th.textContent!)
+      expect(at("tbody")).toEqual(at("thead"))
       r.unmount()
-      return [heads.length, cells, heads.join()] as const
+      return names.flatMap((n) => n.match(/Packages|Vulnerabilities|Places|risk|Newest/) ?? []) // not the severities
     }
-    expect(await hidden("severity")).toEqual([3, 3, expect.stringMatching(/Packages.*risk/)])
-    expect(await hidden("risk")).toEqual([2, 2, expect.not.stringContaining("risk")])
-    expect(await hidden("seen")).toEqual([2, 2, expect.stringContaining("risk")])
+    expect(await hidden("severity")).toEqual(["Packages", "Vulnerabilities", "Places", "risk", "Newest"])
+    expect(await hidden("vulns")).toEqual(["Packages", "Places", "risk", "Newest"])
+    expect(await hidden("places")).toEqual(["Packages", "Vulnerabilities", "risk", "Newest"])
+    expect(await hidden("risk")).toEqual(["Packages", "Vulnerabilities", "Places", "Newest"])
+    expect(await hidden("seen")).toEqual(["Packages", "Vulnerabilities", "Places", "risk"])
   })
 })

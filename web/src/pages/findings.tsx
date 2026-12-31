@@ -622,8 +622,8 @@ function ByLocation() {
   const f = useFilters(DEFAULTS)
   const drill = useDrill()
   const [filtersOpen, setFiltersOpen] = useState(false)
-  // Narrow screens hide these two, unless the list is sorted by them.
-  const [risk, seen] = ["risk", "seen"].map((k) => !f.sort(k).on && "wider")
+  // Narrow screens hide these, unless the list is sorted by them.
+  const [vulns, places, risk, seen] = [["vulns", "wide"], ["places", "wide"], ["risk", "wider"], ["seen", "wider"]].map(([k, hide]) => !f.sort(k).on && hide)
   const query = useFindingsList<LocationRow>("/findings/by-location", f, { size: SIZE })
   return (
     <Workspace
@@ -633,7 +633,7 @@ function ByLocation() {
       <Paged query={query} page={f.page} size={SIZE} onPage={(p) => f.set({ page: String(p) })} empty={<Nothing onReset={() => f.clear(KEYS)}>No file matches.</Nothing>}>
         {(rows) => (
           <div className="max-lg:overflow-x-auto"><table className="tbl max-md:[&_.wide]:hidden max-2xl:[&_.wider]:hidden">
-            <thead><tr><SortHead {...f.sort("file", "asc")}>File</SortHead><SortHead {...f.sort("name", "asc")}>Host</SortHead><th className="wider">Packages</th><SevHeads /><SortHead className="n wide" {...f.sort("vulns")}>Vulnerabilities</SortHead><SortHead className="n wide" {...f.sort("places")}>Places</SortHead><SortHead className={cn("n", risk)} {...f.sort("risk")}>Highest risk</SortHead><SortHead className={cn("n", seen)} {...f.sort("seen")}>Newest</SortHead></tr></thead>
+            <thead><tr><SortHead {...f.sort("file", "asc")}>File</SortHead><SortHead {...f.sort("name", "asc")}>Host</SortHead><th className="wider">Packages</th><SevHeads /><SortHead className={cn("n", vulns)} {...f.sort("vulns")}>Vulnerabilities</SortHead><SortHead className={cn("n", places)} {...f.sort("places")}>Places</SortHead><SortHead className={cn("n", risk)} {...f.sort("risk")}>Highest risk</SortHead><SortHead className={cn("n", seen)} {...f.sort("seen")}>Newest</SortHead></tr></thead>
             <tbody>{rows.map((r) => {
               const pkgs = splitList(r.packages)
               return (
@@ -641,7 +641,7 @@ function ByLocation() {
                   <td className="min-w-56 [overflow-wrap:anywhere]">{r.location ? <Link className="font-medium text-primary hover:underline" to={drill({ target_id: r.target_id, location: r.location })}>{absolute(r.location)}</Link> : <span className="text-muted-foreground">No path reported</span>}{r.kev > 0 && <Exploited className="ml-1.5" />}</td>
                   <td className="lg:min-w-36"><Link to={`/hosts/${r.host_id}`} className="font-medium text-primary hover:underline">{r.host_name}</Link>{r.target_name !== "/" && <span className="block text-xs text-muted-foreground [overflow-wrap:anywhere]">{r.target_name}</span>}</td>
                   <td className="wider text-muted-foreground"><span className="block max-w-60 truncate" title={pkgs.join(", ")}>{pkgs.length > 3 ? `${pkgs.slice(0, 2).join(", ")} and ${pkgs.length - 2} more` : pkgs.join(", ")}</span></td>
-                  <SevCells c={r} /><td className="n wide">{num(r.vulns)}</td><td className="n wide">{num(r.total)}</td><td className={cn("n", risk)}>{r.max_risk.toFixed(1)}</td><td className={cn("n whitespace-nowrap text-muted-foreground", seen)}><When t={r.last_seen || r.first_seen} /></td>
+                  <SevCells c={r} /><td className={cn("n", vulns)}>{num(r.vulns)}</td><td className={cn("n", places)}>{num(r.total)}</td><td className={cn("n", risk)}>{r.max_risk.toFixed(1)}</td><td className={cn("n whitespace-nowrap text-muted-foreground", seen)}><When t={r.last_seen || r.first_seen} /></td>
                 </tr>
               )
             })}</tbody>

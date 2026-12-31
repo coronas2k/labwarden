@@ -2464,8 +2464,7 @@ func TestCentralTargetLifecycle(t *testing.T) {
 	}
 }
 
-// Removing a registry image closes its findings. Its host goes with the last
-// image, because nothing would ever report for it again.
+// Removing a registry image closes its findings and never removes a host.
 func TestDeleteCentralTargetClosesFindings(t *testing.T) {
 	ctx := t.Context()
 	st := openTest(t)
@@ -2531,42 +2530,50 @@ func TestDeleteCentralTargetClosesFindings(t *testing.T) {
 		t.Errorf("added again: %s, want 2/2", got)
 	}
 	remove(a, "registry", "1/2")
-	remove(b, "registry", "gone")
+	remove(b, "registry", "0/2")
 	for _, h := range []string{"other", "vm-1"} {
 		if got := state(h); got != "1/1" {
 			t.Errorf("%s: %s, want 1/1 (not touched)", h, got)
 		}
 	}
 
-	// An image removed by an older version still has its target: the host goes
-	// all the same, because no agent was ever there.
-	left := add("alpine:3.18", "leftover")
-	scan(left.Ref, "leftover", "central")
-	scan("alpine:3.17", "leftover", "central")
-	remove(left, "leftover", "gone")
+	// The agent of a deleted host does not count for a new one of that name.
+	_, tok, err := st.CreateToken(ctx, "lab", time.Hour, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.Enroll(ctx, tok, "reused", ""); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.RevokeCredential(ctx, "reused"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.w.ExecContext(ctx, `UPDATE agent_credentials SET revoked_at='2026-01-01T00:00:00Z' WHERE host='reused'`); err != nil {
+		t.Fatal(err)
+	}
+	reused := add("alpine:3.18", "reused")
+	scan(reused.Ref, "reused", "central")
+	remove(reused, "reused", "0/1")
 }
 
 // Before v0.5.0 an agent and a registry image could share a host. Whichever
-// reported last, removing the image leaves what the agent reported.
+// reported last, removing the image changes nothing there, and the agent's next
+// complete run closes what it does not report.
 func TestDeleteCentralTargetKeepsAgentHost(t *testing.T) {
 	for _, tc := range []struct {
-		name            string
-		images          []string
-		agentLast       bool
-		revoked, silent bool // the agent's credential was reset; it never reported
-		runs            bool // the agent runs the first image too, as its only target
-		want            string
+		name      string
+		target    string // what the agent reports; "" is nothing yet
+		agentLast bool
+		revoked   bool // the agent's credential was reset
 	}{
-		{name: "image last", images: []string{"alpine:3.20"}, want: "/"},
-		{name: "agent last", images: []string{"alpine:3.20"}, agentLast: true, want: "/"},
-		{name: "two images", images: []string{"alpine:3.20", "nginx:1.27"}, want: "/,nginx:1.27"},
-		{name: "two images, agent last", images: []string{"alpine:3.20", "nginx:1.27"}, agentLast: true, want: "/,nginx:1.27"},
-		{name: "credential reset", images: []string{"alpine:3.20"}, revoked: true, want: "/"},
-		{name: "agent never reported", images: []string{"alpine:3.20"}, silent: true, want: ""},
-		{name: "same image, image last", images: []string{"alpine:3.20"}, runs: true, want: "alpine:3.20"},
-		{name: "same image, agent last", images: []string{"alpine:3.20"}, runs: true, agentLast: true, want: "alpine:3.20"},
-		{name: "same image, image last, credential reset", images: []string{"alpine:3.20"}, runs: true, revoked: true, want: "alpine:3.20"},
-		{name: "same image, agent last, credential reset", images: []string{"alpine:3.20"}, runs: true, agentLast: true, revoked: true, want: "alpine:3.20"},
+		{name: "image last", target: "/"},
+		{name: "agent last", target: "/", agentLast: true},
+		{name: "credential reset", target: "/", revoked: true},
+		{name: "agent never reported"},
+		{name: "agent never reported, credential reset", revoked: true},
+		{name: "same image, image last", target: "alpine:3.20"},
+		{name: "same image, agent last", target: "alpine:3.20", agentLast: true},
+		{name: "same image, image last, credential reset", target: "alpine:3.20", revoked: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			ctx := t.Context()
@@ -2585,29 +2592,33 @@ func TestDeleteCentralTargetKeepsAgentHost(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			agent := func() {
+			// check wants these targets, and no others, live and with findings.
+			check := func(when string, want ...string) {
 				t.Helper()
-				if !tc.runs {
-					scan("/", "vm")
-					return
-				}
-				scan("alpine:3.20", "docker")
-				img := ContainerImage{Container: "web", Ref: "alpine:3.20", Registry: "docker.io", Repository: "docker.io/library/alpine", Tag: "3.20", ImageID: "sha256:" + strings.Repeat("1", 64)}
-				if _, err := st.CompleteRunWithImages(ctx, IngestMeta{Host: "nas", Kind: "docker"}, "ok", nil, []ContainerImage{img}, nil); err != nil {
-					t.Fatal(err)
+				for what, q := range map[string]string{
+					"live targets": `SELECT t.name FROM targets t JOIN hosts h ON h.id=t.host_id WHERE h.name='nas' AND t.retired_at IS NULL ORDER BY t.name`,
+					"findings":     `SELECT DISTINCT target_name name FROM current_findings ORDER BY target_name`,
+				} {
+					var got string
+					if err := st.r.QueryRowContext(ctx, `SELECT COALESCE(group_concat(name), '') FROM (`+q+`)`).Scan(&got); err != nil || got != strings.Join(want, ",") {
+						t.Errorf("%s: %s = %q, %v; want %q", when, what, got, err, want)
+					}
 				}
 			}
-			if !tc.silent {
-				agent()
-			}
-			for i, ref := range tc.images { // CreateCentralTarget refuses this today
-				if _, err := st.w.ExecContext(ctx, `INSERT INTO central_targets(id, ref, host_name, created_at) VALUES (?,?,'nas',?)`, i+1, ref, now()); err != nil {
-					t.Fatal(err)
+			both := []string{"alpine:3.20"}
+			if tc.target != "" {
+				scan(tc.target, "docker")
+				if tc.target != both[0] {
+					both = []string{tc.target, both[0]}
 				}
-				scan(ref, "central")
 			}
+			// CreateCentralTarget refuses this today.
+			if _, err := st.w.ExecContext(ctx, `INSERT INTO central_targets(id, ref, host_name, created_at) VALUES (1,'alpine:3.20','nas',?)`, now()); err != nil {
+				t.Fatal(err)
+			}
+			scan("alpine:3.20", "central")
 			if tc.agentLast {
-				agent()
+				scan(tc.target, "docker")
 			}
 			if tc.revoked {
 				if err := st.RevokeCredential(ctx, "nas"); err != nil {
@@ -2618,21 +2629,17 @@ func TestDeleteCentralTargetKeepsAgentHost(t *testing.T) {
 			if err := st.DeleteCentralTarget(ctx, 1); err != nil {
 				t.Fatal(err)
 			}
-			for what, q := range map[string]string{
-				"live targets": `SELECT t.name FROM targets t JOIN hosts h ON h.id=t.host_id WHERE h.name='nas' AND t.retired_at IS NULL ORDER BY t.name`,
-				"findings":     `SELECT DISTINCT t.name FROM findings f JOIN scans s ON s.id=f.scan_id JOIN targets t ON t.id=s.target_id ORDER BY t.name`,
-			} {
-				var got string
-				if err := st.r.QueryRowContext(ctx, `SELECT COALESCE(group_concat(name), '') FROM (`+q+`)`).Scan(&got); err != nil || got != tc.want {
-					t.Errorf("%s = %q, %v; want %q", what, got, err, tc.want)
-				}
-			}
-			if hosts, err := st.ListHosts(ctx, HostFilter{}, Page{}); err != nil || hosts.Total != 1 {
-				t.Errorf("hosts = %+v, %v; want nas", hosts, err)
-			}
+			check("after the removal", both...)
 			if _, err := st.VerifyCredential(ctx, cred, ""); (err != nil) != tc.revoked {
 				t.Errorf("agent credential: %v", err)
 			}
+			if tc.target == "" {
+				return
+			}
+			if _, err := st.CompleteRun(ctx, IngestMeta{Host: "nas", Kind: "docker"}, "ok", []string{tc.target}); err != nil {
+				t.Fatal(err)
+			}
+			check("after the agent's next run", tc.target)
 		})
 	}
 }

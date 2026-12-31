@@ -210,8 +210,9 @@ func (s *Store) CreateCentralTarget(ctx context.Context, c CentralTarget) (*Cent
 var ErrCentralRemoved = errors.New("the image was removed while it was scanned")
 
 // DeleteCentralTarget stops scanning a registry image and closes its findings.
-// The host it is listed under goes with its last image, because nothing would
-// report for it again, unless an agent reports there too.
+// The host it is listed under stays: only DeleteHost removes one. Before v0.5.0
+// an agent could share that host. Then the target can be the agent's as well,
+// so it is left to the agent's next complete run.
 func (s *Store) DeleteCentralTarget(ctx context.Context, id int64) error {
 	tx, err := s.w.BeginTx(ctx, nil)
 	if err != nil {
@@ -226,36 +227,19 @@ func (s *Store) DeleteCentralTarget(ctx context.Context, id int64) error {
 	if err != nil {
 		return err
 	}
+	// kind only says who reported last. A credential, even one that was reset,
+	// says an agent was here, unless it ended before this host existed.
 	var hostID int64
-	err = tx.QueryRowContext(ctx, `SELECT id FROM hosts WHERE name=?`, host).Scan(&hostID)
-	if errors.Is(err, sql.ErrNoRows) { // never scanned
-		return tx.Commit()
-	}
-	if err != nil {
+	err = tx.QueryRowContext(ctx, `SELECT id FROM hosts h WHERE name=? AND kind='central' AND NOT EXISTS(
+		SELECT 1 FROM agent_credentials WHERE host=h.name AND (revoked_at IS NULL OR revoked_at >= h.first_seen))`, host).Scan(&hostID)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return err
 	}
-	// A container that links to the target means the agent there reports the
-	// same image: then it stays.
-	if _, err := tx.ExecContext(ctx, `UPDATE targets SET retired_at=? WHERE host_id=? AND name=? AND retired_at IS NULL
-		AND NOT EXISTS(SELECT 1 FROM container_images WHERE target_id=targets.id)`, now(), hostID, ref); err != nil {
-		return err
-	}
-	if err := dropRetiredFindingsTx(ctx, tx, hostID); err != nil {
-		return err
-	}
-	// Before v0.5.0 an agent could share the host. kind only says who reported
-	// last; a credential, even one that was reset, says an agent was here.
-	var unused bool
-	if err := tx.QueryRowContext(ctx, `SELECT kind='central'
-		AND NOT EXISTS(SELECT 1 FROM central_targets WHERE host_name=hosts.name)
-		AND NOT EXISTS(SELECT 1 FROM agent_credentials WHERE host=hosts.name AND revoked_at IS NULL)
-		AND (NOT EXISTS(SELECT 1 FROM agent_credentials WHERE host=hosts.name)
-		  OR NOT EXISTS(SELECT 1 FROM targets WHERE host_id=hosts.id AND retired_at IS NULL))
-		FROM hosts WHERE id=?`, hostID).Scan(&unused); err != nil {
-		return err
-	}
-	if unused {
-		if err := deleteHostTx(ctx, tx, hostID); err != nil {
+	if err == nil {
+		if _, err := tx.ExecContext(ctx, `UPDATE targets SET retired_at=? WHERE host_id=? AND name=? AND retired_at IS NULL`, now(), hostID, ref); err != nil {
+			return err
+		}
+		if err := dropRetiredFindingsTx(ctx, tx, hostID); err != nil {
 			return err
 		}
 	}
