@@ -135,6 +135,8 @@ Hosts running an older agent version are flagged in the **Hosts** view.
 
 ## Notes for older versions
 
+**Registry images removed in LabWarden 0.7.3 or earlier.** Those versions left the findings of a removed image open, and upgrading does not close them. If a removed image still has open findings, add it again under **Settings → Registry scans** with the same image and the same **List under** name as before (the name of its host under **Hosts**), then remove it. That closes its findings. It does not work on a host that an agent has reported for as well: there, the agent's next complete run closes them.
+
 **Agents older than 3.0.** Agents were numbered 3.x before LabWarden 0.4.0; since then they carry the LabWarden release version. Agent 3.0 broke compatibility:
 
 - The admin password must have at least 12 characters. If you don't set one, the server generates one on first start.

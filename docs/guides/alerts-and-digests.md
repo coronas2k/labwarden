@@ -15,6 +15,8 @@ After each stored scan or nightly Grype DB re-match, LabWarden compares the new 
    - A released fix exists when `LABWARDEN_NOTIFY_FIXABLE_ONLY=true`.
    - The vulnerability is **not** triaged as `ignored` or `false_positive` at flush time (globally, or for that group, host, or target).
 3. **Deduplication & cap:** Each vulnerability appears once per target, KEV findings first, up to 10 items per message. A target's first scan treats all findings as new, except when the same agent already reported that image under another name, for example because [its tag moved](../concepts/scanning-and-sizing.md#images-that-share-a-tag): what was known about the image does not alert again, and an alert that still waits for delivery is sent under the new name.
+
+   The same goes for going back to an earlier image. If a container returns to an image it ran within the past week, for example because an update failed, the findings already known for that image are open again without an alert, and the scan does not count them as new. Only findings published since then alert. Images from registry scans do alert again.
 4. **Retries:** A failed delivery of findings is tried again after 1 minute, then after 2, 4 and so on, up to an hour apart, also after a server restart. After 30 tries, about a day, the alerts are dropped. As soon as another alert gets through, the waiting ones follow. **Activity → Log** has a warning for the first failure and one if alerts are dropped. Filters, triage and the host's group are checked again at every try, and findings fixed in the meantime are left out. If an image [changed its name](../concepts/scanning-and-sizing.md#images-that-share-a-tag) and has no result under the new one yet, its alerts wait for that for up to a week. If the server stops right after a delivery, that message can arrive twice.
 
 ## Configure a webhook
@@ -62,7 +64,7 @@ The switch in a channel's row turns it off and on. Turning it off, or deleting i
 - A new channel gets only what happens from then on, not older findings. With **Host and server problems**, it does report hosts and images that have a problem now. Turning a channel or that choice off and on again does the same.
 - All channels share `LABWARDEN_NOTIFY_WINDOW`.
 - URLs are stored encrypted and are never shown again: only the scheme and host are. To change a URL, enter a new one; leave the field empty to keep it. See [Security architecture](../security-architecture.md#webhook-urls-and-where-alerts-may-go).
-- The encryption key is the file `notify.key` in the data volume. [Back it up](./backups-and-upgrades.md#backing-up-the-dashboard) with the database: without it, stored channels stay off until you restore the file or delete them and add them again.
+- The encryption key is the file `notify.key` in the data volume. [Back it up](./backups-and-upgrades.md#backing-up-the-dashboard) with the database: without it, stored channels stay off until you restore the file and restart LabWarden, or delete them and add them again. While a channel is off, its alerts are lost: the ones still waiting for a retry and any new ones are not sent later. Their findings stay in the dashboard.
 - With `LABWARDEN_AUTH_DISABLED=true`, channels cannot be added, changed, tested or deleted. Stored ones keep working.
 
 Scripts can manage channels too; see the [API reference](../reference/api.md#notification-channels).
