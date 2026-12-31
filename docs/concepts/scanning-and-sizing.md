@@ -37,6 +37,8 @@ File systems (`LABWARDEN_SCAN_PATHS`) are cataloged on every run.
 
 The run still counts: the host stays fresh, and the scan appears under **Activity → All scans** with no new or fixed findings. **Activity → Log** says that the SBOM and the database are unchanged. **Match again** and a new database always match every SBOM. If you changed a Grype setting on the server, use **Match again** to apply it right away.
 
+**Uploads that come too late:** matching runs after the upload, and two uploads of one target can finish in either order. A result is written only when it is still current. An older upload is skipped once a newer one of the same target is being matched or was matched. An upload for a host that you deleted meanwhile is skipped too, so the host does not come back, and so is the scan of a registry image that you removed. **Activity → Log** names what was skipped.
+
 ## Server sizing
 
 Measured on a 6-CPU, 8 GB RAM host:

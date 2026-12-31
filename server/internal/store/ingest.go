@@ -38,18 +38,26 @@ type IngestMeta struct {
 	// in the same write transaction as the scan and findings.
 	SBOMSHA  string `json:"-"`
 	SBOMSize int64  `json:"-"`
+	// HostSince is the first_seen of the host this scan was made for. A host
+	// deleted since does not come back, and one created again under the name
+	// does not get the old one's scan. Empty: the host was not known.
+	HostSince string `json:"-"`
+	// Outdated reports whether something newer took this scan's place while it
+	// waited or ran. It is asked inside the write transaction, so that no
+	// newer result can be written between the answer and this one.
+	Outdated func(context.Context) (bool, error) `json:"-"`
 }
 
 type IngestResult struct {
-	HostID     int64  `json:"host_id"`
-	TargetID   int64  `json:"target_id"`
-	ScanID     int64  `json:"scan_id"`
-	Target     string `json:"target"`
-	Findings   int    `json:"findings"`
-	New        int    `json:"new"`
-	Fixed      int    `json:"fixed"`
-	Superseded        bool `json:"-"`
-	NeedsPackageIndex bool `json:"-"`
+	HostID            int64  `json:"host_id"`
+	TargetID          int64  `json:"target_id"`
+	ScanID            int64  `json:"scan_id"`
+	Target            string `json:"target"`
+	Findings          int    `json:"findings"`
+	New               int    `json:"new"`
+	Fixed             int    `json:"fixed"`
+	Superseded        bool   `json:"-"`
+	NeedsPackageIndex bool   `json:"-"`
 	// NewFindings lists findings absent from the previous scan of the target
 	// (every finding on a first scan). Used for notifications.
 	NewFindings []NewFinding `json:"-"`
@@ -110,6 +118,12 @@ func (s *Store) IngestReport(ctx context.Context, m IngestMeta, rep *grype.Repor
 		if err != nil {
 			return nil, fmt.Errorf("check rematch sbom: %w", err)
 		}
+	}
+
+	if outdated, err := outdatedTx(ctx, tx, m); err != nil {
+		return nil, fmt.Errorf("check for a newer scan: %w", err)
+	} else if outdated {
+		return &IngestResult{Target: targetName, Superseded: true}, nil
 	}
 
 	hostID, err := upsertHost(ctx, tx, m, ts)
@@ -366,6 +380,33 @@ func pruneTargetFindingsTx(ctx context.Context, tx *sql.Tx, targetID int64) erro
 		  SELECT id FROM scans WHERE target_id=? AND id NOT IN (SELECT id FROM scans WHERE target_id=? ORDER BY id DESC LIMIT 2))`,
 		targetID, targetID)
 	return err
+}
+
+// outdatedTx reports whether m must not be written any more.
+func outdatedTx(ctx context.Context, tx *sql.Tx, m IngestMeta) (bool, error) {
+	if m.HostSince != "" {
+		var same bool
+		if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM hosts WHERE name=? AND first_seen=?)`,
+			m.Host, m.HostSince).Scan(&same); err != nil || !same {
+			return !same, err
+		}
+	}
+	if m.Outdated == nil {
+		return false, nil
+	}
+	return m.Outdated(ctx)
+}
+
+// HostSince returns when the host with this name was first seen, or "" when
+// there is none. Unlike its ID, which SQLite can give to another host after a
+// deletion, it tells a host from a later one with the same name.
+func (s *Store) HostSince(ctx context.Context, name string) (string, error) {
+	var since string
+	err := s.r.QueryRowContext(ctx, `SELECT first_seen FROM hosts WHERE name=?`, name).Scan(&since)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", nil
+	}
+	return since, err
 }
 
 func upsertHost(ctx context.Context, tx *sql.Tx, m IngestMeta, ts string) (int64, error) {

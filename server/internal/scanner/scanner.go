@@ -100,8 +100,20 @@ func (s *Scanner) ScanCentral(ctx context.Context, id int64) error {
 	start := time.Now()
 	meta := store.IngestMeta{Host: c.HostName, Kind: "central", Group: c.Group, Target: c.Ref, Source: "server",
 		IntervalSec: c.IntervalMin * 60, AgentVersion: "server"}
+	// A scan takes minutes: do not bring back an image removed meanwhile.
+	meta.Outdated = func(ctx context.Context) (bool, error) {
+		_, err := s.st.GetCentralTarget(ctx, id)
+		if errors.Is(err, sql.ErrNoRows) {
+			return true, nil
+		}
+		return false, err
+	}
 	res, unchanged, err := s.scanImage(ctx, c.Ref, &meta)
 	meta.DurationMS = time.Since(start).Milliseconds()
+	if err == nil && res.Superseded {
+		s.event(ctx, "info", c.HostName, "central scan of "+c.Ref+" skipped: the image was removed")
+		return nil
+	}
 	if err == nil {
 		if res.NeedsPackageIndex && s.onSBOMStored != nil {
 			s.onSBOMStored(ctx, res.TargetID, meta.SBOMSHA)

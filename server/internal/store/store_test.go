@@ -9,6 +9,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"sync"
 	"testing"
@@ -346,7 +347,7 @@ func TestTargetSBOMs(t *testing.T) {
 		}
 	}
 	sha, got, err := s.TargetSBOM(ctx, res.TargetID)
-	if err != nil || sha != "bbb" || got != m {
+	if err != nil || sha != "bbb" || !reflect.DeepEqual(got, m) {
 		t.Fatalf("TargetSBOM = %q %+v %v", sha, got, err)
 	}
 	if refs, _ := s.SBOMRefs(ctx); len(refs) != 1 || !refs["bbb"] {
