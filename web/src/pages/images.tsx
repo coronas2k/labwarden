@@ -71,6 +71,8 @@ const hasSev = (i: ImageRow, s: string) => {
   }
 }
 
+const shortList = (names: string[]) => (names.length > 3 ? `${names.slice(0, 2).join(", ")} and ${names.length - 2} more` : names.join(", "))
+
 export function ImagesPage() {
   const { images, imageByKey } = useImages()
   const { hostById } = useHosts()
@@ -318,7 +320,7 @@ export function ImagesPage() {
                             {!newest && i.drift && <span className="shrink-0 text-xs font-medium text-primary">newer build</span>}
                           </div>
                           <p className="mt-0.5 truncate text-xs text-muted-foreground">
-                            {(sameTag.get(`${i.name}:${i.tag}`) ?? 0) > 1 && `${[...new Set(i.hosts.flatMap((h) => h.containers))].join(", ")} · `}
+                            {(sameTag.get(`${i.name}:${i.tag}`) ?? 0) > 1 && `${shortList([...new Set(i.hosts.flatMap((h) => h.containers))])} · `}
                             {plural(i.containers, "container")} on{" "}
                             {i.hosts.map((h, n) => (
                               <span key={h.id}>

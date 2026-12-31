@@ -280,6 +280,8 @@ function Day() {
                                     type="button"
                                     onClick={() => { setScan(s); diff.showWith({ scan: s.id }) }}
                                     aria-label={`${h.name} at ${time(s.received_at)}: ${s.new} new, ${s.fixed} closed`}
+                                    // Browsers leave a mark half under the names when it gets the focus.
+                                    onFocus={(e) => { if (e.currentTarget.matches(":focus-visible")) e.currentTarget.scrollIntoView({ block: "nearest", inline: "nearest" }) }}
                                     className="group/s absolute inset-y-0 z-[1] grid min-w-5 -translate-x-1/2 place-items-center outline-none"
                                     style={{ left: `${at(s.received_at)}%` }}
                                   >

@@ -9,7 +9,7 @@ import { Shell } from "@/components/shell"
 import { DAY, imageKey, imageNewest, useDataSync } from "@/lib/model"
 import { targetNameQuery } from "@/lib/queries"
 import { useStore } from "@/lib/store"
-import type { FindingsFacets, FindingRow, HostRow, ImageRow, PatchCounts, PatchFix, PatchHostCell, PatchResponse, SystemInfo, VulnRow } from "@/lib/api"
+import type { FindingsFacets, FindingRow, HostRow, ImageRow, LocationRow, PatchCounts, PatchFix, PatchHostCell, PatchResponse, ScanRow, SystemInfo, VulnRow } from "@/lib/api"
 import { ActivityPage } from "@/pages/activity"
 import { FindingsPage } from "@/pages/findings"
 import { HostPage } from "@/pages/host"
@@ -529,6 +529,12 @@ function seedClientWith(hosts: HostRow[], images: ImageRow[], findings: FindingR
 
 function seededClient() {
   return seedClientWith([HOST], [IMAGE], FINDINGS, VULNS).qc
+}
+
+/** Answers one endpoint with body, and the others as seedClientWith does. */
+function answer(path: string, body: unknown) {
+  const rest = globalThis.fetch
+  vi.stubGlobal("fetch", vi.fn(async (u: string, init?: RequestInit) => (u.startsWith(path) ? new Response(JSON.stringify(body), { status: 200 }) : rest(u, init))))
 }
 
 describe("Main console pages and Shell", () => {
@@ -1456,6 +1462,15 @@ describe("Main console pages and Shell", () => {
     expect(screen.queryByText(/web, web/)).not.toBeInTheDocument()
   })
 
+  it("shortens a long list of containers in ImagesPage, so the hosts stay in view", () => {
+    const build = (digest: string, containers: string[]): ImageRow => ({ ...IMAGE, name: "alpine", repository: "alpine", tag: "3.14", ref: "alpine:3.14", digest, containers: containers.length, hosts: [{ id: 1, name: "web-01", target_id: 20, containers }] })
+    const { qc } = seedClientWith([HOST], [build("sha256:aaa", ["a", "b", "c", "d"]), build("sha256:bbb", ["x", "y", "z"])], FINDINGS, VULNS)
+    renderWithProviders(<ImagesPage />, { queryClient: qc, initialEntries: ["/images"] })
+    const lines = screen.getAllByRole("listitem").map((li) => li.textContent)
+    expect(lines.filter((t) => t!.includes("a, b and 2 more · 4 containers on web-01"))).toHaveLength(1)
+    expect(lines.filter((t) => t!.includes("x, y, z · 3 containers on web-01"))).toHaveLength(1)
+  })
+
   it("looks up a target's name again when new data arrives", async () => {
     // The target has no finding yet, then gets its first.
     const qc = seededClient()
@@ -1491,11 +1506,47 @@ describe("Main console pages and Shell", () => {
       )
       const host = await within(screen.getByRole("region", { name: "Scans in the last 24 hours" })).findByRole("link", { name: "web-01" })
       expect(host).toHaveClass("sticky", "w-32")
-      // A mark that gets the focus is scrolled out from under the names.
-      expect(host.closest(".overflow-x-auto")).toHaveClass("scroll-pl-32")
       expect(host.closest(".overflow-x-auto")!.scrollLeft).toBe(544)
     } finally {
       width.mockRestore()
     }
+  })
+
+  it("scrolls a mark that gets the keyboard focus out from under the host names", async () => {
+    const scan: ScanRow = { ...HOST, id: 900, host_id: HOST.id, host_name: HOST.name, target_id: 10, target_name: "/", target_type: "directory", source: "server", grype_version: "", db_built: "", scanned_at: "", received_at: new Date(Date.now() - 3_600_000).toISOString(), duration_ms: 1, new: 6, fixed: 2 }
+    const queryClient = seededClient()
+    answer("/api/v1/scans", { items: [scan], total: 1, page: 1, size: 200 })
+    const scroll = vi.spyOn(Element.prototype, "scrollIntoView")
+    const user = userEvent.setup()
+    try {
+      renderWithProviders(<Routes><Route path="/activity/:view?" element={<ActivityPage />} /></Routes>, { queryClient, initialEntries: ["/activity"] })
+      const chart = screen.getByRole("region", { name: "Scans in the last 24 hours" })
+      const mark = await within(chart).findByRole("button", { name: /6 new, 2 closed/ })
+      within(chart).getByRole("link", { name: "web-01" }).focus()
+      await user.tab()
+      expect(mark).toHaveFocus()
+      expect(scroll.mock.contexts).toContain(mark)
+      expect(scroll).toHaveBeenCalledWith({ block: "nearest", inline: "nearest" })
+    } finally {
+      scroll.mockRestore()
+    }
+  })
+
+  it("shows the column that sorts Findings by file at every width", async () => {
+    const row: LocationRow = { ...HOST, location: "/usr/lib/libssl.so", host_id: 1, host_name: "web-01", target_id: 10, target_name: "/", packages: "openssl", vulns: 2, kev: 0, max_risk: 4.2, first_seen: HOST.last_seen }
+    // Columns with "wider" are hidden below 1536 px.
+    const hidden = async (sort: string) => {
+      const queryClient = seededClient()
+      answer("/api/v1/findings/by-location", { items: [row], total: 1, page: 1, size: 100 })
+      const r = renderWithProviders(<FindingsPage />, { queryClient, initialEntries: [`/findings?view=locations&sort=${sort}`] })
+      await screen.findByRole("link", { name: "web-01" })
+      const heads = [...document.querySelectorAll("thead th.wider")].map((th) => th.textContent)
+      const cells = document.querySelectorAll("tbody td.wider").length
+      r.unmount()
+      return [heads.length, cells, heads.join()] as const
+    }
+    expect(await hidden("severity")).toEqual([3, 3, expect.stringMatching(/Packages.*risk/)])
+    expect(await hidden("risk")).toEqual([2, 2, expect.not.stringContaining("risk")])
+    expect(await hidden("seen")).toEqual([2, 2, expect.stringContaining("risk")])
   })
 })
