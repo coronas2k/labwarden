@@ -1,16 +1,22 @@
 package jobs
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"maps"
 	"math/rand/v2"
+	"net/http"
+	"net/http/httptest"
 	"slices"
 	"strings"
 	"testing"
 
 	"github.com/riverqueue/river"
 
+	"github.com/coronas2k/labwarden/server/internal/grype"
+	"github.com/coronas2k/labwarden/server/internal/notify"
 	"github.com/coronas2k/labwarden/server/internal/store"
 )
 
@@ -21,15 +27,17 @@ import (
 //   - a target shows the upload that arrived last of those that were matched;
 //   - a container shows the target of its own image, also when another running
 //     image has the same tag, and none while its own has no result;
-//   - a finding is new once, however often its target disappears and returns.
+//   - a finding is new once and alerts once, however often its target
+//     disappears and returns, its image changes its name or a delivery fails.
 //
 // Data was lost before between two features that were each right on their own.
 // Add a step here for every new way to add, remove, replace or expire data.
 func TestLifecycleInAnyOrder(t *testing.T) {
 	for seed := range uint64(12) {
 		t.Run(fmt.Sprint("seed ", seed), func(t *testing.T) {
-			q, st := setup(t, true)
-			l := &lifecycle{t: t, q: q, st: st, r: rand.New(rand.NewPCG(seed, 0)), hosts: map[string]*lifeHost{}}
+			u := newImageUploads(t)
+			l := &lifecycle{t: t, q: u.q, st: u.st, u: u, r: rand.New(rand.NewPCG(seed, 0)), hosts: map[string]*lifeHost{}}
+			l.receiver()
 			for range 80 {
 				l.step()
 				l.check()
@@ -37,6 +45,7 @@ func TestLifecycleInAnyOrder(t *testing.T) {
 					t.Fatalf("after:\n%s", strings.Join(l.log, "\n"))
 				}
 			}
+			l.lastFlush()
 		})
 	}
 }
@@ -50,6 +59,9 @@ const (
 	olderTarget            = "app@0123456789ab"
 )
 
+// Every image has one finding of its own, so that an alert tells its image.
+var lifeImages = []string{olderImage, newerImage, "/", "alpine:3.20", "nginx:1.27"}
+
 type lifeHost struct {
 	note, decision string
 	agent          bool              // enrolled, else scanned from a registry
@@ -57,19 +69,29 @@ type lifeHost struct {
 	olderOwn       bool              // the older image has a name of its own
 	live           map[string]string // target: SHA of its SBOM, "" when not checked
 	images         map[string]int64  // registry images: central target ID
-	scanned        map[string]bool   // targets that ever had a result
+	shows          map[string]string // target: image of its last result, also when retired
+	found          map[string]bool   // images that ever had a result
+	alerts         map[string]int    // image: alerts delivered
+}
+
+func newLifeHost() *lifeHost {
+	return &lifeHost{live: map[string]string{}, images: map[string]int64{}, shows: map[string]string{},
+		found: map[string]bool{}, alerts: map[string]int{}}
 }
 
 type lifeUpload struct {
-	job  *river.Job[MatchSBOMArgs]
-	host *lifeHost
+	job   *river.Job[MatchSBOMArgs]
+	host  *lifeHost
+	image string
 }
 
 type lifecycle struct {
 	t       *testing.T
 	q       *Queue
 	st      *store.Store
+	u       *imageUploads
 	r       *rand.Rand
+	down    bool // the receiver of alerts
 	n       int
 	nas     int // number of the host that registry scans use
 	hosts   map[string]*lifeHost
@@ -100,7 +122,7 @@ func (l *lifecycle) step() {
 	for _, n := range slices.Sorted(maps.Keys(l.hosts)) {
 		names = append(names, n)
 	}
-	switch op := l.r.IntN(20); {
+	switch op := l.r.IntN(24); {
 	case op < 6:
 		l.upload(agentHost, target)
 	case op < 12 && len(l.pending) > 0:
@@ -127,6 +149,104 @@ func (l *lifecycle) step() {
 		l.did("clean up")
 		_, err := l.st.PruneRetiredFindings(l.t.Context(), 30)
 		l.must(err)
+	case op == 20:
+		l.down = !l.down
+		l.did("the receiver of alerts is down: %v", l.down)
+	case op > 20:
+		l.flush()
+	}
+}
+
+// receiver counts the alerts that arrive while it is not down.
+func (l *lifecycle) receiver() {
+	images := map[string]string{} // by vulnerability
+	for i, image := range lifeImages {
+		images[l.finding(i).vuln] = image
+	}
+	if l.finding(0).vuln != lifeVuln {
+		l.t.Fatalf("the first finding is %s, want %s", l.finding(0).vuln, lifeVuln)
+	}
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if l.down {
+			w.WriteHeader(http.StatusInternalServerError)
+			return
+		}
+		var msg struct{ Host, Message string }
+		if err := json.NewDecoder(r.Body).Decode(&msg); err != nil {
+			l.t.Errorf("read alert: %v", err)
+		}
+		h := l.hosts[msg.Host]
+		if h == nil {
+			l.t.Errorf("an alert for %q, which was deleted: %s", msg.Host, msg.Message)
+			return
+		}
+		for line := range strings.Lines(msg.Message) {
+			if vuln, _, ok := strings.Cut(line, " ("); ok {
+				h.alerts[images[vuln]]++
+			}
+		}
+	}))
+	l.t.Cleanup(ts.Close)
+	nt, err := notify.New(notify.Config{URL: ts.URL, MinSeverity: "Low"}, l.st, slog.New(slog.DiscardHandler))
+	l.must(err)
+	l.q.cfg.Notifier = nt
+}
+
+type lifeFinding struct {
+	vuln  string
+	match json.RawMessage
+}
+
+// finding returns the i-th vulnerability of the fixture report, lifeVuln first.
+func (l *lifecycle) finding(i int) lifeFinding {
+	var all []lifeFinding
+	for _, raw := range l.u.all {
+		var m struct{ Vulnerability struct{ ID, Severity string } }
+		l.must(json.Unmarshal(raw, &m))
+		f := lifeFinding{m.Vulnerability.ID, raw}
+		switch {
+		case grype.SeverityRank(m.Vulnerability.Severity) < grype.SeverityRank("Low"): // no alert
+		case slices.ContainsFunc(all, func(o lifeFinding) bool { return o.vuln == f.vuln }):
+		case f.vuln == lifeVuln:
+			all = slices.Insert(all, 0, f)
+		default:
+			all = append(all, f)
+		}
+	}
+	return all[i]
+}
+
+// finds makes Grype report the finding of an image from now on.
+func (l *lifecycle) finds(image string) {
+	id := image
+	if image == "/" {
+		id = "" // not an image
+	}
+	l.u.finds(id, []json.RawMessage{l.finding(slices.Index(lifeImages, image)).match})
+}
+
+func (l *lifecycle) flush() {
+	l.t.Helper()
+	l.did("alerts are sent, receiver down: %v", l.down)
+	l.must(l.st.WakePendingAlerts(l.t.Context(), notify.EnvChannel)) // the pause is over
+	l.must((&notifyFlushWorker{q: l.q}).Work(l.t.Context(), &river.Job[NotifyFlushArgs]{}))
+}
+
+// lastFlush checks that no alert was lost: what a host shows has alerted.
+func (l *lifecycle) lastFlush() {
+	l.t.Helper()
+	l.down = false
+	l.flush()
+	l.check()
+	for name, h := range l.hosts {
+		for tg := range h.live {
+			if n := h.alerts[h.shows[tg]]; n != 1 {
+				l.t.Errorf("%s: %d alerts for %s, which %s shows, want 1", name, n, h.shows[tg], tg)
+			}
+		}
+	}
+	if l.t.Failed() {
+		l.t.Fatalf("after:\n%s", strings.Join(l.log, "\n"))
 	}
 }
 
@@ -148,7 +268,7 @@ func (l *lifecycle) startRun(name string) *lifeHost {
 		l.did("%s enrolls", name)
 	}
 	if h == nil {
-		h = &lifeHost{live: map[string]string{}, images: map[string]int64{}, scanned: map[string]bool{}}
+		h = newLifeHost()
 		l.hosts[name] = h
 	}
 	h.agent = true
@@ -164,13 +284,21 @@ func (l *lifecycle) upload(name, target string) {
 	}
 	sbom := fmt.Sprintf(`{"artifacts":[],"n":%d}`, l.n)
 	job := uploads{l.t, l.q, l.st}.submitTo(name, target, fmt.Sprint("r", l.n), sbom)
-	l.did("%s uploads %s: %d", name, target, job.ID)
-	l.pending = append(l.pending, lifeUpload{job, h})
+	image := target
+	switch target {
+	case olderTarget:
+		image = olderImage
+	case "app": // the tag moves between the two
+		image = pick(l.r, []string{olderImage, newerImage})
+	}
+	l.did("%s uploads %s with image %s: %d", name, target, image, job.ID)
+	l.pending = append(l.pending, lifeUpload{job, h, image})
 }
 
 func (l *lifecycle) match(u lifeUpload) {
 	a := u.job.Args
 	l.did("upload %d is matched", u.job.ID)
+	l.finds(u.image)
 	l.must(uploads{l.t, l.q, l.st}.match(u.job))
 	uploads{l.t, l.q, l.st}.setState(u.job, "completed")
 	key := a.Host + " " + a.Target
@@ -181,7 +309,7 @@ func (l *lifecycle) match(u lifeUpload) {
 		l.matched = map[string]int64{}
 	}
 	l.matched[key] = u.job.ID
-	u.host.live[a.Target], u.host.scanned[a.Target] = a.SHA256, true
+	u.host.live[a.Target], u.host.shows[a.Target], u.host.found[u.image] = a.SHA256, u.image, true
 	u.host.olderOwn = u.host.olderOwn || a.Target == olderTarget
 }
 
@@ -215,12 +343,13 @@ func (l *lifecycle) addImage(name, ref string) {
 	}
 	l.must(err)
 	l.did("%s is scanned for %s", ref, name)
+	l.finds(ref)
 	l.must(l.q.sc.ScanCentral(l.t.Context(), c.ID))
 	if h == nil {
-		h = &lifeHost{live: map[string]string{}, images: map[string]int64{}, scanned: map[string]bool{}}
+		h = newLifeHost()
 		l.hosts[name] = h
 	}
-	h.images[ref], h.live[ref], h.scanned[ref] = c.ID, "", true
+	h.images[ref], h.live[ref], h.shows[ref], h.found[ref] = c.ID, "", ref, true
 }
 
 func (l *lifecycle) removeImage(name string) {
@@ -333,15 +462,16 @@ func (l *lifecycle) check() {
 		}
 		scans, err := l.st.ListScans(ctx, store.ScanFilter{HostID: row.ID}, store.Page{Size: 200})
 		l.must(err)
-		fresh := map[string]int{}
+		fresh := 0
 		for _, sc := range scans.Items {
-			if sc.New > 0 {
-				fresh[sc.TargetName]++
-			}
+			fresh += sc.New // the first scan of a target counts none
 		}
-		for tg, n := range fresh {
-			if n > 1 || !h.scanned[tg] {
-				l.t.Errorf("%s: the findings of %s were new %d times", row.Name, tg, n)
+		if fresh > len(h.found) {
+			l.t.Errorf("%s: %d findings were new, want at most one for each of %v", row.Name, fresh, h.found)
+		}
+		for image, n := range h.alerts {
+			if n > 1 || !h.found[image] {
+				l.t.Errorf("%s: %d alerts for %s", row.Name, n, image)
 			}
 		}
 	}
