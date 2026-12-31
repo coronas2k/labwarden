@@ -14,7 +14,7 @@ After each stored scan or nightly Grype DB re-match, LabWarden compares the new 
    - The host's group is listed in `LABWARDEN_NOTIFY_GROUPS` (when set).
    - A released fix exists when `LABWARDEN_NOTIFY_FIXABLE_ONLY=true`.
    - The vulnerability is **not** triaged as `ignored` or `false_positive` at flush time (globally, or for that group, host, or target).
-3. **Deduplication & cap:** Each vulnerability appears once per target, KEV findings first, up to 10 items per message. A target's first scan treats all findings as new, except when an older image [gets a name of its own](../concepts/scanning-and-sizing.md#images-that-share-a-tag): what was already known about it does not alert again.
+3. **Deduplication & cap:** Each vulnerability appears once per target, KEV findings first, up to 10 items per message. A target's first scan treats all findings as new, except when the same agent already reported that image under another name, for example because [its tag moved](../concepts/scanning-and-sizing.md#images-that-share-a-tag): what was known about the image does not alert again.
 4. **Retries:** A failed delivery of findings is tried again after 1 minute, then after 2, 4 and so on, up to an hour apart, also after a server restart. After 30 tries, about a day, the alerts are dropped. As soon as another alert gets through, the waiting ones follow. **Activity → Log** has a warning for the first failure and one if alerts are dropped. Filters, triage and the host's group are checked again at every try, and findings fixed in the meantime are left out. If the server stops right after a delivery, that message can arrive twice.
 
 ## Configure a webhook
