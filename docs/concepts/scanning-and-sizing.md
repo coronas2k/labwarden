@@ -64,7 +64,7 @@ LabWarden keeps its data in SQLite files on the server and is built to run as a 
 
 - **Use a local disk.** Keep the data volume on local storage, preferably an SSD. Network file systems such as NFS and SMB can corrupt the database.
 - **Run one server per data volume.** Two servers must never share it.
-- **History is limited.** The server keeps the newest `LABWARDEN_EVENT_RETENTION` log events and `LABWARDEN_SCAN_RETENTION_DAYS` days of scan history. Package lists of identical SBOMs are stored once.
+- **History is limited.** The server keeps the newest `LABWARDEN_EVENT_RETENTION` log events and `LABWARDEN_SCAN_RETENTION_DAYS` days of scan history. The findings of an image that no run reports any more, for example because its container is stopped, count as closed but stay stored for 30 days. If the image is back by then, they keep their age and do not alert again. Package lists of identical SBOMs are stored once.
 - **Not supported:** several active servers for high availability. That would need a different database, such as PostgreSQL.
 
 ## Agent resource cost
