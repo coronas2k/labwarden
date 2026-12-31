@@ -249,10 +249,12 @@ func (n *Notifier) flushChannel(ctx context.Context, ch Channel) (sent int, err 
 	minRank := grype.SeverityRank(ch.MinSeverity)
 	suppCache := map[[2]int64]map[string]bool{}
 	var keep, drop []store.PendingAlert
-	var dropIDs []int64
+	var dropIDs, resolvedIDs []int64
 	for _, r := range rows {
 		switch {
-		case r.Resolved: // fixed while the receiver was down
+		case r.Resolved: // fixed while the receiver was down, or its image has another name now
+			resolvedIDs = append(resolvedIDs, r.ID)
+			continue
 		case r.Kind == "rematch" && !ch.Rematch, r.Kind != "rematch" && !ch.Scan:
 		case !ch.wantsGroup(r.Group):
 		case ch.FixableOnly && r.FixState != "fixed":
@@ -293,6 +295,9 @@ func (n *Notifier) flushChannel(ctx context.Context, ch Channel) (sent int, err 
 		drop = append(drop, r)
 	}
 	if err := n.st.DeletePendingAlerts(ctx, dropIDs); err != nil {
+		return 0, err
+	}
+	if err := n.st.ResolvePendingAlerts(ctx, resolvedIDs); err != nil {
 		return 0, err
 	}
 
