@@ -28,10 +28,12 @@ Common problems, their causes and fixes.
 
 **Symptom:** Running the installer or starting a Docker agent fails enrollment with HTTP `409`.
 
-**Cause:** A host with that exact `LABWARDEN_HOST` name already has an active credential on the server (for example, after rebuilding a VM or deleting the Docker agent's `labwarden-agent-db` volume).
+**Cause:** The message in the agent's log names one of two causes:
+- A host with that exact `LABWARDEN_HOST` name already has an active credential on the server (for example, after rebuilding a VM or deleting the Docker agent's `labwarden-agent-db` volume).
+- The name is the host name of a registry scan.
 
 **Fix:**
-1. In the dashboard, open **Hosts → `<host>`** and click **Reset credential**.
+1. For an active credential, open **Hosts → `<host>`** in the dashboard and click **Reset credential**. For a registry scan, remove the images listed under that name in **Settings → Registry scans**, or give the agent another `LABWARDEN_HOST`. If you remove the images, the agent takes over the host with its history, notes and decisions.
 2. Re-run the agent with a valid enrollment token.
 
 Never run both a Linux VM agent and a Docker agent under the same `LABWARDEN_HOST` name.

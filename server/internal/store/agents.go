@@ -155,17 +155,14 @@ func (s *Store) Enroll(ctx context.Context, token, host, ip string) (string, err
 	if revoked.Valid || expires.Valid && expires.String <= now() || maxUses > 0 && uses >= maxUses {
 		return "", fmt.Errorf("%w: enrollment token is revoked, expired or used up", ErrUnauthorized)
 	}
-	var kind string
-	err = tx.QueryRowContext(ctx, `SELECT kind FROM hosts WHERE name=?`, host).Scan(&kind)
-	if err != nil && !errors.Is(err, sql.ErrNoRows) {
-		return "", err
-	}
+	// A host that registry scans left behind, with no image left to scan, is
+	// free: the agent takes it over with its history.
 	var target int
 	if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM central_targets WHERE host_name=?)`, host).Scan(&target); err != nil {
 		return "", err
 	}
-	if kind == "central" || target != 0 {
-		return "", fmt.Errorf("%w: %s is the host name of a central scan; enroll the agent under another name", ErrConflict, host)
+	if target != 0 {
+		return "", fmt.Errorf("%w: %s is the host name of a registry scan; remove its images under Settings, Registry scans, or enroll the agent under another name", ErrConflict, host)
 	}
 	var active int
 	if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM agent_credentials WHERE host=? AND revoked_at IS NULL`, host).Scan(&active); err != nil {
