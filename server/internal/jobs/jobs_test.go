@@ -6,6 +6,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"log/slog"
 	"net/http"
@@ -474,6 +475,108 @@ func TestUnchangedCentralScanIsNotMatchedAgain(t *testing.T) {
 	}
 	if n := grypeRuns(t); n != 1 {
 		t.Fatalf("grype ran %d times, want 1", n)
+	}
+}
+
+// A scan can take minutes. An image removed meanwhile must not come back,
+// whether the scan then succeeds or fails, and the scan must not write to
+// whatever took its host name or its ID since.
+func TestCentralTargetRemovedDuringItsScan(t *testing.T) {
+	for end, script := range map[string]string{"succeeds": strings.TrimPrefix(fakeSyft, "#!/bin/sh\n"), "fails": "exit 1\n"} {
+		// run scans an image and calls meanwhile once it was removed.
+		run := func(t *testing.T, meanwhile func(st *store.Store)) *store.Store {
+			q, st := setup(t, true)
+			ctx := t.Context()
+			dir := filepath.Dir(os.Getenv("FAKE_REPORT"))
+			started, resume := filepath.Join(dir, "started"), filepath.Join(dir, "resume")
+			syft := fmt.Sprintf("#!/bin/sh\ntouch %s\nwhile [ ! -e %s ]; do sleep 0.02; done\n%s", started, resume, script)
+			if err := os.WriteFile(filepath.Join(dir, "syft"), []byte(syft), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			c, err := st.CreateCentralTarget(ctx, store.CentralTarget{Ref: "alpine:3.20", HostName: "reg", IntervalMin: 60})
+			if err != nil {
+				t.Fatal(err)
+			}
+			done := make(chan error, 1)
+			go func() { done <- q.sc.ScanCentral(ctx, c.ID) }()
+			waitFor(t, "the scan to start", func() bool { _, err := os.Stat(started); return err == nil })
+			if err := st.DeleteCentralTarget(ctx, c.ID); err != nil {
+				t.Fatal(err)
+			}
+			meanwhile(st)
+			if err := os.WriteFile(resume, nil, 0o644); err != nil {
+				t.Fatal(err)
+			}
+			if err := <-done; err != nil { // an error would make the queue try again
+				t.Errorf("scan of a removed image: %v", err)
+			}
+			return st
+		}
+		hosts := func(t *testing.T, st *store.Store) []store.HostRow {
+			t.Helper()
+			l, err := st.ListHosts(t.Context(), store.HostFilter{}, store.Page{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			return l.Items
+		}
+
+		t.Run(end, func(t *testing.T) {
+			if got := hosts(t, run(t, func(*store.Store) {})); len(got) != 0 {
+				t.Errorf("hosts = %+v; want none", got)
+			}
+		})
+		t.Run(end+" after an agent took the name", func(t *testing.T) {
+			var cred string
+			st := run(t, func(st *store.Store) {
+				_, tok, err := st.CreateToken(t.Context(), "lab", time.Hour, 0)
+				if err == nil {
+					cred, err = st.Enroll(t.Context(), tok, "reg", "")
+				}
+				if err == nil {
+					_, err = st.Heartbeat(t.Context(), store.IngestMeta{Host: "reg", Kind: "vm"})
+				}
+				if err != nil {
+					t.Fatal(err)
+				}
+			})
+			if got := hosts(t, st); len(got) != 1 || got[0].Kind != "vm" || got[0].Targets != 0 {
+				t.Errorf("hosts = %+v; want the agent's, as it was", got)
+			}
+			if _, err := st.VerifyCredential(t.Context(), cred, ""); err != nil {
+				t.Errorf("agent credential: %v", err)
+			}
+		})
+		t.Run(end+" after it was added again to another group", func(t *testing.T) {
+			var again *store.CentralTarget
+			st := run(t, func(st *store.Store) {
+				var err error
+				if again, err = st.CreateCentralTarget(t.Context(), store.CentralTarget{Ref: "alpine:3.20", HostName: "reg", Group: "prod", IntervalMin: 60}); err != nil {
+					t.Fatal(err)
+				}
+			})
+			if got := hosts(t, st); len(got) != 0 { // the next scan creates it, in the new group
+				t.Errorf("hosts = %+v; want none", got)
+			}
+			if c, err := st.GetCentralTarget(t.Context(), again.ID); err != nil || c.LastStatus != "" {
+				t.Errorf("%s = %+v, %v; want not scanned yet", again.Ref, c, err)
+			}
+		})
+		t.Run(end+" after another image took the ID", func(t *testing.T) {
+			var other *store.CentralTarget
+			st := run(t, func(st *store.Store) {
+				var err error
+				if other, err = st.CreateCentralTarget(t.Context(), store.CentralTarget{Ref: "nginx:1.27", HostName: "reg", IntervalMin: 60}); err != nil {
+					t.Fatal(err)
+				}
+			})
+			if got := hosts(t, st); len(got) != 0 {
+				t.Errorf("hosts = %+v; want none", got)
+			}
+			if c, err := st.GetCentralTarget(t.Context(), other.ID); err != nil || c.LastStatus != "" {
+				t.Errorf("%s = %+v, %v; want not scanned yet", other.Ref, c, err)
+			}
+		})
 	}
 }
 

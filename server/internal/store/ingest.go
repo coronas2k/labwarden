@@ -27,6 +27,9 @@ type IngestMeta struct {
 	Source       string // agent | server
 	RunID        string
 	DurationMS   int64
+	// CentralID is the central target that is scanned. Nothing is stored, and
+	// ErrCentralRemoved returned, once it is gone.
+	CentralID int64 `json:"-"`
 	// Rematch marks a re-match of a stored SBOM: the host was not heard
 	// from, so its last_seen and details stay.
 	Rematch bool `json:"-"`
@@ -516,6 +519,18 @@ func upsertHost(ctx context.Context, tx *sql.Tx, m IngestMeta, ts string) (int64
 		grp = "default"
 	}
 	var id int64
+	if m.CentralID != 0 {
+		// SQLite gives the ID of a removed row to a new one, so it is not enough.
+		// The group tells an image that was added again to change it.
+		var there bool
+		if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM central_targets WHERE id=? AND ref=? AND host_name=? AND grp=?)`,
+			m.CentralID, m.Target, m.Host, m.Group).Scan(&there); err != nil {
+			return 0, err
+		}
+		if !there {
+			return 0, ErrCentralRemoved
+		}
+	}
 	if m.Rematch {
 		// The rest of m is as old as the last upload, which can be days: an
 		// agent does not send an unchanged image again.
@@ -604,24 +619,8 @@ func (s *Store) CompleteRunWithImages(ctx context.Context, m IngestMeta, status 
 		if retired > 0 {
 			// The findings stay for PruneRetiredFindings: a target that comes back
 			// keeps their age, and only what is really new alerts.
-			// Forget the indexed SHA on retired targets and reclaim any
-			// sbom_package_sets no longer referenced by a live target.
-			if _, err := tx.ExecContext(ctx, `UPDATE target_sboms SET pkgs_sha='', pkgs_status='pending', pkgs_error=''
-				WHERE target_id IN (SELECT id FROM targets WHERE host_id=? AND retired_at IS NOT NULL)`, hostID); err != nil {
+			if err := releaseRetiredTargetsTx(ctx, tx, hostID); err != nil {
 				return 0, err
-			}
-			if _, err := pruneOrphanSBOMPackagesTx(ctx, tx); err != nil {
-				return 0, err
-			}
-			// Containers still running under a retired target's image lose
-			// their findings link (skipped when imgs != nil since replaceHostImagesTx
-			// immediately overwrites target_id for all running containers).
-			if imgs == nil {
-				if _, err := tx.ExecContext(ctx, `UPDATE container_images SET target_id = NULL, own_target = ''
-					WHERE host_id = ? AND target_id IN (SELECT id FROM targets WHERE host_id = ? AND retired_at IS NOT NULL)`,
-					hostID, hostID); err != nil {
-					return 0, err
-				}
 			}
 		}
 	}
@@ -641,6 +640,24 @@ func (s *Store) CompleteRunWithImages(ctx context.Context, m IngestMeta, status 
 	}
 	s.bumpGen()
 	return retired, nil
+}
+
+// releaseRetiredTargetsTx ends what still refers to a host's retired targets:
+// the links of containers that still run the image, and the package index.
+func releaseRetiredTargetsTx(ctx context.Context, tx *sql.Tx, hostID int64) error {
+	if _, err := tx.ExecContext(ctx, `UPDATE container_images SET target_id = NULL, own_target = ''
+		WHERE host_id = ? AND target_id IN (SELECT id FROM targets WHERE host_id = ? AND retired_at IS NOT NULL)`,
+		hostID, hostID); err != nil {
+		return err
+	}
+	// Forget the indexed SHA on retired targets and reclaim any
+	// sbom_package_sets no longer referenced by a live target.
+	if _, err := tx.ExecContext(ctx, `UPDATE target_sboms SET pkgs_sha='', pkgs_status='pending', pkgs_error=''
+		WHERE target_id IN (SELECT id FROM targets WHERE host_id=? AND retired_at IS NOT NULL)`, hostID); err != nil {
+		return err
+	}
+	_, err := pruneOrphanSBOMPackagesTx(ctx, tx)
+	return err
 }
 
 // refreshDaily snapshots today's active exposure for trend charts.

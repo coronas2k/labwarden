@@ -71,6 +71,8 @@ const hasSev = (i: ImageRow, s: string) => {
   }
 }
 
+const shortList = (names: string[]) => (names.length > 3 ? `${names.slice(0, 2).join(", ")} and ${names.length - 2} more` : names.join(", "))
+
 export function ImagesPage() {
   const { images, imageByKey } = useImages()
   const { hostById } = useHosts()
@@ -92,6 +94,13 @@ export function ImagesPage() {
     () => images.map((i) => ({ i, key: imageKey(i), kev: i.kev > 0, topSev: topSeverity(i) })),
     [images],
   )
+
+  // Two builds of one tag make two rows that read the same without this.
+  const sameTag = useMemo(() => {
+    const seen = new Map<string, number>()
+    for (const i of images) seen.set(`${i.name}:${i.tag}`, (seen.get(`${i.name}:${i.tag}`) ?? 0) + 1)
+    return seen
+  }, [images])
 
   const statuses = csvList(status)
   const registries = csvList(registry)
@@ -311,6 +320,7 @@ export function ImagesPage() {
                             {!newest && i.drift && <span className="shrink-0 text-xs font-medium text-primary">newer build</span>}
                           </div>
                           <p className="mt-0.5 truncate text-xs text-muted-foreground">
+                            {(sameTag.get(`${i.name}:${i.tag}`) ?? 0) > 1 && `${shortList([...new Set(i.hosts.flatMap((h) => h.containers))])} · `}
                             {plural(i.containers, "container")} on{" "}
                             {i.hosts.map((h, n) => (
                               <span key={h.id}>

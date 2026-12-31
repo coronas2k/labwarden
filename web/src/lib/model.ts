@@ -132,7 +132,7 @@ export function useDataSync() {
   useEffect(() => {
     if (version === undefined) return
     if (prev.current !== undefined && prev.current !== version) {
-      for (const key of [["hosts"], ["host"], ["images"], ["patch"], ["patch-advisories"], ["eol"], ["findings"], ["findings-facets"], ["vuln"], ["vuln-scopes"], ["page"]] as const) {
+      for (const key of [["hosts"], ["host"], ["images"], ["patch"], ["patch-advisories"], ["eol"], ["findings"], ["findings-facets"], ["target-name"], ["vuln"], ["vuln-scopes"], ["page"]] as const) {
         void qc.invalidateQueries({ queryKey: key })
       }
     }
