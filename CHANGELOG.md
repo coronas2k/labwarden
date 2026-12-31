@@ -1,5 +1,47 @@
 # Changelog
 
+## [0.8.0](https://github.com/coronas2k/labwarden/compare/v0.7.3...v0.8.0) (2026-12-31)
+
+
+### Features
+
+* advise only versions a host can install ([#169](https://github.com/coronas2k/labwarden/issues/169)) ([71284b3](https://github.com/coronas2k/labwarden/commit/71284b3c28a84337bfce2802c8ef2fae11308066))
+* manage notification channels in Settings ([#177](https://github.com/coronas2k/labwarden/issues/177)) ([68121c1](https://github.com/coronas2k/labwarden/commit/68121c102b5173e68273c017a577c6c1702f59b6))
+* scan Podman containers, rootless ones included ([#182](https://github.com/coronas2k/labwarden/issues/182)) ([f5012b0](https://github.com/coronas2k/labwarden/commit/f5012b076ba01c55a5b1f673dce643fd374da63e))
+* show history per host and group, and scope Patch counts to the group ([#179](https://github.com/coronas2k/labwarden/issues/179)) ([e62b8ba](https://github.com/coronas2k/labwarden/commit/e62b8ba512702ff359c053a2b5013ae6bba05bf1))
+* show what a newer image really fixes ([#178](https://github.com/coronas2k/labwarden/issues/178)) ([f4eb8bb](https://github.com/coronas2k/labwarden/commit/f4eb8bb3fe36ec51662b433ffda0424b0a2f499d))
+* sign in through an OpenID Connect provider ([#181](https://github.com/coronas2k/labwarden/issues/181)) ([554dfe7](https://github.com/coronas2k/labwarden/commit/554dfe74d851aba8ac3acc471329c8fd3d325ef1))
+* store notification channels with encrypted webhook URLs ([#175](https://github.com/coronas2k/labwarden/issues/175)) ([6b2bc42](https://github.com/coronas2k/labwarden/commit/6b2bc42f669ae7c9f4c8f122fe69bf0565719045))
+
+
+### Bug Fixes
+
+* **agent:** don't hang when a scan of a user's image ends at once ([#192](https://github.com/coronas2k/labwarden/issues/192)) ([09a0a49](https://github.com/coronas2k/labwarden/commit/09a0a499b390fd17da47f0498c35d8d13806288d))
+* **agent:** end the run when it is stopped ([#193](https://github.com/coronas2k/labwarden/issues/193)) ([3d9fad2](https://github.com/coronas2k/labwarden/commit/3d9fad24615d5a4edb76d2f1f570954ff59c9b18))
+* clear up removed registry images, unclear labels and small-screen layouts ([#196](https://github.com/coronas2k/labwarden/issues/196)) ([bdd0e4d](https://github.com/coronas2k/labwarden/commit/bdd0e4d98935a7b9d3bf77b2f200f940dbda6a39))
+* deliver notifications to each channel independently ([#174](https://github.com/coronas2k/labwarden/issues/174)) ([e7d318c](https://github.com/coronas2k/labwarden/commit/e7d318ce4efc6276692ef83c9e6215f0f78ab9b9))
+* **deps:** update Grype to 0.124.0 and Syft to 1.58.0 ([#173](https://github.com/coronas2k/labwarden/issues/173)) ([33cd8c1](https://github.com/coronas2k/labwarden/commit/33cd8c1a442f321c4680857bf34e7f9a20479bee))
+* do not call an older image newer ([#165](https://github.com/coronas2k/labwarden/issues/165)) ([7a21dfc](https://github.com/coronas2k/labwarden/commit/7a21dfc3dd4f69b4928e5c635c6be8180fe749c2))
+* ignore package files that are not installed ([#161](https://github.com/coronas2k/labwarden/issues/161)) ([0ea1a3d](https://github.com/coronas2k/labwarden/commit/0ea1a3d15b54f98665215f7b6ad7a8e4e28b63b1))
+* install Alpine security updates in the images ([#171](https://github.com/coronas2k/labwarden/issues/171)) ([c5f4031](https://github.com/coronas2k/labwarden/commit/c5f4031a6608060c64c6ab44259d203d686cd431))
+* judge offered versions by their source package ([#170](https://github.com/coronas2k/labwarden/issues/170)) ([319d28a](https://github.com/coronas2k/labwarden/commit/319d28a62f9ed6fe4636143997f2183201a21aa3))
+* keep retrying finding alerts for a day while a receiver is down ([#176](https://github.com/coronas2k/labwarden/issues/176)) ([42df747](https://github.com/coronas2k/labwarden/commit/42df7470e2885a017b82653157277b06b6770839))
+* keep the age of findings when an image is missing for a while ([#197](https://github.com/coronas2k/labwarden/issues/197)) ([047cac5](https://github.com/coronas2k/labwarden/commit/047cac5515859243165861c83cd190f9d140b6e5))
+* keep the end date and the line breaks people enter ([#194](https://github.com/coronas2k/labwarden/issues/194)) ([0a94ba3](https://github.com/coronas2k/labwarden/commit/0a94ba304d3c6d6b35ac18b4b5fdaffb3e4da1a4))
+* let an agent enroll on a host left over from registry scans ([#199](https://github.com/coronas2k/labwarden/issues/199)) ([28f4042](https://github.com/coronas2k/labwarden/commit/28f40426c32e3c8d41c778ce0743ce267f4bdbc0))
+* offer the rebuilt image when a container is pinned by digest ([#168](https://github.com/coronas2k/labwarden/issues/168)) ([15cf76a](https://github.com/coronas2k/labwarden/commit/15cf76a71b529c93175bde522e98315b50dcc433))
+* say "not checked" and "no fix scheduled" ([#162](https://github.com/coronas2k/labwarden/issues/162)) ([2dc04a0](https://github.com/coronas2k/labwarden/commit/2dc04a0bb743c4d8d676094a4537da07caf45d12))
+* send owned files to the package that owns them ([#163](https://github.com/coronas2k/labwarden/issues/163)) ([4a050fd](https://github.com/coronas2k/labwarden/commit/4a050fd15c2a66d085976f5e7ca2f4774e930bad))
+* show both images when two running ones share a tag ([#202](https://github.com/coronas2k/labwarden/issues/202)) ([541ffe7](https://github.com/coronas2k/labwarden/commit/541ffe762131bd1762d3294623815148a0a896bd))
+* show the Docker host's own system ([#166](https://github.com/coronas2k/labwarden/issues/166)) ([929c0c4](https://github.com/coronas2k/labwarden/commit/929c0c4eaea772715a16c44f3c1c57a617f57f26))
+* skip uploads that are no longer current ([#198](https://github.com/coronas2k/labwarden/issues/198)) ([b41a4f1](https://github.com/coronas2k/labwarden/commit/b41a4f1ea55ba4ca353c32f225668f9318bb6d31))
+* tighten the sandbox of the Linux agent's systemd service ([#180](https://github.com/coronas2k/labwarden/issues/180)) ([8f688d9](https://github.com/coronas2k/labwarden/commit/8f688d9d56778ab458df8b74755beaa17f8d0c4c))
+
+
+### Performance
+
+* **agent:** don't catalog a container image again until it changes ([#191](https://github.com/coronas2k/labwarden/issues/191)) ([fc5bd53](https://github.com/coronas2k/labwarden/commit/fc5bd538fce579f43983702a2662720db7c7eae5))
+
 ## [0.7.3](https://github.com/coronas2k/labwarden/compare/v0.7.2...v0.7.3) (2026-12-25)
 
 
