@@ -81,6 +81,7 @@ Uploads a Syft JSON SBOM for one scan target and queues asynchronous Grype match
 - **Query parameters:** `host` (required), `target`, `kind`, `group`, `os`, `arch`, `ip`, `agent_version`, `interval`, `run_id`, `duration_ms`
 - **Size limits:** Compressed body capped at `LABWARDEN_MAX_REPORT_MB` (default `256` MiB); decompressed gzip stream capped at `4 × LABWARDEN_MAX_REPORT_MB` to block decompression bombs.
 - **Idempotency:** Retrying the same `(host, target, run_id)` is deduplicated and not matched twice.
+- **Order:** When several uploads of one target are waiting, the one that arrived last wins: an older one is skipped once a newer one is being matched or was matched. An upload is also skipped when its host was deleted after it arrived.
 - **Responses:**
   - `202 Accepted` — `{"queued": true, "job_id": <id>}`
   - `413 Payload Too Large` — upload or decompressed stream exceeds configured limit

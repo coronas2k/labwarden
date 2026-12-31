@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -30,14 +31,15 @@ import (
 )
 
 // fakeGrype has a current DB (see writeFakeDB), answers every scan with the
-// fixture report and logs it to $FAKE_REPORT.calls.
+// fixture report and logs it to $FAKE_REPORT.calls. A scan lasts for as long as
+// $FAKE_REPORT.hold exists.
 const fakeGrype = `#!/bin/sh
 case "$1" in
 version) echo '{"version":"0.121.2"}' ;;
 db) case "$2" in
   check) echo '{"updateAvailable":false}' ;;
   esac ;;
-*) echo "$1" >> "$FAKE_REPORT.calls"; cat "$FAKE_REPORT" ;;
+*) echo "$1" >> "$FAKE_REPORT.calls"; while [ -e "$FAKE_REPORT.hold" ]; do sleep 0.05; done; cat "$FAKE_REPORT" ;;
 esac
 `
 
@@ -288,6 +290,171 @@ func TestUnchangedSBOMIsNotMatchedAgain(t *testing.T) {
 	// An upload that names no target is stored as "sbom".
 	match("", `{"artifacts":[]}`, 5, 4)
 	match("", `{"artifacts":[]}`, 6, 4)
+}
+
+// duringGrype runs work, and do while its grype is running.
+func duringGrype(t *testing.T, work func() error, do func()) {
+	t.Helper()
+	hold, before := os.Getenv("FAKE_REPORT")+".hold", grypeRuns(t)
+	if err := os.WriteFile(hold, nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	defer os.Remove(hold)
+	done := make(chan error, 1)
+	go func() { done <- work() }()
+	waitFor(t, "grype to run", func() bool { return grypeRuns(t) > before })
+	do()
+	os.Remove(hold)
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+}
+
+// uploads submits SBOMs to a queue that is not started, so that a test decides
+// when each is matched.
+type uploads struct {
+	t  *testing.T
+	q  *Queue
+	st *store.Store
+}
+
+func (u uploads) submit(run, sbom string) *river.Job[MatchSBOMArgs] {
+	u.t.Helper()
+	m := store.IngestMeta{Host: "vm1", Kind: "vm", Target: "/", RunID: run, Source: "agent"}
+	id, err := u.q.SubmitSBOM(u.t.Context(), m, strings.NewReader(sbom))
+	if err != nil {
+		u.t.Fatal(err)
+	}
+	row, err := u.q.client.JobGet(u.t.Context(), id)
+	if err != nil {
+		u.t.Fatal(err)
+	}
+	job := &river.Job[MatchSBOMArgs]{JobRow: row}
+	if err := json.Unmarshal(row.EncodedArgs, &job.Args); err != nil {
+		u.t.Fatal(err)
+	}
+	return job
+}
+
+func (u uploads) match(job *river.Job[MatchSBOMArgs]) error {
+	return (&matchSBOMWorker{q: u.q}).Work(u.t.Context(), job)
+}
+
+func (u uploads) setState(job *river.Job[MatchSBOMArgs], state string) {
+	u.t.Helper()
+	if _, err := u.q.db.ExecContext(u.t.Context(), `UPDATE river_job SET state=?,
+		finalized_at=CASE WHEN ? IN ('completed','discarded') THEN CURRENT_TIMESTAMP END WHERE id=?`, state, state, job.ID); err != nil {
+		u.t.Fatal(err)
+	}
+}
+
+// stored returns the SHA of the target's SBOM, "" when it has none.
+func (u uploads) stored() string {
+	u.t.Helper()
+	ids, err := u.st.LiveSBOMTargets(u.t.Context())
+	if err != nil || len(ids) > 1 {
+		u.t.Fatalf("targets = %v, %v", ids, err)
+	}
+	if len(ids) == 0 {
+		return ""
+	}
+	sha, _, err := u.st.TargetSBOM(u.t.Context(), ids[0])
+	if err != nil {
+		u.t.Fatal(err)
+	}
+	return sha
+}
+
+const olderSBOM, newerSBOM = `{"artifacts":[]}`, `{"artifacts": []}`
+
+func TestOlderUploadDoesNotReplaceANewerOne(t *testing.T) {
+	for state, wantOlder := range map[string]bool{
+		"completed": false,
+		"running":   false,
+		"available": true, // it will replace this one later
+		"retryable": true,
+		"discarded": true, // it never will
+	} {
+		t.Run("newer "+state, func(t *testing.T) {
+			q, st := setup(t, true)
+			u := uploads{t, q, st}
+			older, newer := u.submit("r1", olderSBOM), u.submit("r2", newerSBOM)
+			if state == "completed" {
+				if err := u.match(newer); err != nil {
+					t.Fatal(err)
+				}
+			}
+			before := grypeRuns(t)
+			u.setState(newer, state)
+			if err := u.match(older); err != nil {
+				t.Fatal(err)
+			}
+			if got := u.stored() == older.Args.SHA256; got != wantOlder {
+				t.Errorf("older upload stored = %v, want %v", got, wantOlder)
+			}
+			if got := grypeRuns(t) > before; got != wantOlder {
+				t.Errorf("grype ran = %v, want %v", got, wantOlder)
+			}
+		})
+	}
+
+	t.Run("newer matched while the older one is", func(t *testing.T) {
+		q, st := setup(t, true)
+		u := uploads{t, q, st}
+		older, newer := u.submit("r1", olderSBOM), u.submit("r2", newerSBOM)
+		duringGrype(t, func() error { return u.match(older) }, func() { u.setState(newer, "running") })
+		if got := u.stored(); got != "" {
+			t.Fatalf("stored = %q, want nothing yet", got)
+		}
+		if err := u.match(newer); err != nil {
+			t.Fatal(err)
+		}
+		if got := u.stored(); got != newer.Args.SHA256 {
+			t.Fatalf("stored = %q, want the newer upload", got)
+		}
+	})
+}
+
+func TestUploadDoesNotBringBackADeletedHost(t *testing.T) {
+	q, st := setup(t, true)
+	ctx := t.Context()
+	u := uploads{t, q, st}
+	list := func() []store.HostRow {
+		t.Helper()
+		l, err := st.ListHosts(ctx, store.HostFilter{}, store.Page{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return l.Items
+	}
+	if err := u.match(u.submit("r1", olderSBOM)); err != nil || len(list()) != 1 { // a new host is created
+		t.Fatalf("hosts = %+v, %v", list(), err)
+	}
+	remove := func() {
+		t.Helper()
+		if err := st.DeleteHost(ctx, list()[0].ID); err != nil {
+			t.Fatal(err)
+		}
+	}
+	queued := u.submit("r2", newerSBOM)
+	duringGrype(t, func() error { return u.match(queued) }, remove)
+	if l := list(); len(l) != 0 {
+		t.Fatalf("hosts = %+v after a deletion, want none", l)
+	}
+
+	// Added again under the same name (SQLite gives it the same ID): the old
+	// host's upload is not taken for its own.
+	queued.Args.HostSince = "2026-01-01T00:00:00Z"
+	again := u.submit("r3", olderSBOM)
+	if err := u.match(again); err != nil {
+		t.Fatal(err)
+	}
+	if err := u.match(queued); err != nil {
+		t.Fatal(err)
+	}
+	if got := u.stored(); got != again.Args.SHA256 {
+		t.Fatalf("stored = %q, want the new host's upload", got)
+	}
 }
 
 func TestUnchangedCentralScanIsNotMatchedAgain(t *testing.T) {
