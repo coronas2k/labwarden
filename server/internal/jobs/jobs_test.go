@@ -320,7 +320,12 @@ type uploads struct {
 
 func (u uploads) submit(run, sbom string) *river.Job[MatchSBOMArgs] {
 	u.t.Helper()
-	m := store.IngestMeta{Host: "vm1", Kind: "vm", Target: "/", RunID: run, Source: "agent"}
+	return u.submitTo("vm1", "/", run, sbom)
+}
+
+func (u uploads) submitTo(host, target, run, sbom string) *river.Job[MatchSBOMArgs] {
+	u.t.Helper()
+	m := store.IngestMeta{Host: host, Kind: "vm", Target: target, RunID: run, Source: "agent"}
 	id, err := u.q.SubmitSBOM(u.t.Context(), m, strings.NewReader(sbom))
 	if err != nil {
 		u.t.Fatal(err)

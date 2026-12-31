@@ -74,6 +74,12 @@ docker compose up -d --build   # after dev-env.sh: dashboard built from source o
 
 - The agent script talks to the server only through `/api/v1/ingest/*`; installing also downloads `/install.sh` and `/agent/labwarden-agent.sh`. `POST /ingest/enroll` trades an enrollment token for a host credential; every other ingest call sends `Authorization: Bearer <credential>` and may only speak for that host. Changing these endpoints or their query parameters means updating `agent/labwarden-agent.sh` and `docs/reference/ingest-protocol.md` in the same commit.
 - Schema changes are additive migrations appended in `server/internal/store/migrations.go`; never edit an applied migration.
+- **What the server holds is not lost by accident.** Notes, decisions, the age of findings and the hosts themselves cannot be scanned again. `TestLifecycleInAnyOrder` (`server/internal/jobs/lifecycle_test.go`) checks these rules with random steps: add a step for every new way to add, remove, replace or expire data.
+  - Only an explicit deletion of a host removes it. Removing something else (a registry image, a credential, a token) never does.
+  - Missing from one run is not deleted. Retire a target, and let findings expire later (`PruneRetiredFindings`).
+  - A job that ran for a while checks inside its write transaction that its result is still current (`IngestMeta.HostSince`, `Outdated`, `CentralID`, `ExpectedSBOMSHA`). Order uploads by job ID, not by clocks, and do not take a row ID for an identity after a deletion: SQLite uses it again.
+  - Skip work as "already there" only when the server confirms that it holds a usable result.
+  - Refuse input that is too long or invalid. Never cut or change what a person typed without a word.
 - **Documentation changes with the code, in the same commit.** Before committing a change to code, configuration, scripts or workflows, search the documentation for what you changed (variables, endpoints, commands, UI labels, defaults, limits, versions) and fix every statement it makes stale: `rg -n '<term>' README.md SECURITY.md CLAUDE.md AGENTS.md .env.example docs`. Document anything new that users can see or do. `CHANGELOG.md` is generated: never edit it.
   - `README.md` and the published `docs/` pages are for end users; developer detail goes in `docs/development/`. Add a new published page to the sidebar in `docs/.vitepress/config.ts`.
   - Run `scripts/docs.sh run build` after changing `docs/`.
