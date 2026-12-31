@@ -803,10 +803,13 @@ CREATE TABLE oidc_states (
 	// 29: which image a scan is of (Syft's ID), so that an image is known again
 	// under another target name; and the "<ref>@<image ID>" target of a container
 	// whose image shares its ref, also while that target has no result. An alert
-	// with resolved_at only waits for its image to get another name.
+	// keeps the image too, to find it under that name; with resolved_at it only
+	// waits for the image to show up again.
 	`ALTER TABLE scans ADD COLUMN image_id TEXT NOT NULL DEFAULT '';
 CREATE INDEX scans_image ON scans(host_id, image_id) WHERE image_id <> '';
 ALTER TABLE container_images ADD COLUMN own_target TEXT NOT NULL DEFAULT '';
+ALTER TABLE notify_pending ADD COLUMN image_id TEXT NOT NULL DEFAULT '';
+ALTER TABLE notify_chan_pending ADD COLUMN image_id TEXT NOT NULL DEFAULT '';
 ALTER TABLE notify_chan_pending ADD COLUMN resolved_at TEXT NOT NULL DEFAULT '';
 DROP INDEX notify_chan_pending_target;
 CREATE INDEX notify_chan_pending_target ON notify_chan_pending(target_id, vuln_id);
