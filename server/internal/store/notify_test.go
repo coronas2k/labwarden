@@ -334,7 +334,7 @@ func TestCarriedAlertsPerChannel(t *testing.T) {
 			return n
 		}
 		rep := *fixture(t, "alpine312.json")
-		a, fixed = withImage(rep, "sha256:a"), withImage(rep, "sha256:b")
+		a, fixed = withImage(rep, "sha256:aaaaaaaaaaaa"), withImage(rep, "sha256:b")
 		fixed.Matches = nil
 		in("app:1", a)
 		for _, q := range []string{`DELETE FROM notify_chan_pending WHERE channel_id = 1`, `UPDATE notify_chan_pending SET attempts = 3`} {
@@ -362,10 +362,9 @@ func TestCarriedAlertsPerChannel(t *testing.T) {
 		in(own, a)
 		want(t, "the channel that failed", waiting(7), own, n)
 		want(t, "the channel that delivered", waiting(1), "", 0)
-		in("app:1", a) // back, while the alerts still wait under the other name
-		in(own, a)
-		if got := waiting(7); got[own] != n || got["app:1"] != n {
-			t.Errorf("after a second rename: %v waiting, want %d under each name", got, n)
+		in("app:1", a) // back, while the target of the other name is still there
+		if got := waiting(7); got["app:1"]+got[own] != n || len(got) != 1 {
+			t.Errorf("shown under both names: %v waiting, want %d under one", got, n)
 		}
 	})
 	t.Run("the tag moves back before the next try", func(t *testing.T) {
@@ -375,17 +374,57 @@ func TestCarriedAlertsPerChannel(t *testing.T) {
 		in("app:1", a)
 		want(t, "back", waiting(7), "app:1", n)
 	})
-	t.Run("the new name had the findings before", func(t *testing.T) {
-		s, in, waiting, a, _ := setup(t)
+	t.Run("the other image has the findings too", func(t *testing.T) {
+		_, in, waiting, a, _ := setup(t)
+		n := waiting(7)["app:1"]
+		in("app:1", withImage(*a, "sha256:b"))
+		want(t, "before its own result", waiting(7), "app:1", n)
 		in(own, a)
-		same := withImage(*a, "sha256:b")
-		in("app:1", same)
-		if _, err := s.w.ExecContext(ctx, `DELETE FROM notify_chan_pending WHERE target = 'app:1'`); err != nil { // delivered
+		want(t, "after it", waiting(7), own, n)
+	})
+	t.Run("the image was deleted", func(t *testing.T) {
+		_, in, waiting, a, fixed := setup(t)
+		n := waiting(7)["app:1"]
+		in("app:1", fixed)
+		waiting(7)
+		in(own, withImage(*a, ""))
+		want(t, "its container", waiting(7), own, n)
+	})
+	t.Run("another engine", func(t *testing.T) {
+		s, in, waiting, a, fixed := setup(t)
+		in("app:1 (alice)", a)
+		if _, err := s.w.ExecContext(ctx, `DELETE FROM notify_chan_pending WHERE target <> 'app:1'`); err != nil { // delivered
 			t.Fatal(err)
 		}
+		in("app:1", fixed)
+		want(t, "fixed on this one", waiting(7), "", 0)
+	})
+	t.Run("fixed and back", func(t *testing.T) {
+		_, in, waiting, a, fixed := setup(t)
+		n := waiting(7)["app:1"]
+		gone := withImage(*fixed, "sha256:aaaaaaaaaaaa")
+		for range 2 { // twice, as findings of the last two scans are kept
+			in("app:1", gone)
+		}
+		want(t, "fixed", waiting(7), "", 0)
 		in("app:1", a)
-		if got := waiting(7); got["app:1"] != 0 || got[own] == 0 {
-			t.Errorf("%v waiting, want none for app:1", got)
+		want(t, "back", waiting(7), "app:1", n)
+	})
+	t.Run("a failed try starts the week again", func(t *testing.T) {
+		s, in, waiting, a, fixed := setup(t)
+		in("app:1", fixed)
+		waiting(7)
+		in(own, a)
+		rows, err := s.ListPendingAlerts(ctx, 7, anyTime, 1)
+		if err != nil || len(rows) != 1 {
+			t.Fatalf("%v, %v", rows, err)
+		}
+		if _, err := s.BumpPendingAlertAttempts(ctx, []int64{rows[0].ID}, time.Now(), 30); err != nil {
+			t.Fatal(err)
+		}
+		var at string
+		if err := s.r.QueryRowContext(ctx, `SELECT resolved_at FROM notify_chan_pending WHERE id = ?`, rows[0].ID).Scan(&at); err != nil || at != "" {
+			t.Errorf("resolved at %q, %v", at, err)
 		}
 	})
 	t.Run("after a week", func(t *testing.T) {

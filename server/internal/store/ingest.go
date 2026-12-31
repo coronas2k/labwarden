@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"slices"
 	"strings"
 	"time"
 
@@ -179,7 +178,7 @@ func (s *Store) IngestReport(ctx context.Context, m IngestMeta, rep *grype.Repor
 		rows.Close()
 	}
 
-	known, knownFrom, err := s.knownFindings(ctx, tx, hostID, targetName, imageID, prevScan, returned, m.Kind)
+	known, err := s.knownFindings(ctx, tx, hostID, targetName, imageID, prevScan, returned, m.Kind)
 	if err != nil {
 		return nil, fmt.Errorf("look up known findings: %w", err)
 	}
@@ -312,21 +311,28 @@ func (s *Store) IngestReport(ctx context.Context, m IngestMeta, rep *grype.Repor
 	if len(fresh) > 0 && s.notifyEnabled.Load() {
 		pstmt, err := tx.PrepareContext(ctx, `
 			INSERT INTO notify_pending(host_id, host, target_id, target, kind, vuln_id, severity, kev,
-			  pkg_name, pkg_version, fix_state, fix_versions, attempts, created_at)
-			VALUES (?,?,?,?,?,?,?,?,?,?,?,?,0,?)`)
+			  pkg_name, pkg_version, fix_state, fix_versions, attempts, created_at, image_id)
+			VALUES (?,?,?,?,?,?,?,?,?,?,?,?,0,?,?)`)
 		if err != nil {
 			return nil, err
 		}
 		defer pstmt.Close()
+		alertImage := imageID
+		if m.Kind == "central" { // registry images alert each on their own
+			alertImage = ""
+		}
 		for _, f := range fresh {
+			// It was gone and is back: this alert replaces one that still waits.
+			if _, err := tx.ExecContext(ctx, `DELETE FROM notify_chan_pending
+				WHERE target_id = ? AND vuln_id = ? AND pkg_name = ? AND image_id = ? AND resolved_at <> ''`,
+				targetID, f.VulnID, f.PkgName, alertImage); err != nil {
+				return nil, fmt.Errorf("replace alert: %w", err)
+			}
 			if _, err := pstmt.ExecContext(ctx, hostID, m.Host, targetID, targetName, kind, f.VulnID, f.Severity,
-				b2i(f.KEV), f.PkgName, f.PkgVersion, f.FixState, f.FixVersion, ts); err != nil {
+				b2i(f.KEV), f.PkgName, f.PkgVersion, f.FixState, f.FixVersion, ts, alertImage); err != nil {
 				return nil, fmt.Errorf("queue alert: %w", err)
 			}
 		}
-	}
-	if err := carryAlertsTx(ctx, tx, targetID, targetName, scanID, prevScan.Int64, knownFrom); err != nil {
-		return nil, fmt.Errorf("carry alerts: %w", err)
 	}
 
 	if _, err := tx.ExecContext(ctx, `UPDATE targets SET latest_scan_id=? WHERE id=?`, scanID, targetID); err != nil {
@@ -365,30 +371,29 @@ type findingKey struct {
 }
 
 // knownFindings returns what is already known about the image of an upload
-// under other names, with the oldest first_seen, and the targets that is from.
-// An image changes its target's name when its tag moves to another image and
-// when it is alone again (see splitImageTarget); its findings then keep their
-// age and do not alert again.
+// under other names, with the oldest first_seen. An image changes its target's
+// name when its tag moves to another image and when it is alone again (see
+// splitImageTarget); its findings then keep their age and do not alert again.
 //
 // Within one engine an image has one target per run, so another target with a
 // scan of the same image had it before. That is not so for registry scans,
 // where someone added the second one. They are told by the kind of their host:
 // the server matches agents' SBOMs too, so the source is "server" for both.
-func (s *Store) knownFindings(ctx context.Context, tx *sql.Tx, hostID int64, target, imageID string, prevScan sql.NullInt64, returned bool, hostKind string) (map[findingKey]string, []int64, error) {
+func (s *Store) knownFindings(ctx context.Context, tx *sql.Tx, hostID int64, target, imageID string, prevScan sql.NullInt64, returned bool, hostKind string) (map[findingKey]string, error) {
 	known := map[findingKey]string{}
 	if hostKind == "central" {
-		return known, nil, nil
+		return known, nil
 	}
 	var prevImage string
 	if prevScan.Valid {
 		if err := tx.QueryRowContext(ctx, `SELECT image_id FROM scans WHERE id = ?`, prevScan.Int64).Scan(&prevImage); err != nil {
-			return nil, nil, err
+			return nil, err
 		}
 	}
 	name, short, label := splitImageTarget(target)
 	q, args := []string{}, []any{}
 	if imageID != "" && (imageID != prevImage || returned) {
-		q = append(q, `SELECT s.id, t.id AS target_id, t.name FROM scans s JOIN targets t ON t.id = s.target_id
+		q = append(q, `SELECT s.id, t.name FROM scans s JOIN targets t ON t.id = s.target_id
 			WHERE s.host_id = ? AND s.image_id = ? AND s.image_id <> ''`)
 		args = append(args, hostID, imageID)
 	}
@@ -396,73 +401,33 @@ func (s *Store) knownFindings(ctx context.Context, tx *sql.Tx, hostID int64, tar
 	// before LabWarden kept the ID, or is of a container whose image was
 	// deleted. With both IDs, another image's findings are not this one's.
 	if short != "" && !prevScan.Valid {
-		q = append(q, `SELECT s.id, t.id AS target_id, t.name FROM targets t JOIN scans s ON s.target_id = t.id
+		q = append(q, `SELECT s.id, t.name FROM targets t JOIN scans s ON s.target_id = t.id
 			WHERE t.host_id = ? AND t.name = ? AND (s.image_id = '' OR ? = '')`)
 		args = append(args, hostID, engineTarget(name, label), imageID)
 	}
 	if len(q) == 0 {
-		return known, nil, nil
+		return known, nil
 	}
-	rows, err := tx.QueryContext(ctx, `SELECT x.target_id, x.name, f.vuln_id, f.pkg_name, f.pkg_type, f.location, MIN(f.first_seen)
-		FROM (`+strings.Join(q, " UNION ")+`) x JOIN findings f ON f.scan_id = x.id GROUP BY 1, 2, 3, 4, 5, 6`, args...)
+	rows, err := tx.QueryContext(ctx, `SELECT x.name, f.vuln_id, f.pkg_name, f.pkg_type, f.location, MIN(f.first_seen)
+		FROM (`+strings.Join(q, " UNION ")+`) x JOIN findings f ON f.scan_id = x.id GROUP BY 1, 2, 3, 4, 5`, args...)
 	if err != nil {
-		return nil, nil, err
+		return nil, err
 	}
 	defer rows.Close()
-	var targets []int64
 	for rows.Next() {
-		var targetID int64
 		var from, fs string
 		var k findingKey
-		if err := rows.Scan(&targetID, &from, &k.vulnID, &k.pkgName, &k.pkgType, &k.location, &fs); err != nil {
-			return nil, nil, err
+		if err := rows.Scan(&from, &k.vulnID, &k.pkgName, &k.pkgType, &k.location, &fs); err != nil {
+			return nil, err
 		}
 		if _, _, l := splitImageTarget(from); l != label {
 			continue // another engine's
-		}
-		if !slices.Contains(targets, targetID) {
-			targets = append(targets, targetID)
 		}
 		if was, ok := known[k]; !ok || fs < was {
 			known[k] = fs
 		}
 	}
-	return known, targets, rows.Err()
-}
-
-// carryAlertsTx lets alerts that still wait for delivery follow their image to
-// the target of a new scan. Known findings do not alert again, and under the
-// old name the alert is dropped once another image has that name. Each channel
-// keeps its own queue, so one that delivered the alert does not repeat it.
-// Findings the target had before (prevScan) have alerted for it already.
-func carryAlertsTx(ctx context.Context, tx *sql.Tx, targetID int64, target string, scanID, prevScan int64, from []int64) error {
-	if len(from) == 0 {
-		return nil
-	}
-	sources, err := json.Marshal(from)
-	if err != nil {
-		return err
-	}
-	const waiting = ` FROM %s p WHERE p.target_id IN (SELECT value FROM json_each(?1))
-		AND EXISTS (SELECT 1 FROM findings f WHERE f.scan_id = ?2 AND f.vuln_id = p.vuln_id AND f.pkg_name = p.pkg_name
-		  AND NOT EXISTS (SELECT 1 FROM findings b WHERE b.scan_id = ?3 AND b.vuln_id = f.vuln_id AND b.pkg_name = f.pkg_name
-		    AND b.pkg_type = f.pkg_type AND b.location = f.location))`
-	const cols = `kind, vuln_id, severity, kev, pkg_name, pkg_version, fix_state, fix_versions, attempts, created_at`
-	for _, q := range []string{
-		`INSERT INTO notify_pending(host_id, host, target_id, target, ` + cols + `)
-			SELECT host_id, host, ?4, ?5, ` + cols + fmt.Sprintf(waiting, "notify_pending") + ` AND p.target_id <> ?4`,
-		`INSERT INTO notify_chan_pending(channel_id, host_id, host, target_id, target, ` + cols + `, next_at)
-			SELECT channel_id, host_id, host, ?4, ?5, ` + cols + `, next_at` + fmt.Sprintf(waiting, "notify_chan_pending") + `
-			AND NOT EXISTS (SELECT 1 FROM notify_chan_pending n WHERE n.target_id = ?4 AND n.vuln_id = p.vuln_id
-			  AND n.channel_id = p.channel_id AND n.pkg_name = p.pkg_name AND n.resolved_at = '')`,
-	} {
-		if _, err := tx.ExecContext(ctx, q, string(sources), scanID, prevScan, targetID, target); err != nil {
-			return err
-		}
-	}
-	_, err = tx.ExecContext(ctx, `DELETE FROM notify_chan_pending WHERE id IN (SELECT p.id`+
-		fmt.Sprintf(waiting, "notify_chan_pending")+` AND p.resolved_at <> '')`, string(sources), scanID, prevScan)
-	return err
+	return known, rows.Err()
 }
 
 // linkContainerImagesTx links running containers to a scanned target: the
