@@ -38,14 +38,18 @@ func TestLifecycleInAnyOrder(t *testing.T) {
 			u := newImageUploads(t)
 			l := &lifecycle{t: t, q: u.q, st: u.st, u: u, r: rand.New(rand.NewPCG(seed, 0)), hosts: map[string]*lifeHost{}}
 			l.receiver()
-			for range 80 {
-				l.step()
+			for i := range 81 {
+				if i < 80 {
+					l.step()
+				} else { // whatever still waits
+					l.down = false
+					l.flush()
+				}
 				l.check()
 				if t.Failed() {
 					t.Fatalf("after:\n%s", strings.Join(l.log, "\n"))
 				}
 			}
-			l.lastFlush()
 		})
 	}
 }
@@ -61,6 +65,10 @@ const (
 
 // Every image has one finding of its own, so that an alert tells its image.
 var lifeImages = []string{olderImage, newerImage, "/", "alpine:3.20", "nginx:1.27"}
+
+// lifeTargets has the images an agent can upload under each name. The tag is
+// mostly still at the older one, until a step moves it.
+var lifeTargets = map[string][]string{"/": {"/"}, "app": {olderImage, olderImage, newerImage}, olderTarget: {olderImage}}
 
 type lifeHost struct {
 	note, decision string
@@ -117,15 +125,18 @@ func (l *lifecycle) step() {
 	l.n++
 	nas := fmt.Sprint("nas", l.nas)
 	agentHost := pick(l.r, []string{"vm1", nas})
-	target := pick(l.r, []string{"/", "app", olderTarget})
+	target := pick(l.r, slices.Sorted(maps.Keys(lifeTargets)))
 	var names []string
 	for _, n := range slices.Sorted(maps.Keys(l.hosts)) {
 		names = append(names, n)
 	}
-	switch op := l.r.IntN(24); {
-	case op < 6:
-		l.upload(agentHost, target)
-	case op < 12 && len(l.pending) > 0:
+	switch op := l.r.IntN(32); {
+	case op < 3:
+		l.upload(agentHost, target, pick(l.r, lifeTargets[target]))
+	case op < 5: // the tag moved, and one container still runs the older image
+		l.upload(agentHost, "app", newerImage)
+		l.upload(agentHost, olderTarget, olderImage)
+	case op < 16 && len(l.pending) > 0: // more often than uploads, to keep up
 		i := l.r.IntN(len(l.pending)) // in any order, as with several workers and retries
 		u := l.pending[i]
 		l.pending = slices.Delete(l.pending, i, i+1)
@@ -135,24 +146,22 @@ func (l *lifecycle) step() {
 			return
 		}
 		l.match(u)
-	case op < 14:
+	case op < 18:
 		l.finishRun(agentHost, target)
-	case op == 14:
+	case op == 18:
 		l.addImage(nas, pick(l.r, []string{"alpine:3.20", "nginx:1.27"}))
-	case op == 15 || op == 16:
+	case op == 19 || op == 20:
 		l.removeImage(nas)
-	case op == 17 && len(names) > 0:
+	case op == 21 && len(names) > 0:
 		l.edit(pick(l.r, names))
-	case op == 18 && len(names) > 0:
+	case op == 22 && len(names) > 0:
 		l.delete(pick(l.r, names))
-	case op == 19:
+	case op == 23:
 		l.did("clean up")
 		_, err := l.st.PruneRetiredFindings(l.t.Context(), 30)
 		l.must(err)
-	case op == 20:
-		l.down = !l.down
-		l.did("the receiver of alerts is down: %v", l.down)
-	case op > 20:
+	case op >= 24:
+		l.down = l.r.IntN(4) > 0 // mostly, so that alerts wait while images change their names
 		l.flush()
 	}
 }
@@ -225,28 +234,22 @@ func (l *lifecycle) finds(image string) {
 	l.u.finds(id, []json.RawMessage{l.finding(slices.Index(lifeImages, image)).match})
 }
 
+// flush sends the alerts. When they arrive, none may be missing: everything a
+// host shows has alerted.
 func (l *lifecycle) flush() {
 	l.t.Helper()
 	l.did("alerts are sent, receiver down: %v", l.down)
 	l.must(l.st.WakePendingAlerts(l.t.Context(), notify.EnvChannel)) // the pause is over
 	l.must((&notifyFlushWorker{q: l.q}).Work(l.t.Context(), &river.Job[NotifyFlushArgs]{}))
-}
-
-// lastFlush checks that no alert was lost: what a host shows has alerted.
-func (l *lifecycle) lastFlush() {
-	l.t.Helper()
-	l.down = false
-	l.flush()
-	l.check()
+	if l.down {
+		return
+	}
 	for name, h := range l.hosts {
 		for tg := range h.live {
 			if n := h.alerts[h.shows[tg]]; n != 1 {
 				l.t.Errorf("%s: %d alerts for %s, which %s shows, want 1", name, n, h.shows[tg], tg)
 			}
 		}
-	}
-	if l.t.Failed() {
-		l.t.Fatalf("after:\n%s", strings.Join(l.log, "\n"))
 	}
 }
 
@@ -277,20 +280,13 @@ func (l *lifecycle) startRun(name string) *lifeHost {
 	return h
 }
 
-func (l *lifecycle) upload(name, target string) {
+func (l *lifecycle) upload(name, target, image string) {
 	h := l.startRun(name)
 	if h == nil {
 		return
 	}
-	sbom := fmt.Sprintf(`{"artifacts":[],"n":%d}`, l.n)
+	sbom := fmt.Sprintf(`{"artifacts":[],"n":"%d %s"}`, l.n, image)
 	job := uploads{l.t, l.q, l.st}.submitTo(name, target, fmt.Sprint("r", l.n), sbom)
-	image := target
-	switch target {
-	case olderTarget:
-		image = olderImage
-	case "app": // the tag moves between the two
-		image = pick(l.r, []string{olderImage, newerImage})
-	}
 	l.did("%s uploads %s with image %s: %d", name, target, image, job.ID)
 	l.pending = append(l.pending, lifeUpload{job, h, image})
 }
