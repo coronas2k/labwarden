@@ -145,6 +145,19 @@ func (r *Report) TargetName() string {
 	return r.Source.Type
 }
 
+// ImageID is Syft's ID of the scanned image: the same one whether Syft read it
+// by tag or from an export. It is not always the ID that Docker shows. It is
+// empty for anything but an image.
+func (r *Report) ImageID() string {
+	var img struct {
+		ImageID string `json:"imageID"`
+	}
+	if r.Source.Type != "image" || json.Unmarshal(r.Source.Target, &img) != nil || len(img.ImageID) > 128 {
+		return ""
+	}
+	return img.ImageID
+}
+
 // TargetType maps the Grype source type onto LabWarden target types.
 func (r *Report) TargetType() string {
 	switch r.Source.Type {

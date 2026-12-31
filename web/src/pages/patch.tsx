@@ -230,7 +230,7 @@ function chosenView({ fixes, hostById, imageByKey, left, maybe, total, still, on
           <Button variant="outline" onClick={onClear}>Untick all</Button>
         </div>
         <div className="mt-5 space-y-4">
-          {book.map((b) => <Commands key={b.host.id} lines={b.lines} note={b.host.notes || undefined} title={<><Link to={`/hosts/${b.host.id}`} className="font-semibold hover:underline">{b.host.name}</Link> <span className="font-normal text-muted-foreground">{b.host.ip}</span></>} />)}
+          {book.map((b) => <Commands key={b.host.id} lines={b.lines} note={b.host.notes ? <span className="whitespace-pre-line">{b.host.notes}</span> : undefined} title={<><Link to={`/hosts/${b.host.id}`} className="font-semibold hover:underline">{b.host.name}</Link> <span className="font-normal text-muted-foreground">{b.host.ip}</span></>} />)}
         </div>
       </>
     ),

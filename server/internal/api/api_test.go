@@ -561,6 +561,106 @@ func firstVulnID(t *testing.T, c *http.Client, ts *httptest.Server) string {
 	return vulns.Items[0].ID
 }
 
+// A reason and a host note come from text areas: their line breaks are kept,
+// other control characters are not.
+func TestNotesKeepLineBreaks(t *testing.T) {
+	ts, st := newTestServer(t)
+	ingestFixture(t, st, "h1", "/")
+	c := login(t, ts, testPassword)
+	vid := firstVulnID(t, c, ts)
+	const typed, want = "  one\r\ntwo\rthree\n\n\tfour\x00\x1b\x7f \n", "one\ntwo\nthree\n\n\tfour"
+
+	triageNote := func() string {
+		t.Helper()
+		var detail struct {
+			Rules []struct {
+				Note string `json:"note"`
+			} `json:"triage_rules"`
+		}
+		if code := getJSON(t, c, ts.URL+"/api/v1/vulnerabilities/"+vid, &detail); code != http.StatusOK || len(detail.Rules) != 1 {
+			t.Fatalf("vuln detail: status %d %+v", code, detail)
+		}
+		return detail.Rules[0].Note
+	}
+	if code, _ := putTriage(t, c, ts.URL+"/api/v1/vulnerabilities/"+vid+"/triage",
+		map[string]any{"status": "ignored", "note": typed}); code != http.StatusOK {
+		t.Fatalf("triage: status %d", code)
+	}
+	if got := triageNote(); got != want {
+		t.Errorf("decision reason = %q, want %q", got, want)
+	}
+
+	body, _ := json.Marshal(map[string]any{"vuln_ids": []string{vid}, "status": "ignored", "note": "bulk " + typed})
+	if code := doJSON(t, c, http.MethodPost, ts.URL+"/api/v1/triage", string(body), nil); code != http.StatusOK {
+		t.Fatalf("bulk triage: status %d", code)
+	}
+	if got := triageNote(); got != "bulk   "+want {
+		t.Errorf("bulk decision reason = %q, want %q", got, "bulk   "+want)
+	}
+
+	body, _ = json.Marshal(map[string]any{"notes": typed, "group": "pr\nod"})
+	if code := doJSON(t, c, http.MethodPatch, ts.URL+"/api/v1/hosts/1", string(body), nil); code != http.StatusOK {
+		t.Fatalf("host notes: status %d", code)
+	}
+	var detail struct {
+		Host store.HostRow `json:"host"`
+	}
+	if code := getJSON(t, c, ts.URL+"/api/v1/hosts/1", &detail); code != http.StatusOK || detail.Host.Notes != want || detail.Host.Group != "prod" {
+		t.Errorf("host: status %d notes %q (want %q), group %q (want prod)", code, detail.Host.Notes, want, detail.Host.Group)
+	}
+}
+
+// A note over 2,000 characters is refused, never cut. Characters count, not
+// bytes, so Arabic gets as many as English.
+func TestLongNotesAreRefused(t *testing.T) {
+	ts, st := newTestServer(t)
+	ingestFixture(t, st, "h1", "/")
+	c := login(t, ts, testPassword)
+	vid := firstVulnID(t, c, ts)
+	fits := strings.Repeat("س", 2000)
+	stored := func() (reason, notes string) {
+		t.Helper()
+		var v struct {
+			Rules []struct {
+				Note string `json:"note"`
+			} `json:"triage_rules"`
+		}
+		var h struct {
+			Host store.HostRow `json:"host"`
+		}
+		getJSON(t, c, ts.URL+"/api/v1/vulnerabilities/"+vid, &v)
+		getJSON(t, c, ts.URL+"/api/v1/hosts/1", &h)
+		if len(v.Rules) != 1 {
+			t.Fatalf("rules = %+v, want 1", v.Rules)
+		}
+		return v.Rules[0].Note, h.Host.Notes
+	}
+	for _, tc := range []struct {
+		name, method, path, field string
+		body                      map[string]any
+	}{
+		{"decision", http.MethodPut, "/api/v1/vulnerabilities/" + vid + "/triage", "note", map[string]any{"status": "ignored"}},
+		{"bulk decision", http.MethodPost, "/api/v1/triage", "note", map[string]any{"status": "ignored", "vuln_ids": []string{vid}}},
+		{"host", http.MethodPatch, "/api/v1/hosts/1", "notes", map[string]any{}},
+	} {
+		send := func(text string) int {
+			tc.body[tc.field] = text
+			raw, _ := json.Marshal(tc.body)
+			return doJSON(t, c, tc.method, ts.URL+tc.path, string(raw), nil)
+		}
+		if code := send(fits); code != http.StatusOK {
+			t.Errorf("%s, 2000 characters: status %d", tc.name, code)
+		}
+		if code := send("x" + fits); code != http.StatusBadRequest {
+			t.Errorf("%s, 2001 characters: status %d, want 400", tc.name, code)
+		}
+		reason, notes := stored()
+		if reason != fits || (tc.field == "notes" && notes != fits) {
+			t.Errorf("%s: stored %d and %d bytes, want the text that fits", tc.name, len(reason), len(notes))
+		}
+	}
+}
+
 func TestTriageScopesAndBulkAPI(t *testing.T) {
 	ts, st := newTestServer(t)
 	ingestFixture(t, st, "h1", "/")

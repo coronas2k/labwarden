@@ -525,13 +525,37 @@ LABWARDEN_DOCKER_URL='' LABWARDEN_DOCKER_SOCK=''
 check "engines: Syft reaches the current socket" 0 test "$(use_engine - root /run/podman/podman.sock && echo "$DOCKER_HOST")" = unix:///run/podman/podman.sock
 
 # Names the dashboard can link: the whole reference, and always the label.
-eval "$(sed -n '/^image_target()/,/^}/p' agent/labwarden-agent.sh)"
+eval "$(sed -n '/^image_target()/,/^}/p; /^short_id()/p; /^image_targets()/,/^}/p' agent/labwarden-agent.sh)"
 long=$(awk 'BEGIN { for (i = 0; i < 456; i++) printf "a" }')
 check "image_target keeps a long reference whole" 0 test "$(ENGINE_LABEL=alice image_target sha256:1 "$long")" = "$long (alice)"
 check "image_target keeps the label within 512 bytes" 0 test "$(ENGINE_LABEL=alice image_target sha256:1 "$long$long" | tail -c 10)" = "aa (alice)"
 check "image_target cuts at 512 bytes" 0 test "$(ENGINE_LABEL=alice image_target sha256:1 "$long$long" | wc -c)" -eq 512
 check "image_target never names a user's image like a scan path" 0 test "$(ENGINE_LABEL='' image_target sha256:0123456789abcdef /)" = 0123456789ab
 check "image_target names an untagged image by its ID" 0 test "$(ENGINE_LABEL='' image_target sha256:0123456789abcdef sha256:0123456789abcdef)" = 0123456789ab
+check "image_target keeps the image ID and the label within 512 bytes" 0 test "$(ENGINE_LABEL=alice image_target sha256:1 "$long$long" @0123456789ab | tail -c 23)" = "aa@0123456789ab (alice)"
+check "image_target cuts at 512 bytes with an image ID too" 0 test "$(ENGINE_LABEL=alice image_target sha256:1 "$long$long" @0123456789ab | wc -c)" -eq 512
+
+# Images that share a reference: only the one the tag points to keeps the name.
+WORK=$(mktemp -d)
+image_id_of() { [ "$TAG" != fails ] && { [ -z "$TAG" ] || echo "$TAG"; }; }
+running() { printf '%s\n' "$@" >"$WORK/images.raw" && sort -u -k1,1 "$WORK/images.raw" >"$WORK/images.txt"; }
+running 'sha256:aaaaaaaaaaaa1 c1 app:1' 'sha256:bbbbbbbbbbbb1 c2 app:1' 'sha256:cccccccccccc1 c3 my db:2'
+names() { image_targets && tr '\n' ';' <"$WORK/names.txt"; }
+check "image_targets: the older image gets its ID" 0 test "$(ENGINE_LABEL='' TAG=sha256:bbbbbbbbbbbb1 names)" = "app:1@aaaaaaaaaaaa;app:1;my db:2;"
+check "image_targets: so it does on a user's engine" 0 test "$(ENGINE_LABEL=alice TAG=sha256:bbbbbbbbbbbb1 names)" = "app:1@aaaaaaaaaaaa (alice);app:1 (alice);my db:2 (alice);"
+check "image_targets: both do when the tag points to neither" 0 test "$(ENGINE_LABEL='' TAG=sha256:dddddddddddd1 names)" = "app:1@aaaaaaaaaaaa;app:1@bbbbbbbbbbbb;my db:2;"
+check "image_targets: and when the tag is gone" 0 test "$(ENGINE_LABEL='' TAG='' names)" = "app:1@aaaaaaaaaaaa;app:1@bbbbbbbbbbbb;my db:2;"
+check "image_targets: neither has a name when the engine does not say where the tag points" 0 test "$(ENGINE_LABEL='' TAG=fails names)" = ";;my db:2;"
+# The older image also runs under a tag of its own, listed first or last.
+for order in 'c0 app:stable' 'c9 app:stable'; do
+	running "sha256:aaaaaaaaaaaa1 $order" 'sha256:aaaaaaaaaaaa1 c1 app:1' 'sha256:bbbbbbbbbbbb1 c2 app:1'
+	check "image_targets: the older image gets its ID with another tag too ($order)" 0 test "$(ENGINE_LABEL='' TAG=sha256:bbbbbbbbbbbb1 names)" = "app:1@aaaaaaaaaaaa;app:1;"
+done
+running 'sha256:aaaaaaaaaaaa1 c1 app:1' 'sha256:aaaaaaaaaaaa1 c2 app:1'
+check "image_targets: two containers of one image share no name" 0 test "$(ENGINE_LABEL='' TAG=fails names)" = "app:1;"
+running 'sha256:bbbbbbbbbbbb1 c2 app:1' 'sha256:cccccccccccc1 c3 my db:2'
+check "image_targets: an image alone under its name keeps it, wherever the tag points" 0 test "$(ENGINE_LABEL='' TAG=sha256:dddddddddddd1 names)" = "app:1;my db:2;"
+rm -rf "$WORK"
 
 # A user's engine must not get Syft to talk to it: only an export is scanned.
 eval "$(sed -n '/^scan_image()/,/^}/p' agent/labwarden-agent.sh)"
@@ -1111,7 +1135,8 @@ case "$1 $2" in
 	eval "n=\${$#}"
 	id=$(awk -v n="$n" '$3 == n || $2 == n {print $2; exit}' "$STUB/containers")
 	[ "$n" != redis:7 ] || [ ! -e "$STUB/moved" ] || id=$(cat "$STUB/moved")
-	kept "$id" || exit 1
+	[ ! -e "$STUB/no-lookup" ] || [ "$n" != redis:7 ] || { echo "Cannot connect to the Docker daemon" >&2 && exit 1; }
+	kept "$id" || { echo "Error response from daemon: No such image: $n" >&2 && exit 1; }
 	case "$4" in *RepoDigests*) echo '"repo_digests":[],"created":""' ;; *) echo "$id" ;; esac ;;
 "save -o") kept "$4" && echo "$4" >"$3" ;;
 "export -o") tar -cf "$3" -C "$STUB/rootfs" etc ;;
@@ -1147,7 +1172,8 @@ while [ $# -gt 0 ]; do
 	shift
 done
 case "$url" in
-*/ingest/enroll) printf '{"credential":"vxa_new"}' >"$out" && printf 201 && exit 0 ;;
+*/ingest/enroll) [ ! -e "$STUB/refuse" ] || { printf '{"error":"name in use"}' >"$out" && printf 409 && exit 0; }
+	printf '{"credential":"vxa_new"}' >"$out" && printf 201 && exit 0 ;;
 */ingest/sboms) [ ! -e "$STUB/old" ] || exit 22 ;; # a dashboard without this answer
 */ingest/sbom*)
 	[ -e "$STUB/fail-once" ] && rm "$STUB/fail-once" && { [ -n "$w" ] && printf 503; exit 22; }
@@ -1177,6 +1203,12 @@ held_line() { echo "$(printf '{"image":"%s"}\n' "$2" | sha256sum | cut -d' ' -f1
 holds() { grep -qxF "$(held_line "$1" "$2")" "$STUB/dashboard.held"; } # holds <target> <what its SBOM was made of>
 running() { printf '%s\n' "$@" >"$STUB/containers"; }
 all="docker:nginx:latest docker:redis:7 "
+
+running
+: >"$STUB/refuse"
+agent_run LABWARDEN_HOST=other LABWARDEN_STATE="$STUB/refused"
+check "enroll: a refusal shows the dashboard's reason" 0 grep -q "enrollment refused: .*name in use" "$STUB/out"
+rm -r "$STUB/refuse" "$STUB/refused"
 
 running 'c1 sha256:i1 nginx:1' 'c2 sha256:i2 redis:7'
 agent_run
@@ -1268,31 +1300,42 @@ agent_run
 check "cache: an older upload that was matched last is replaced" 0 cataloged "docker:redis:7 "
 check "cache: by the running image's" 0 holds redis:7 sha256:i7
 
-# A rolling update: two running images under one name, which the dashboard
-# keeps one SBOM for. The one whose tag moved is scanned from an export.
+# A rolling update: two running images under one reference. The one whose tag
+# moved is scanned from an export, under a name with its image ID.
 running 'c1 sha256:i1 nginx:latest' 'c2 sha256:i7 redis:7' 'c3 sha256:i8 redis:7'
-redis_both() { [ "$(grep -c . "$STUB/cataloged")" = 2 ] && grep -qx docker:redis:7 "$STUB/cataloged" && grep -q "^$1:" "$STUB/cataloged"; }
 agent_run
-check "cache: two running images under one name are both cataloged" 0 redis_both docker-archive
+check "cache: of two images under one reference, only the added one is cataloged" 0 grep -q '^docker-archive:' "$STUB/cataloged"
+check "cache: and no other" 0 test "$(wc -l <"$STUB/cataloged")" -eq 1
+check "cache: the image the tag points to keeps the plain name" 0 holds redis:7 sha256:i7
+check "cache: the other one is held under its ID" 0 holds redis:7@i8 sha256:i8
 agent_run
-check "cache: images that share a name are cataloged on every run" 0 redis_both docker-archive
+check "cache: then both are unchanged" 0 cataloged ""
+: >"$STUB/no-lookup"
+agent_run
+check "cache: a failed tag lookup fails the run" 0 grep -q 'could not look up which image redis:7 points to' "$STUB/out"
+check "cache: and catalogs neither image" 0 cataloged ""
+check "cache: and retires none" 0 eval 'holds redis:7 sha256:i7 && holds redis:7@i8 sha256:i8'
+rm "$STUB/no-lookup"
+agent_run
 running 'c1 sha256:i1 nginx:latest' 'c2 sha256:i7 redis:7'
 agent_run
-check "cache: the image left under a shared name is cataloged when the other's SBOM is held" 0 cataloged "docker:redis:7 "
-check "cache: and is held then" 0 holds redis:7 sha256:i7
+check "cache: the image left is not cataloged again" 0 cataloged ""
+check "cache: the target of the other one is retired" 1 holds redis:7@i8 sha256:i8
 
 # Without its image, the container's own files are scanned, and those change
 # under the same image ID.
 mkdir -p "$STUB/rootfs/etc" && echo ID=test >"$STUB/rootfs/etc/os-release"
 echo sha256:i8 >"$STUB/gone"
 running 'c1 sha256:i1 nginx:latest' 'c2 sha256:i7 redis:7' 'c3 sha256:i8 redis:7'
+one_dir() { [ "$(wc -l <"$STUB/cataloged")" -eq 1 ] && grep -q '^dir:' "$STUB/cataloged"; }
 agent_run
-check "cache: of two images under one name, the deleted one is read from the container" 0 redis_both dir
-check "cache: its files are held" 0 holds redis:7 files
+check "cache: of two images under one reference, the deleted one is read from the container" 0 one_dir
+check "cache: its files are held under its ID" 0 holds redis:7@i8 files
+check "cache: the other image is still held" 0 holds redis:7 sha256:i7
+agent_run
+check "cache: and are cataloged on every run" 0 one_dir
 running 'c1 sha256:i1 nginx:latest' 'c2 sha256:i7 redis:7'
 agent_run
-check "cache: the image left is not taken for them" 0 cataloged "docker:redis:7 "
-check "cache: and replaces them" 0 holds redis:7 sha256:i7
 printf 'sha256:i1\nsha256:i7\n' >"$STUB/gone" # both are held
 from_container() { [ "$(grep -c '^dir:' "$STUB/cataloged")" = 2 ] && [ "$(grep -c . "$STUB/cataloged")" = 2 ]; }
 agent_run

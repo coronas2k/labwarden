@@ -1,5 +1,5 @@
-import { describe, expect, it } from "vitest"
-import { ago, agoShort, epss, num, pct, plural, span, until } from "@/lib/format"
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
+import { ago, agoShort, daysFromNow, endOfDay, epss, localDay, num, pct, plural, span, until } from "@/lib/format"
 
 describe("format helpers", () => {
   it("formats numbers, plurals, percents, and EPSS scores", () => {
@@ -26,5 +26,34 @@ describe("format helpers", () => {
     expect(span(86_400)).toBe("1 day")
     expect(span(21_600)).toBe("6 hours")
     expect(span(900)).toBe("15 minutes")
+  })
+})
+
+// Where the clocks change around midnight, 23:00 to 24:00 is skipped or repeated.
+describe.each([
+  ["America/Nuuk", "2027-03-27", "2027-03-28T00:59:59Z", "skipped"],
+  ["Africa/Cairo", "2027-10-28", "2027-10-28T21:59:59Z", "repeated"],
+  ["Asia/Beirut", "2027-10-30", "2027-10-30T21:59:59Z", "repeated"],
+  ["Asia/Riyadh", "2027-03-27", "2027-03-27T20:59:59Z", "as always"],
+])("the last hour of the day in %s on %s", (zone, day, end) => {
+  const before = process.env.TZ
+  beforeEach(() => {
+    process.env.TZ = zone
+  })
+  afterEach(() => {
+    vi.useRealTimers()
+    if (before === undefined) delete process.env.TZ
+    else process.env.TZ = before
+  })
+
+  it("ends with the day", () => {
+    expect(endOfDay(day)).toBe(end)
+    expect(localDay(end)).toBe(day)
+  })
+
+  it("is a week after the same hour a week before", () => {
+    const [y, m, d] = day.split("-").map(Number)
+    vi.useFakeTimers({ now: new Date(y, m - 1, d - 7, 23, 30) })
+    expect(daysFromNow(7)).toBe(day)
   })
 })

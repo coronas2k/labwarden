@@ -64,6 +64,10 @@ func TestRecordUnchanged(t *testing.T) {
 	if n := first.Findings; current != n || kept != n || previous != n {
 		t.Errorf("current %d, first_seen kept %d, previous %d; want %d each", current, kept, previous, n)
 	}
+	var images int // the new scan is of the same image
+	if err := s.r.QueryRowContext(ctx, `SELECT COUNT(*) FROM scans WHERE image_id = ? AND image_id <> ''`, rep.ImageID()).Scan(&images); err != nil || images != 2 {
+		t.Errorf("%d scans know their image (%v), want 2", images, err)
+	}
 	d, err := s.ScanDiff(ctx, res.ScanID)
 	if err != nil {
 		t.Fatal(err)

@@ -41,18 +41,26 @@ type IngestMeta struct {
 	// in the same write transaction as the scan and findings.
 	SBOMSHA  string `json:"-"`
 	SBOMSize int64  `json:"-"`
+	// HostSince is the first_seen of the host this scan was made for. A host
+	// deleted since does not come back, and one created again under the name
+	// does not get the old one's scan. Empty: the host was not known.
+	HostSince string `json:"-"`
+	// Outdated reports whether something newer took this scan's place while it
+	// waited or ran. It is asked inside the write transaction, so that no
+	// newer result can be written between the answer and this one.
+	Outdated func(context.Context) (bool, error) `json:"-"`
 }
 
 type IngestResult struct {
-	HostID     int64  `json:"host_id"`
-	TargetID   int64  `json:"target_id"`
-	ScanID     int64  `json:"scan_id"`
-	Target     string `json:"target"`
-	Findings   int    `json:"findings"`
-	New        int    `json:"new"`
-	Fixed      int    `json:"fixed"`
-	Superseded        bool `json:"-"`
-	NeedsPackageIndex bool `json:"-"`
+	HostID            int64  `json:"host_id"`
+	TargetID          int64  `json:"target_id"`
+	ScanID            int64  `json:"scan_id"`
+	Target            string `json:"target"`
+	Findings          int    `json:"findings"`
+	New               int    `json:"new"`
+	Fixed             int    `json:"fixed"`
+	Superseded        bool   `json:"-"`
+	NeedsPackageIndex bool   `json:"-"`
 	// NewFindings lists findings absent from the previous scan of the target
 	// (every finding on a first scan). Used for notifications.
 	NewFindings []NewFinding `json:"-"`
@@ -115,11 +123,23 @@ func (s *Store) IngestReport(ctx context.Context, m IngestMeta, rep *grype.Repor
 		}
 	}
 
+	if outdated, err := outdatedTx(ctx, tx, m); err != nil {
+		return nil, fmt.Errorf("check for a newer scan: %w", err)
+	} else if outdated {
+		return &IngestResult{Target: targetName, Superseded: true}, nil
+	}
+
 	hostID, err := upsertHost(ctx, tx, m, ts)
 	if err != nil {
 		return nil, fmt.Errorf("upsert host: %w", err)
 	}
 
+	imageID := rep.ImageID()
+	var returned bool // the target was retired until now
+	if err := tx.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM targets WHERE host_id = ? AND name = ? AND retired_at IS NOT NULL)`,
+		hostID, targetName).Scan(&returned); err != nil {
+		return nil, fmt.Errorf("look up target: %w", err)
+	}
 	var targetID int64
 	var prevScan sql.NullInt64
 	var isLive bool
@@ -136,9 +156,6 @@ func (s *Store) IngestReport(ctx context.Context, m IngestMeta, rep *grype.Repor
 	}
 
 	// Carry first_seen forward and compute new/fixed against the previous scan.
-	type findingKey struct {
-		vulnID, pkgName, pkgType, location string
-	}
 	prev := make(map[findingKey]string, len(findings))
 	if prevScan.Valid {
 		rows, err := tx.QueryContext(ctx, `SELECT vuln_id, pkg_name, pkg_type, location, first_seen FROM findings WHERE scan_id=?`, prevScan.Int64)
@@ -159,6 +176,16 @@ func (s *Store) IngestReport(ctx context.Context, m IngestMeta, rep *grype.Repor
 			return nil, err
 		}
 		rows.Close()
+	}
+
+	known, err := s.knownFindings(ctx, tx, hostID, targetName, imageID, prevScan, returned, m.Kind)
+	if err != nil {
+		return nil, fmt.Errorf("look up known findings: %w", err)
+	}
+	for k, fs := range prev {
+		if was, ok := known[k]; !ok || fs < was {
+			known[k] = fs
+		}
 	}
 
 	type dedupVal struct {
@@ -183,7 +210,7 @@ func (s *Store) IngestReport(ctx context.Context, m IngestMeta, rep *grype.Repor
 		}
 		v.fixable = v.fixable || fixed
 		current[k] = v
-		if _, ok := prev[k]; !ok {
+		if _, ok := known[k]; !ok {
 			if prevScan.Valid {
 				newCount++
 			}
@@ -218,12 +245,12 @@ func (s *Store) IngestReport(ctx context.Context, m IngestMeta, rep *grype.Repor
 	err = tx.QueryRowContext(ctx, `
 		INSERT INTO scans(target_id, host_id, source, run_id, grype_version, db_built, scanned_at, received_at, duration_ms,
 		  critical, high, medium, low, negligible, unknown, total, fixable, new_count, fixed_count,
-		  dedup_critical, dedup_high, dedup_medium, dedup_low, dedup_negligible, dedup_unknown, dedup_total, dedup_fixable, dedup_vulns)
-		VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) RETURNING id`,
+		  dedup_critical, dedup_high, dedup_medium, dedup_low, dedup_negligible, dedup_unknown, dedup_total, dedup_fixable, dedup_vulns, image_id)
+		VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) RETURNING id`,
 		targetID, hostID, m.Source, m.RunID, rep.Descriptor.Version, rep.DBBuilt(), scannedAt, ts, m.DurationMS,
 		counts["Critical"], counts["High"], counts["Medium"], counts["Low"], counts["Negligible"], counts["Unknown"],
 		len(findings), fixable, newCount, fixedCount,
-		dedup.Critical, dedup.High, dedup.Medium, dedup.Low, dedup.Negligible, dedup.Unknown, dedup.Total, dedup.Fixable, len(dedupVulns)).Scan(&scanID)
+		dedup.Critical, dedup.High, dedup.Medium, dedup.Low, dedup.Negligible, dedup.Unknown, dedup.Total, dedup.Fixable, len(dedupVulns), imageID).Scan(&scanID)
 	if err != nil {
 		return nil, fmt.Errorf("insert scan: %w", err)
 	}
@@ -267,7 +294,7 @@ func (s *Store) IngestReport(ctx context.Context, m IngestMeta, rep *grype.Repor
 	defer fstmt.Close()
 	for _, f := range findings {
 		fs := ts
-		if p, ok := prev[findingKey{f.VulnID, f.PkgName, f.PkgType, f.Location}]; ok {
+		if p, ok := known[findingKey{f.VulnID, f.PkgName, f.PkgType, f.Location}]; ok {
 			fs = p
 		}
 		if _, err := fstmt.ExecContext(ctx, scanID, f.VulnID, f.Severity, grype.SeverityRank(f.Severity), f.PkgName, f.PkgVersion,
@@ -284,15 +311,25 @@ func (s *Store) IngestReport(ctx context.Context, m IngestMeta, rep *grype.Repor
 	if len(fresh) > 0 && s.notifyEnabled.Load() {
 		pstmt, err := tx.PrepareContext(ctx, `
 			INSERT INTO notify_pending(host_id, host, target_id, target, kind, vuln_id, severity, kev,
-			  pkg_name, pkg_version, fix_state, fix_versions, attempts, created_at)
-			VALUES (?,?,?,?,?,?,?,?,?,?,?,?,0,?)`)
+			  pkg_name, pkg_version, fix_state, fix_versions, attempts, created_at, image_id)
+			VALUES (?,?,?,?,?,?,?,?,?,?,?,?,0,?,?)`)
 		if err != nil {
 			return nil, err
 		}
 		defer pstmt.Close()
+		alertImage := imageID
+		if m.Kind == "central" { // registry images alert each on their own
+			alertImage = ""
+		}
 		for _, f := range fresh {
+			// It was gone and is back: this alert replaces one that still waits.
+			if _, err := tx.ExecContext(ctx, `DELETE FROM notify_chan_pending
+				WHERE target_id = ? AND vuln_id = ? AND pkg_name = ? AND image_id = ? AND resolved_at <> ''`,
+				targetID, f.VulnID, f.PkgName, alertImage); err != nil {
+				return nil, fmt.Errorf("replace alert: %w", err)
+			}
 			if _, err := pstmt.ExecContext(ctx, hostID, m.Host, targetID, targetName, kind, f.VulnID, f.Severity,
-				b2i(f.KEV), f.PkgName, f.PkgVersion, f.FixState, f.FixVersion, ts); err != nil {
+				b2i(f.KEV), f.PkgName, f.PkgVersion, f.FixState, f.FixVersion, ts, alertImage); err != nil {
 				return nil, fmt.Errorf("queue alert: %w", err)
 			}
 		}
@@ -329,46 +366,147 @@ func (s *Store) IngestReport(ctx context.Context, m IngestMeta, rep *grype.Repor
 	return res, nil
 }
 
+type findingKey struct {
+	vulnID, pkgName, pkgType, location string
+}
+
+// knownFindings returns what is already known about the image of an upload
+// under other names, with the oldest first_seen. An image changes its target's
+// name when its tag moves to another image and when it is alone again (see
+// splitImageTarget); its findings then keep their age and do not alert again.
+//
+// Within one engine an image has one target per run, so another target with a
+// scan of the same image had it before. That is not so for registry scans,
+// where someone added the second one. They are told by the kind of their host:
+// the server matches agents' SBOMs too, so the source is "server" for both.
+func (s *Store) knownFindings(ctx context.Context, tx *sql.Tx, hostID int64, target, imageID string, prevScan sql.NullInt64, returned bool, hostKind string) (map[findingKey]string, error) {
+	known := map[findingKey]string{}
+	if hostKind == "central" {
+		return known, nil
+	}
+	var prevImage string
+	if prevScan.Valid {
+		if err := tx.QueryRowContext(ctx, `SELECT image_id FROM scans WHERE id = ?`, prevScan.Int64).Scan(&prevImage); err != nil {
+			return nil, err
+		}
+	}
+	name, short, label := splitImageTarget(target)
+	q, args := []string{}, []any{}
+	if imageID != "" && (imageID != prevImage || returned) {
+		q = append(q, `SELECT s.id, t.name FROM scans s JOIN targets t ON t.id = s.target_id
+			WHERE s.host_id = ? AND s.image_id = ? AND s.image_id <> ''`)
+		args = append(args, hostID, imageID)
+	}
+	// Without an image ID on one side the name has to do: the scan was made
+	// before LabWarden kept the ID, or is of a container whose image was
+	// deleted. With both IDs, another image's findings are not this one's.
+	if short != "" && !prevScan.Valid {
+		q = append(q, `SELECT s.id, t.name FROM targets t JOIN scans s ON s.target_id = t.id
+			WHERE t.host_id = ? AND t.name = ? AND (s.image_id = '' OR ? = '')`)
+		args = append(args, hostID, engineTarget(name, label), imageID)
+	}
+	if len(q) == 0 {
+		return known, nil
+	}
+	rows, err := tx.QueryContext(ctx, `SELECT x.name, f.vuln_id, f.pkg_name, f.pkg_type, f.location, MIN(f.first_seen)
+		FROM (`+strings.Join(q, " UNION ")+`) x JOIN findings f ON f.scan_id = x.id GROUP BY 1, 2, 3, 4, 5`, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var from, fs string
+		var k findingKey
+		if err := rows.Scan(&from, &k.vulnID, &k.pkgName, &k.pkgType, &k.location, &fs); err != nil {
+			return nil, err
+		}
+		if _, _, l := splitImageTarget(from); l != label {
+			continue // another engine's
+		}
+		if was, ok := known[k]; !ok || fs < was {
+			known[k] = fs
+		}
+	}
+	return known, rows.Err()
+}
+
 // linkContainerImagesTx links running containers to a scanned target: the
 // agent names an image target after the container's ref (Config.Image), or the
 // 12-char image_id prefix when started from a bare ID. Sibling containers
 // sharing the scanned image_id (deduplicated to one scan by the agent) point
-// at the same target.
+// at the same target. An image that shares its ref with another one can have a
+// target of its own (see splitImageTarget), and then links only to that.
 func linkContainerImagesTx(ctx context.Context, tx *sql.Tx, hostID, targetID int64, target, targetType string) error {
-	if targetType == "filesystem" {
-		return nil
-	}
 	// "<name> (<label>)" is an image of a labelled engine: only containers named
 	// <label>/... are on it (see engineLabel), and only they link to it.
-	name, label := target, ""
-	if i := strings.LastIndex(target, " ("); i > 0 && strings.HasSuffix(target, ")") {
-		name, label = target[:i], target[i+2:len(target)-1]
+	name, short, label := splitImageTarget(target)
+	if targetType == "filesystem" && short == "" {
+		return nil
 	}
 	const sameEngine = `substr(container, 1, instr(container, '/')) = ?`
 	prefix, refLen := "", 512
 	if label != "" {
 		prefix, refLen = label+"/", maxEngineName(label)
 	}
+	if short != "" {
+		if _, err := tx.ExecContext(ctx, `UPDATE container_images SET target_id = ?, own_target = ?
+			WHERE host_id = ? AND `+sameEngine+` AND substr(replace(image_id,'sha256:',''),1,12) = ?`,
+			targetID, target, hostID, prefix, short); err != nil {
+			return fmt.Errorf("link container images: %w", err)
+		}
+		return nil
+	}
 	if _, err := tx.ExecContext(ctx, `
 		UPDATE container_images SET target_id = ?
 		WHERE host_id = ? AND `+sameEngine+` AND (
 		  substr(ref,1,?) = ? OR substr(replace(image_id,'sha256:',''),1,12) = ?
 		  OR image_id IN (SELECT image_id FROM container_images WHERE host_id = ? AND `+sameEngine+`
-		    AND (substr(ref,1,?) = ? OR substr(replace(image_id,'sha256:',''),1,12) = ?)))`,
+		    AND (substr(ref,1,?) = ? OR substr(replace(image_id,'sha256:',''),1,12) = ?)))
+		  AND own_target = ''`,
 		targetID, hostID, prefix, refLen, name, name, hostID, prefix, refLen, name, name); err != nil {
 		return fmt.Errorf("link container images: %w", err)
 	}
 	return nil
 }
 
-// pruneTargetFindingsTx keeps the findings of a target's latest two scans only
-// (current + diff base).
+// pruneTargetFindingsTx keeps the findings of a target's latest two scans
+// (current + diff base), and for a week those of the image it had before: that
+// one can still run and get its first result under a name of its own.
 func pruneTargetFindingsTx(ctx context.Context, tx *sql.Tx, targetID int64) error {
 	_, err := tx.ExecContext(ctx, `
 		DELETE FROM findings WHERE scan_id IN (
-		  SELECT id FROM scans WHERE target_id=? AND id NOT IN (SELECT id FROM scans WHERE target_id=? ORDER BY id DESC LIMIT 2))`,
-		targetID, targetID)
+		  SELECT id FROM scans WHERE target_id=? AND id NOT IN (SELECT id FROM scans WHERE target_id=? ORDER BY id DESC LIMIT 2)
+		    AND id <> COALESCE((SELECT MAX(id) FROM scans WHERE target_id=? AND received_at >= ? AND image_id <> ''
+		      AND image_id <> (SELECT image_id FROM scans WHERE target_id=? ORDER BY id DESC LIMIT 1)), 0))`,
+		targetID, targetID, targetID, stamp(time.Now().UTC().AddDate(0, 0, -7)), targetID)
 	return err
+}
+
+// outdatedTx reports whether m must not be written any more.
+func outdatedTx(ctx context.Context, tx *sql.Tx, m IngestMeta) (bool, error) {
+	if m.HostSince != "" {
+		var same bool
+		if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM hosts WHERE name=? AND first_seen=?)`,
+			m.Host, m.HostSince).Scan(&same); err != nil || !same {
+			return !same, err
+		}
+	}
+	if m.Outdated == nil {
+		return false, nil
+	}
+	return m.Outdated(ctx)
+}
+
+// HostSince returns when the host with this name was first seen, or "" when
+// there is none. Unlike its ID, which SQLite can give to another host after a
+// deletion, it tells a host from a later one with the same name.
+func (s *Store) HostSince(ctx context.Context, name string) (string, error) {
+	var since string
+	err := s.r.QueryRowContext(ctx, `SELECT first_seen FROM hosts WHERE name=?`, name).Scan(&since)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", nil
+	}
+	return since, err
 }
 
 func upsertHost(ctx context.Context, tx *sql.Tx, m IngestMeta, ts string) (int64, error) {
@@ -479,7 +617,9 @@ func (s *Store) CompleteRunWithImages(ctx context.Context, m IngestMeta, status 
 		}
 		retired, _ = res.RowsAffected()
 		if retired > 0 {
-			if err := dropRetiredFindingsTx(ctx, tx, hostID); err != nil {
+			// The findings stay for PruneRetiredFindings: a target that comes back
+			// keeps their age, and only what is really new alerts.
+			if err := releaseRetiredTargetsTx(ctx, tx, hostID); err != nil {
 				return 0, err
 			}
 		}
@@ -502,15 +642,10 @@ func (s *Store) CompleteRunWithImages(ctx context.Context, m IngestMeta, status 
 	return retired, nil
 }
 
-// dropRetiredFindingsTx deletes the findings of a host's retired targets, and
-// the links to them of containers that still run the image.
-func dropRetiredFindingsTx(ctx context.Context, tx *sql.Tx, hostID int64) error {
-	if _, err := tx.ExecContext(ctx, `DELETE FROM findings WHERE scan_id IN (
-		SELECT s.id FROM scans s JOIN targets t ON t.id = s.target_id
-		WHERE t.host_id = ? AND t.retired_at IS NOT NULL)`, hostID); err != nil {
-		return err
-	}
-	if _, err := tx.ExecContext(ctx, `UPDATE container_images SET target_id = NULL
+// releaseRetiredTargetsTx ends what still refers to a host's retired targets:
+// the links of containers that still run the image, and the package index.
+func releaseRetiredTargetsTx(ctx context.Context, tx *sql.Tx, hostID int64) error {
+	if _, err := tx.ExecContext(ctx, `UPDATE container_images SET target_id = NULL, own_target = ''
 		WHERE host_id = ? AND target_id IN (SELECT id FROM targets WHERE host_id = ? AND retired_at IS NOT NULL)`,
 		hostID, hostID); err != nil {
 		return err

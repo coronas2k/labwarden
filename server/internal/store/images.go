@@ -1,6 +1,7 @@
 package store
 
 import (
+	"cmp"
 	"context"
 	"database/sql"
 	"encoding/json"
@@ -23,6 +24,22 @@ type ContainerImage struct {
 	ImageID      string
 	RepoDigest   string
 	ImageCreated string // RFC 3339, "" = unknown
+	OwnTarget    string // its "<ref>@<image ID>" target, "" = shares no ref (see SetOwnTargets)
+}
+
+// SetOwnTargets notes which images the agent scans under a name with their ID,
+// from the names of a run, also a failed one. A container of such an image never
+// shows the result of the plain name, which is another image's.
+func SetOwnTargets(imgs []ContainerImage, names []string) {
+	own := map[string]string{} // by "<label>/<image_id prefix>"
+	for _, name := range names {
+		if _, short, label := splitImageTarget(name); short != "" {
+			own[label+"/"+short] = name
+		}
+	}
+	for i, c := range imgs {
+		imgs[i].OwnTarget = own[engineLabel(c.Container)+"/"+shortID(c.ImageID)]
+	}
 }
 
 // ReplaceHostImages makes imgs the complete list of containers running on
@@ -51,10 +68,12 @@ func replaceHostImagesTx(ctx context.Context, tx *sql.Tx, hostID int64, imgs []C
 	// The agent (agent/labwarden-agent.sh) scans one target per distinct
 	// image_id and names it after the container's Config.Image (ref), or the
 	// 12-char image_id prefix when the container was started from a bare ID.
-	// Link each container to its target so its findings show on the image.
+	// Images that share a ref get "<ref>@<image_id prefix>", except the one the
+	// tag points to. Link each container to its target so its findings show on the image.
 	// On a host with several engines (rootless Podman), containers are named
 	// <label>/<container> and only link to targets of that label.
 	targets := map[string]int64{}
+	var names []string
 	trows, err := tx.QueryContext(ctx, `SELECT name, id FROM targets WHERE host_id=? AND retired_at IS NULL`, hostID)
 	if err != nil {
 		return err
@@ -67,16 +86,24 @@ func replaceHostImagesTx(ctx context.Context, tx *sql.Tx, hostID int64, imgs []C
 			return err
 		}
 		targets[name] = id
+		names = append(names, name)
 	}
 	if err := trows.Err(); err != nil {
 		trows.Close()
 		return err
 	}
 	trows.Close()
+	live := slices.Clone(imgs)
+	SetOwnTargets(live, names)
 	targetIDs := make([]int64, len(imgs))
+	own := make([]string, len(imgs))
 	byImageID := map[string]int64{}
 	for i, c := range imgs {
 		label := engineLabel(c.Container)
+		if own[i] = cmp.Or(c.OwnTarget, live[i].OwnTarget); own[i] != "" {
+			targetIDs[i] = targets[own[i]] // none until its first result
+			continue
+		}
 		id := targets[engineTarget(c.Ref, label)]
 		if id == 0 {
 			id = targets[engineTarget(shortID(c.ImageID), label)]
@@ -87,7 +114,7 @@ func replaceHostImagesTx(ctx context.Context, tx *sql.Tx, hostID int64, imgs []C
 		}
 	}
 	for i, c := range imgs {
-		if targetIDs[i] == 0 {
+		if targetIDs[i] == 0 && own[i] == "" {
 			// The agent deduplicates scans by image_id: two containers sharing
 			// one image under different refs link to the same single target.
 			targetIDs[i] = byImageID[engineLabel(c.Container)+"/"+c.ImageID]
@@ -95,12 +122,12 @@ func replaceHostImagesTx(ctx context.Context, tx *sql.Tx, hostID int64, imgs []C
 	}
 	ts := now()
 	stmt, err := tx.PrepareContext(ctx, `
-		INSERT INTO container_images(host_id, container, ref, registry, repository, tag, pinned_digest, image_id, repo_digest, image_created, target_id, first_seen, last_seen)
-		VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)
+		INSERT INTO container_images(host_id, container, ref, registry, repository, tag, pinned_digest, image_id, repo_digest, image_created, target_id, own_target, first_seen, last_seen)
+		VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)
 		ON CONFLICT(host_id, container) DO UPDATE SET
 		  ref=excluded.ref, registry=excluded.registry, repository=excluded.repository, tag=excluded.tag,
 		  pinned_digest=excluded.pinned_digest, image_id=excluded.image_id, repo_digest=excluded.repo_digest,
-		  image_created=excluded.image_created, target_id=excluded.target_id, last_seen=excluded.last_seen,
+		  image_created=excluded.image_created, target_id=excluded.target_id, own_target=excluded.own_target, last_seen=excluded.last_seen,
 		  first_seen=CASE WHEN container_images.image_id = excluded.image_id THEN container_images.first_seen ELSE excluded.first_seen END`)
 	if err != nil {
 		return err
@@ -112,7 +139,7 @@ func replaceHostImagesTx(ctx context.Context, tx *sql.Tx, hostID int64, imgs []C
 			tid = targetIDs[i]
 		}
 		if _, err := stmt.ExecContext(ctx, hostID, c.Container, c.Ref, c.Registry, c.Repository, c.Tag, c.PinnedDigest,
-			c.ImageID, c.RepoDigest, c.ImageCreated, tid, ts, ts); err != nil {
+			c.ImageID, c.RepoDigest, c.ImageCreated, tid, own[i], ts, ts); err != nil {
 			return err
 		}
 	}
@@ -512,6 +539,21 @@ func engineTarget(name, label string) string {
 // engine: a target has at most 512 bytes, label included.
 func maxEngineName(label string) int {
 	return max(0, 512-len(label)-len(" ()"))
+}
+
+// splitImageTarget takes the name of an image target apart:
+// "<name>@<image_id prefix> (<label>)". The prefix is there only for an image
+// that shares its ref with the one the tag points to now, the label only on a
+// labelled engine.
+func splitImageTarget(target string) (name, short, label string) {
+	name = target
+	if i := strings.LastIndex(name, " ("); i > 0 && strings.HasSuffix(name, ")") {
+		name, label = name[:i], name[i+2:len(name)-1]
+	}
+	if i := len(name) - 13; i > 0 && name[i] == '@' && strings.Trim(name[i+1:], "0123456789abcdef") == "" {
+		name, short = name[:i], name[i+1:]
+	}
+	return name, short, label
 }
 
 func shortID(id string) string {

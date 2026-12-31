@@ -9,6 +9,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"sync"
 	"testing"
@@ -346,7 +347,7 @@ func TestTargetSBOMs(t *testing.T) {
 		}
 	}
 	sha, got, err := s.TargetSBOM(ctx, res.TargetID)
-	if err != nil || sha != "bbb" || got != m {
+	if err != nil || sha != "bbb" || !reflect.DeepEqual(got, m) {
 		t.Fatalf("TargetSBOM = %q %+v %v", sha, got, err)
 	}
 	if refs, _ := s.SBOMRefs(ctx); len(refs) != 1 || !refs["bbb"] {
@@ -2476,11 +2477,13 @@ func TestDeleteCentralTargetClosesFindings(t *testing.T) {
 		}
 		return c
 	}
-	scan := func(ref, host, kind string) {
+	scan := func(ref, host, kind string) *IngestResult {
 		t.Helper()
-		if _, err := st.IngestReport(ctx, IngestMeta{Host: host, Kind: kind, Target: ref, Source: "server"}, fixture(t, "alpine312.json")); err != nil {
+		res, err := st.IngestReport(ctx, IngestMeta{Host: host, Kind: kind, Target: ref, Source: "server"}, fixture(t, "alpine312.json"))
+		if err != nil {
 			t.Fatal(err)
 		}
+		return res
 	}
 	// state is "<open targets>/<targets>" of a host, or "gone".
 	state := func(host string) string {
@@ -2494,7 +2497,7 @@ func TestDeleteCentralTargetClosesFindings(t *testing.T) {
 			err = st.r.QueryRowContext(ctx, `SELECT COUNT(*) FILTER (WHERE retired_at IS NULL), COUNT(*) FROM targets WHERE host_id=?`, id).Scan(&live, &all)
 		}
 		if err == nil {
-			err = st.r.QueryRowContext(ctx, `SELECT COUNT(DISTINCT s.target_id) FROM findings f JOIN scans s ON s.id=f.scan_id JOIN targets t ON t.id=s.target_id WHERE t.host_id=?`, id).Scan(&findings)
+			err = st.r.QueryRowContext(ctx, `SELECT COUNT(DISTINCT target_id) FROM current_findings WHERE host_id=?`, id).Scan(&findings)
 		}
 		if err != nil {
 			t.Fatal(err)
@@ -2523,9 +2526,11 @@ func TestDeleteCentralTargetClosesFindings(t *testing.T) {
 
 	remove(a, "registry", "1/2")
 	remove(never, "never-scanned", "gone")
-	// Adding it again brings it back.
+	// Adding it again brings it back, and what was known does not alert again.
 	a = add("alpine:3.20", "registry")
-	scan(a.Ref, "registry", "central")
+	if res := scan(a.Ref, "registry", "central"); res.Findings == 0 || len(res.NewFindings) > 0 {
+		t.Errorf("added again: %d of %d findings alert, want none", len(res.NewFindings), res.Findings)
+	}
 	if got := state("registry"); got != "2/2" {
 		t.Errorf("added again: %s, want 2/2", got)
 	}

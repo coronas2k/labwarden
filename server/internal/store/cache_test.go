@@ -233,13 +233,94 @@ func TestIsCurrentPruneRetiredAndHostKEV(t *testing.T) {
 		t.Fatalf("ListVulns(status=all) total mismatch: fast=%d triaged=%d (%v)", vlBefore.Total, vlTriaged.Total, err)
 	}
 
-	// Retiring "nginx:1.25" prunes its findings rows.
+	// Retiring "nginx:1.25" takes its findings out of every count, but keeps them.
 	retired, err := st.CompleteRunWithImages(ctx, IngestMeta{Host: "alpha", Kind: "vm", Group: "prod", RunID: "r2"}, "ok", []string{"/"}, nil, nil)
 	if err != nil || retired != 1 {
 		t.Fatalf("CompleteRunWithImages retired = %d (%v), want 1", retired, err)
 	}
-	var retiredRows int
-	if err := st.r.QueryRowContext(ctx, `SELECT COUNT(*) FROM findings WHERE scan_id=?`, r2.ScanID).Scan(&retiredRows); err != nil || retiredRows != 0 {
-		t.Fatalf("retired target findings remaining = %d (%v), want 0", retiredRows, err)
+	var kept, current int
+	if err := st.r.QueryRowContext(ctx, `SELECT COUNT(*), SUM(is_current) FROM findings WHERE scan_id=?`, r2.ScanID).Scan(&kept, &current); err != nil || kept != r2.Findings || current != 0 {
+		t.Fatalf("retired target findings: %d kept, %d current (%v), want %d and 0", kept, current, err, r2.Findings)
+	}
+}
+
+// An image can be missing from one run, for example because its container was
+// stopped. When it is back, its findings are as old as before and do not alert
+// again. After 30 days they are gone, and count as new.
+func TestFindingsOfMissingTargetAreKept(t *testing.T) {
+	ctx := t.Context()
+	st := openTest(t)
+	st.SetNotificationsEnabled(true)
+	rep := fixture(t, "alpine312.json")
+	meta := IngestMeta{Host: "dock", Kind: "docker", Target: "web:1", Source: "agent"}
+	scan := func(rep *grype.Report) *IngestResult {
+		t.Helper()
+		res, err := st.IngestReport(ctx, meta, rep)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return res
+	}
+	exec := func(q string) {
+		t.Helper()
+		if _, err := st.w.ExecContext(ctx, q); err != nil {
+			t.Fatal(err)
+		}
+	}
+	number := func(q string) (n int) {
+		t.Helper()
+		if err := st.r.QueryRowContext(ctx, q).Scan(&n); err != nil {
+			t.Fatal(err)
+		}
+		return n
+	}
+	stop := func() {
+		t.Helper()
+		if n, err := st.CompleteRun(ctx, meta, "ok", []string{}); err != nil || n != 1 {
+			t.Fatalf("retired %d, %v; want 1", n, err)
+		}
+		if n := number(`SELECT COUNT(*) FROM current_findings`); n != 0 {
+			t.Fatalf("%d findings of a missing image count", n)
+		}
+	}
+	const old = `SELECT COUNT(*) FROM current_findings WHERE first_seen = '2026-01-01T00:00:00Z'`
+
+	// The first scan lacks one match, so that one is new later.
+	partial := *rep
+	partial.Matches = rep.Matches[1:]
+	first := scan(&partial)
+	exec(`UPDATE findings SET first_seen='2026-01-01T00:00:00Z'`)
+	exec(`DELETE FROM notify_pending`)
+
+	stop()
+	if n, err := st.PruneRetiredFindings(ctx, 30); err != nil || n != 0 {
+		t.Fatalf("pruned %d findings, %v; want none yet", n, err)
+	}
+	back := scan(rep)
+	added := back.Findings - first.Findings
+	if added < 1 || back.New != added || len(back.NewFindings) != added {
+		t.Errorf("back with %d new (%d to alert), want %d", back.New, len(back.NewFindings), added)
+	}
+	if n := number(old); n != first.Findings {
+		t.Errorf("%d findings kept their age, want %d", n, first.Findings)
+	}
+	if n := number(`SELECT COUNT(*) FROM notify_pending`); n != added {
+		t.Errorf("%d alerts queued, want %d", n, added)
+	}
+
+	stop()
+	exec(`UPDATE targets SET retired_at=strftime('%Y-%m-%dT%H:%M:%SZ','now','-31 days')`)
+	live, err := st.IngestReport(ctx, IngestMeta{Host: "dock", Kind: "docker", Target: "db:1", Source: "agent"}, withImage(*rep, "sha256:other"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n, err := st.PruneRetiredFindings(ctx, 30); err != nil || n == 0 {
+		t.Fatalf("pruned %d findings, %v", n, err)
+	}
+	if n := number(`SELECT COUNT(*) FROM findings`); n != live.Findings {
+		t.Errorf("%d findings left, want the %d of the other image", n, live.Findings)
+	}
+	if again := scan(rep); len(again.NewFindings) != again.Findings {
+		t.Errorf("%d of %d findings are new after 30 days, want all", len(again.NewFindings), again.Findings)
 	}
 }

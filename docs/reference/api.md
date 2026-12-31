@@ -121,7 +121,7 @@ curl -fsS \
 All mutating operations and sensitive reads require an admin session cookie. Requests that come from another site are refused.
 
 - **Auth:** `POST /api/v1/auth/login`, `POST /api/v1/auth/logout`, `GET /api/v1/auth/me`, `POST /api/v1/auth/logout-all`. Browsers start [single sign-on](../guides/single-sign-on.md) at `GET /api/v1/auth/oidc/start` and come back to `GET /api/v1/auth/oidc/callback`.
-- **Triage:** `PUT /api/v1/vulnerabilities/{id}/triage`, `POST /api/v1/triage` (bulk), `DELETE /api/v1/triage/{id}`
+- **Triage:** `PUT /api/v1/vulnerabilities/{id}/triage`, `POST /api/v1/triage` (bulk), `DELETE /api/v1/triage/{id}`. A `note` over 2,000 characters is refused with `400`, and so are the `notes` of a host.
 - **Hosts & SBOMs:** `PATCH /api/v1/hosts/{id}`, `DELETE /api/v1/hosts/{id}`, `DELETE /api/v1/hosts/{id}/credential`, `GET /api/v1/targets/{id}/sbom`
 - **Tokens & credentials:** `GET|POST /api/v1/tokens`, `DELETE /api/v1/tokens/{id}`, `GET /api/v1/agent-credentials`, `GET|POST /api/v1/api-tokens`, `DELETE /api/v1/api-tokens/{id}`
 - **Central scans:** `GET|POST /api/v1/central-targets`, `PATCH|DELETE /api/v1/central-targets/{id}`, `POST /api/v1/central-targets/{id}/scan`. `DELETE` also closes the image's findings. The host it is listed under stays; remove it with `DELETE /api/v1/hosts/{id}`. On a host that an agent has reported for as well (possible before v0.5.0), the findings stay until that agent's next complete run.

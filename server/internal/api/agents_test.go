@@ -314,7 +314,7 @@ func TestCentralTargetAndAgentHostNamesClash(t *testing.T) {
 		t.Fatal(err)
 	}
 	code, body := postAgent(t, ts, testToken, "/api/v1/ingest/enroll", `{"host":"registry"}`)
-	if msg, _ := body["error"].(string); code != http.StatusConflict || !strings.Contains(msg, "central scan") {
+	if msg, _ := body["error"].(string); code != http.StatusConflict || !strings.Contains(msg, "registry scan") {
 		t.Fatalf("enroll under a central target's name: status %d, body %v; want 409", code, body)
 	}
 }

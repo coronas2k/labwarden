@@ -197,7 +197,7 @@ enroll() {
 	case "$_code" in
 	201) ;;
 	401) log error "enrollment refused: the token is unknown, revoked, expired or used up; create a new one in Settings and re-run install.sh" && return 1 ;;
-	409) log error "$LABWARDEN_HOST is already enrolled; reset its agent credential on the host's page in the dashboard" && return 1 ;;
+	409) log error "enrollment refused: $(printable "$WORK/enrolled.json")" && return 1 ;;
 	*) log error "enrollment failed (HTTP ${_code:-none}); will try again on the next run" && return 1 ;;
 	esac
 	_cred=$(sed -n 's/.*"credential":"\([A-Za-z0-9_]*\)".*/\1/p' "$WORK/enrolled.json")
@@ -842,25 +842,63 @@ docker_inventory() {
 	return "$_bad"
 }
 
-# image_target <image-id> <ref>: the name of its scan. The dashboard links the
-# container <label>/<name> to "<ref> (<label>)" and cuts names at 512 bytes; the
-# label must survive that, or a user's scan would pass for root's. No image
-# reference starts with "/", but the name of a scanned directory does.
+# image_target <image-id> <ref> [<suffix>]: the name of its scan. The dashboard
+# links the container <label>/<name> to "<ref> (<label>)" and cuts names at 512
+# bytes; suffix and label must survive that, or a user's scan would pass for
+# root's. No image reference starts with "/", but the name of a scanned
+# directory does.
 image_target() {
-	_name=$2
-	case "$_name" in "" | sha256:* | /*) _name=$(printf '%.12s' "${1#sha256:}") ;; esac
-	if [ -n "$ENGINE_LABEL" ]; then
-		_max=$((509 - ${#ENGINE_LABEL}))
-		_name="$(printf "%.${_max}s" "$_name") ($ENGINE_LABEL)"
-	fi
-	printf '%s' "$_name"
+	_name=$2 _end="${3:-}${ENGINE_LABEL:+ ($ENGINE_LABEL)}"
+	case "$_name" in "" | sha256:* | /*) _name=$(short_id "$1") ;; esac
+	[ -z "$_end" ] || _name=$(printf "%.$((512 - ${#_end}))s" "$_name")
+	printf '%s%s' "$_name" "$_end"
 }
 
-image_id_of() { # image_id_of <name>: current image ID behind a tag
+short_id() { printf '%.12s' "${1#sha256:}"; }
+
+# image_targets: the name of each image in $WORK/images.txt, one per line, into
+# $WORK/names.txt. When a tag moved and only some of its containers were started
+# again, several running images share a reference. The one the tag points to now
+# keeps the plain name; the others are "<ref>@<image ID>", or the dashboard
+# would show one of them for all. $WORK/images.raw has every reference of an
+# image, images.txt only one. The name is empty when the engine does not say
+# what the tag points to: a guess could put one image's result under the other.
+image_targets() {
+	while read -r id cid ref; do
+		printf '%s %s\n' "$id" "$(image_target "$id" "$ref")"
+	done <"$WORK/images.raw" | sort -u | cut -d' ' -f2- | sort | uniq -d >"$WORK/shared.txt"
+	_last="" _tag=""
+	sort -k3 "$WORK/images.raw" | while read -r id cid ref; do
+		grep -qxF -e "$(image_target "$id" "$ref")" "$WORK/shared.txt" || continue
+		[ "$ref" = "$_last" ] || _tag=$(image_id_of "$ref") || _tag="?"
+		_last=$ref
+		case "$(short_id "$_tag")" in
+		"$(short_id "$id")") ;;
+		"?") printf '%s \n' "$id" ;;
+		*) printf '%s %s\n' "$id" "$(image_target "$id" "$ref" "@$(short_id "$id")")" ;;
+		esac
+	done >"$WORK/own.txt"
+	while read -r id cid ref; do
+		if grep -q "^$id " "$WORK/own.txt"; then
+			grep "^$id " "$WORK/own.txt" | sort | head -n 1 | cut -d' ' -f2-
+		else
+			image_target "$id" "$ref" && echo
+		fi
+	done <"$WORK/images.txt" >"$WORK/names.txt"
+}
+
+# image_id_of <name>: the current image ID behind a tag, nothing when there is
+# no such image. Fails when the engine does not say.
+image_id_of() {
 	if command -v jq >/dev/null 2>&1; then
-		docker_api "/images/$1/json" 2>/dev/null | jq -r '.Id'
+		docker_api "/images/$1/json" >"$WORK/id.json" 2>"$WORK/id.err" || {
+			grep -q 'error: 404' "$WORK/id.err"
+			return
+		}
+		jq -nr 'input | .Id // empty' "$WORK/id.json"
 	else
-		docker image inspect --format '{{.Id}}' "$1" </dev/null 2>/dev/null
+		docker image inspect --format '{{.Id}}' "$1" </dev/null 2>"$WORK/id.err" ||
+			grep -qi -e 'no such image' -e 'image not known' "$WORK/id.err"
 	fi
 }
 
@@ -927,9 +965,6 @@ unchanged() {
 	# Not a plain number (shell arithmetic would read 08 as bad octal): no cache.
 	case "$LABWARDEN_RESCAN_DAYS" in "" | 0* | *[!0-9]*) return 1 ;; esac
 	[ -f "$SCANNED" ] && [ -f "$WORK/held" ] || return 1
-	# The dashboard keeps one SBOM per name. While two running images share a
-	# name (a rolling update), catalog both, or they would take turns.
-	[ "$(grep -cxF -e "$2" "$WORK/names.txt")" -eq 1 ] || return 1
 	_now=$(date +%s)
 	# The name goes through the environment: awk -v would read its backslashes.
 	_last=$(NAME=$2 awk -v id="$1" -v v="$TOOLS/$ENGINE_TRUST" -v max="$_now" -v min=$((_now - LABWARDEN_RESCAN_DAYS * 86400)) '
@@ -1290,11 +1325,13 @@ main() {
 			_inv=$(sed -e 's/^\[//' -e 's/\]$//' "$WORK/inventory.json")
 			[ -z "$_inv" ] || images="$images${images:+,}$_inv"
 			sort -u -k1,1 "$WORK/images.raw" >"$WORK/images.txt"
-			while read -r id cid ref; do
-				image_target "$id" "$ref" && echo
-			done <"$WORK/images.txt" >"$WORK/names.txt"
-			while read -r id cid ref; do
-				name=$(image_target "$id" "$ref")
+			image_targets
+			while read -r id cid ref && IFS= read -r name <&4; do
+				if [ -z "$name" ]; then
+					event error "could not look up which image $ref points to; the image $(short_id "$id") was not scanned"
+					failed=$((failed + 1))
+					continue
+				fi
 				add_target "$name"
 				if _last=$(unchanged "$id" "$name") && image_kept "$id"; then
 					log info "$name has not changed since its last upload; not cataloged again"
@@ -1314,7 +1351,7 @@ main() {
 				else
 					failed=$((failed + 1))
 				fi
-			done <"$WORK/images.txt"
+			done <"$WORK/images.txt" 4<"$WORK/names.txt"
 		done 3<"$WORK/engines"
 		mv "$SCANNED.new" "$SCANNED"
 		if [ "$_listed" -eq 1 ]; then images="[$images]"; else images=""; fi

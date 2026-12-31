@@ -27,7 +27,7 @@ Exchanges a valid enrollment token (`vxe_…`) for a per-host credential (`vxa_�
 - **Responses:**
   - `201 Created` — returns `{"host": "<hostname>", "credential": "vxa_…"}`, which the agent stores in `/var/lib/labwarden/credential` (mode `0600`).
   - `401 Unauthorized` — missing, invalid, revoked, expired, or exhausted enrollment token.
-  - `409 Conflict` — that host name already holds an active credential. Reset it on the host's page before re-enrolling.
+  - `409 Conflict` — that host name already holds an active credential. Reset it on the host's page before re-enrolling. Also returned while a registry scan uses the name; once its last image is removed, an agent can enroll and takes over the host.
   - `429 Too Many Requests` — client IP is temporarily locked out after repeated bad enrollment attempts.
 
 If an enrolled agent later receives `401` on a credentialed ingest call (for example, after an admin clicked **Reset credential**), it attempts to re-enroll once using its configured token.
@@ -52,8 +52,8 @@ Records the start or completion of a scan run.
 | `run_id` | `string` | No | Identifier correlating run, SBOMs, and events |
 | `status` | `string` | Yes | `started`, `ok`, or `error` |
 | `message` | `string` | No | Optional human-readable summary |
-| `targets` | `string[]` | On `ok` | Complete list of target names, including unchanged images whose SBOM was not sent again. On `status="ok"`, targets absent from this list are **retired** (`[]` retires all; omitted/`null` retires none; ignored on `error`). |
-| `images` | `object[]` | Docker only | Complete list of running containers on this host (max `1000` entries; more returns `400`). Each entry has `{ container, ref, image_id, repo_digests, created }`. `container` is the container's name, or `<label>/<name>` when it runs on another engine than the host's main one, such as a user's rootless Podman. The target of such an image is named `<ref> (<label>)`. Replaces the host's stored container list and queues upstream image checks. Omit the field to keep the stored list; `[]` means nothing is running. An entry with an invalid name, reference or image ID is dropped with a warning in **Activity → Log**. |
+| `targets` | `string[]` | On `ok` | Complete list of target names, including unchanged images whose SBOM was not sent again. On `status="ok"`, targets absent from this list are **retired** (`[]` retires all; omitted/`null` retires none). On `status="error"` nothing is retired; the names only tell which `images` have a target of their own (`<ref>@<image ID>`). |
+| `images` | `object[]` | Docker only | Complete list of running containers on this host (max `1000` entries; more returns `400`). Each entry has `{ container, ref, image_id, repo_digests, created }`. `container` is the container's name, or `<label>/<name>` when it runs on another engine than the host's main one, such as a user's rootless Podman. The target of such an image is named `<ref> (<label>)`. When running images share a `ref`, the one the tag points to now keeps that name, and the target of each other one is named `<ref>@<first 12 characters of the image ID>`, followed by ` (<label>)` where there is one. Until that target has a result, its containers show none. Replaces the host's stored container list and queues upstream image checks. Omit the field to keep the stored list; `[]` means nothing is running. An entry with an invalid name, reference or image ID is dropped with a warning in **Activity → Log**. |
 | `repos` | `object` | No | What the host's package manager would install, on the final call: `{ age, packages }`. `age` is the number of seconds since the package lists were refreshed. `packages` lists every installed OS package (max `10000`; more returns `400`) as `{ name, version, candidate, origin, held, source }`: `candidate` only when a newer version is on offer, `origin` only when the distribution did not publish the package, `held` only when it is on hold, `source` (the version of the source package the candidate was built from) only when the package manager tells it. Replaces the host's stored answer; omitting it on the final call removes that answer. |
 
 - **Compatibility:** `images` requires LabWarden 0.3.0 or later, and `repos` a version after 0.7.3. An older server answers `400` to an unknown field, and the agent sends the run again without it. Upgrade the server before the agents. When a server refuses the container list for another reason, the agent reports the run as an error with that reason.
@@ -81,6 +81,7 @@ Uploads a Syft JSON SBOM for one scan target and queues asynchronous Grype match
 - **Query parameters:** `host` (required), `target`, `kind`, `group`, `os`, `arch`, `ip`, `agent_version`, `interval`, `run_id`, `duration_ms`
 - **Size limits:** Compressed body capped at `LABWARDEN_MAX_REPORT_MB` (default `256` MiB); decompressed gzip stream capped at `4 × LABWARDEN_MAX_REPORT_MB` to block decompression bombs.
 - **Idempotency:** Retrying the same `(host, target, run_id)` is deduplicated and not matched twice.
+- **Order:** When several uploads of one target are waiting, the one that arrived last wins: an older one is skipped once a newer one is being matched or was matched. An upload is also skipped when its host was deleted after it arrived.
 - **Responses:**
   - `202 Accepted` — `{"queued": true, "job_id": <id>}`
   - `413 Payload Too Large` — upload or decompressed stream exceeds configured limit

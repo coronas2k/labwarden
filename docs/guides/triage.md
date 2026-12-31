@@ -18,13 +18,13 @@ Every triage rule targets one vulnerability ID (CVE or GHSA) and applies to one 
 1. **Global** (`global`) — applies across your entire fleet.
 2. **Group** (`group`) — applies only to hosts in a specific host group (for example `lab` vs `prod`).
 3. **Host** (`host`) — applies to all targets on one host.
-4. **Target** (`target`) — applies only to one scan target (such as a single container image or filesystem path).
+4. **Target** (`target`) — applies only to one scan target (such as a single container image or filesystem path). An older image that [shares its tag](../concepts/scanning-and-sizing.md#images-that-share-a-tag) with a newer one is a target of its own.
 
 When multiple rules match a finding, the most specific active rule wins.
 
 ## Expiring exceptions
 
-When you create a rule, you can set it to expire after a number of days or on a date (`YYYY-MM-DD`, at the end of that day in UTC). After it expires:
+When you create a rule, you can set it to expire after a number of days or on a date (until 23:59 that day, in your browser's time zone). After it expires:
 
 - The rule stops suppressing the finding automatically.
 - The finding returns to active status; expired rules remain visible in the audit trail for 30 days before being pruned automatically.

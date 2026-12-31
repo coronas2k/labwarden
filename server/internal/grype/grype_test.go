@@ -25,6 +25,9 @@ func TestParseImageReport(t *testing.T) {
 	if got := rep.TargetName(); got != "alpine:3.12" {
 		t.Errorf("TargetName = %q", got)
 	}
+	if got := rep.ImageID(); got != "sha256:cc604a625da1289c5dd57f947318133161ff7f40fb03dc2a649300473b97e743" {
+		t.Errorf("ImageID = %q", got)
+	}
 	if got := rep.TargetType(); got != "image" {
 		t.Errorf("TargetType = %q", got)
 	}
@@ -67,6 +70,9 @@ func TestParseImageReport(t *testing.T) {
 
 func TestParseDirectoryReport(t *testing.T) {
 	rep := load(t, "app-dir.json")
+	if rep.ImageID() != "" {
+		t.Errorf("a directory has the image ID %q", rep.ImageID())
+	}
 	if rep.TargetType() != "filesystem" || rep.TargetName() != "/scan" {
 		t.Errorf("target = %s %s", rep.TargetType(), rep.TargetName())
 	}
