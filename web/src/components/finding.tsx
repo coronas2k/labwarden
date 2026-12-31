@@ -17,7 +17,7 @@ import { api, ApiError, type TriageRule, type TriageStatus, type VulnRow } from 
 import { absolute } from "@/lib/shell"
 import { splitList, titleOf, type Severity } from "@/lib/model"
 import { patchQuery, useChosenPatchFixes, useHosts, vulnDetailQuery, vulnLabel } from "@/lib/queries"
-import { date, daysFromNow, endOfDay, epss, localDay, num, plural } from "@/lib/format"
+import { date, daysFromNow, endOfDay, epss, localDay, noteTooLong, num, plural } from "@/lib/format"
 import { TRIAGE, useStore } from "@/lib/store"
 
 const web = (u: string) => /^https?:\/\//i.test(u)
@@ -394,6 +394,7 @@ export function DecisionForm({ vulns, onDone, suggest = "ignored", rules = [] }:
   ])).entries()]
   const known = new Set(["global", ...groups.map((g) => `group:${g}`), ...hosts.map((h) => `host:${h.id}`), ...targets.map(([id]) => `target:${id}`)])
   const others = rules.filter((r) => !known.has(keyOf(r)))
+  const long = noteTooLong(note)
   const needsReason = status === "ignored" || status === "false_positive"
   const today = localDay()
   const invalidCustom = preset === "custom" && (!day || (!rawExpiry && day < today))
@@ -435,6 +436,7 @@ export function DecisionForm({ vulns, onDone, suggest = "ignored", rules = [] }:
         e.preventDefault()
         if (!vulns.length) return
         if (needsReason && !note.trim()) { setError(true); return noteRef.current?.focus() }
+        if (long) return noteRef.current?.focus()
         if (invalidCustom) { setDayError(true); return dayRef.current?.focus() }
         save.mutate()
       }}
@@ -483,8 +485,8 @@ export function DecisionForm({ vulns, onDone, suggest = "ignored", rules = [] }:
       )}
       <div className="grid gap-1.5">
         <Label htmlFor={`${uid}-note`}>Reason</Label>
-        <Textarea ref={noteRef} id={`${uid}-note`} rows={3} maxLength={2000} placeholder="Why this is the right call" value={note} aria-invalid={error && needsReason && !note.trim()} aria-describedby={`${uid}-note-error`} onChange={(e) => { put({ note: e.target.value }); setError(false) }} />
-        <p id={`${uid}-note-error`} className="text-critical empty:hidden">{error && needsReason ? "Write a reason, so others know why this is not patched." : ""}</p>
+        <Textarea ref={noteRef} id={`${uid}-note`} rows={3} placeholder="Why this is the right call" value={note} aria-invalid={!!long || (error && needsReason && !note.trim())} aria-describedby={`${uid}-note-error`} onChange={(e) => { put({ note: e.target.value }); setError(false) }} />
+        <p id={`${uid}-note-error`} className="text-critical empty:hidden">{long || (error && needsReason ? "Write a reason, so others know why this is not patched." : "")}</p>
       </div>
       <div className="flex items-center gap-2">
         <Button type="submit" disabled={save.isPending || !vulns.length}>{save.isPending ? "Saving" : "Save decision"}</Button>

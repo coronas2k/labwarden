@@ -16,7 +16,7 @@ import { useAction, useFilters, useMedia, usePaged } from "@/hooks"
 import { api, ApiError, type EventRow, type HostRow, type ImageRow, type PatchWaitingVuln, type ScanRow } from "@/lib/api"
 import { agentOutdated, distroName, IMAGE_STATUS, imageKey, imageMajor, imageNewest, NO_FIX_REASON, useSystem } from "@/lib/model"
 import { hostDetailQuery, hostImagesQuery, imagesQuery, patchQuery, patchRunbook, useChosenPatchFixes, useHosts, useImages, usePatch, type ChosenPatchFix } from "@/lib/queries"
-import { ago, date, plural, span } from "@/lib/format"
+import { ago, date, noteTooLong, plural, span } from "@/lib/format"
 import { useStore } from "@/lib/store"
 
 const hostCounts = (h: HostRow) => ({ critical: h.critical, high: h.high, medium: h.medium, low: h.low, negligible: h.negligible, unknown: h.unknown })
@@ -249,13 +249,14 @@ function EditForm({ host: h, onDone }: { host: HostRow; onDone: () => void }) {
   const { groups } = useHosts()
   const [group, setGroup] = useState(h.group)
   const [notes, setNotes] = useState(h.notes)
+  const long = noteTooLong(notes)
   const save = useAction(() => api.patch(`/hosts/${h.id}`, { group: group.trim(), notes: notes.trim() }), "Host saved", "The host was not saved", undefined, [["hosts"], ["host", h.id]])
   return (
     <Section title="Group and notes">
       <form className="space-y-3" onSubmit={(e) => { e.preventDefault(); save.mutate(undefined, { onSuccess: onDone }) }}>
         <div className="grid gap-1.5"><Label htmlFor="h-group">Group</Label><Input id="h-group" required maxLength={64} list="h-groups" value={group} onChange={(e) => setGroup(e.target.value)} /><datalist id="h-groups">{groups.map((g) => <option key={g} value={g} />)}</datalist></div>
-        <div className="grid gap-1.5"><Label htmlFor="h-notes">Notes</Label><Textarea id="h-notes" rows={3} value={notes} onChange={(e) => setNotes(e.target.value)} placeholder="Owner, purpose, when it may be patched" /></div>
-        <div className="flex gap-2"><Button type="submit" disabled={save.isPending || !group.trim()}>{save.isPending ? "Saving" : "Save"}</Button><Button type="button" variant="outline" onClick={onDone}>Cancel</Button></div>
+        <div className="grid gap-1.5"><Label htmlFor="h-notes">Notes</Label><Textarea id="h-notes" rows={3} value={notes} aria-invalid={!!long} aria-describedby="h-notes-error" onChange={(e) => setNotes(e.target.value)} placeholder="Owner, purpose, when it may be patched" /><p id="h-notes-error" className="text-critical empty:hidden">{long}</p></div>
+        <div className="flex gap-2"><Button type="submit" disabled={save.isPending || !group.trim() || !!long}>{save.isPending ? "Saving" : "Save"}</Button><Button type="button" variant="outline" onClick={onDone}>Cancel</Button></div>
       </form>
     </Section>
   )

@@ -475,6 +475,27 @@ describe("DecisionForm and RemoveRule", () => {
     expect(await screen.findByRole("option", { name: "Only nginx:1.25 on web-02" })).toBeInTheDocument()
   })
 
+  it("says when a reason is too long instead of cutting it", async () => {
+    const fetchMock = vi.fn().mockImplementation(async () => new Response(JSON.stringify({ applied: 1, skipped: [] }), { status: 200 }))
+    vi.stubGlobal("fetch", fetchMock)
+    const user = userEvent.setup()
+    renderWithProviders(<DecisionForm vulns={[makeDecisionVuln("CVE-2026-0001")]} />)
+    const reason = screen.getByRole("textbox", { name: "Reason" })
+    await user.click(reason)
+    await user.paste("س".repeat(2001))
+    expect(reason).toHaveValue("س".repeat(2001))
+    expect(reason).toHaveAccessibleDescription(/2,001 characters/)
+    await user.click(screen.getByRole("button", { name: "Save decision" }))
+    expect(fetchMock).not.toHaveBeenCalled()
+    expect(reason).toHaveFocus()
+
+    await user.type(reason, "{Backspace}")
+    expect(reason).toBeValid()
+    await user.click(screen.getByRole("button", { name: "Save decision" }))
+    await waitFor(() => expect(fetchMock).toHaveBeenCalled())
+    expect(JSON.parse(fetchMock.mock.calls[0][1].body).note).toBe("س".repeat(2000))
+  })
+
   it("disables Save decision when DecisionForm receives no vulnerabilities", async () => {
     const fetchMock = vi.fn()
     vi.stubGlobal("fetch", fetchMock)

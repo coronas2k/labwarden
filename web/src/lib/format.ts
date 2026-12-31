@@ -51,6 +51,14 @@ export const daysFromNow = (n: number) => {
   return localDay(new Date(d.getFullYear(), d.getMonth(), d.getDate() + n, 12).getTime())
 }
 
+const NOTE_MAX = 2000 // maxNote in server/internal/api/ingest.go
+
+/** Why a note cannot be saved, or "". Counts characters like the server, so an emoji is one. */
+export const noteTooLong = (text: string) => {
+  const n = [...text.trim()].length
+  return n > NOTE_MAX ? `This text has ${num(n)} characters. Shorten it to ${num(NOTE_MAX)} to save it.` : ""
+}
+
 export async function copy(text: string) {
   // The clipboard API needs HTTPS or localhost; dashboards are often opened over LAN HTTP.
   if (navigator.clipboard && window.isSecureContext) return navigator.clipboard.writeText(text)
