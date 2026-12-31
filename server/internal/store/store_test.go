@@ -2494,7 +2494,7 @@ func TestDeleteCentralTargetClosesFindings(t *testing.T) {
 			err = st.r.QueryRowContext(ctx, `SELECT COUNT(*) FILTER (WHERE retired_at IS NULL), COUNT(*) FROM targets WHERE host_id=?`, id).Scan(&live, &all)
 		}
 		if err == nil {
-			err = st.r.QueryRowContext(ctx, `SELECT COUNT(DISTINCT s.target_id) FROM findings f JOIN scans s ON s.id=f.scan_id JOIN targets t ON t.id=s.target_id WHERE t.host_id=?`, id).Scan(&findings)
+			err = st.r.QueryRowContext(ctx, `SELECT COUNT(DISTINCT target_id) FROM current_findings WHERE host_id=?`, id).Scan(&findings)
 		}
 		if err != nil {
 			t.Fatal(err)

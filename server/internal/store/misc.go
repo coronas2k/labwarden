@@ -118,6 +118,19 @@ func (s *Store) PruneScans(ctx context.Context, keepDays int) (int64, error) {
 	}
 }
 
+// PruneRetiredFindings deletes the findings of targets that have been retired
+// for more than keepDays. Until then a target that comes back carries on where
+// it stopped.
+func (s *Store) PruneRetiredFindings(ctx context.Context, keepDays int) (int64, error) {
+	res, err := s.w.ExecContext(ctx, `DELETE FROM findings WHERE scan_id IN (
+		SELECT s.id FROM targets t JOIN scans s ON s.target_id = t.id WHERE t.retired_at < ?)`,
+		stamp(time.Now().UTC().AddDate(0, 0, -keepDays)))
+	if err != nil {
+		return 0, err
+	}
+	return res.RowsAffected()
+}
+
 // ---- central scan targets ----
 
 type CentralTarget struct {
@@ -239,7 +252,7 @@ func (s *Store) DeleteCentralTarget(ctx context.Context, id int64) error {
 		if _, err := tx.ExecContext(ctx, `UPDATE targets SET retired_at=? WHERE host_id=? AND name=? AND retired_at IS NULL`, now(), hostID, ref); err != nil {
 			return err
 		}
-		if err := dropRetiredFindingsTx(ctx, tx, hostID); err != nil {
+		if err := releaseRetiredTargetsTx(ctx, tx, hostID); err != nil {
 			return err
 		}
 	}

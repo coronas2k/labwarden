@@ -479,7 +479,9 @@ func (s *Store) CompleteRunWithImages(ctx context.Context, m IngestMeta, status 
 		}
 		retired, _ = res.RowsAffected()
 		if retired > 0 {
-			if err := dropRetiredFindingsTx(ctx, tx, hostID); err != nil {
+			// The findings stay for PruneRetiredFindings: a target that comes back
+			// keeps their age, and only what is really new alerts.
+			if err := releaseRetiredTargetsTx(ctx, tx, hostID); err != nil {
 				return 0, err
 			}
 		}
@@ -502,14 +504,9 @@ func (s *Store) CompleteRunWithImages(ctx context.Context, m IngestMeta, status 
 	return retired, nil
 }
 
-// dropRetiredFindingsTx deletes the findings of a host's retired targets, and
-// the links to them of containers that still run the image.
-func dropRetiredFindingsTx(ctx context.Context, tx *sql.Tx, hostID int64) error {
-	if _, err := tx.ExecContext(ctx, `DELETE FROM findings WHERE scan_id IN (
-		SELECT s.id FROM scans s JOIN targets t ON t.id = s.target_id
-		WHERE t.host_id = ? AND t.retired_at IS NOT NULL)`, hostID); err != nil {
-		return err
-	}
+// releaseRetiredTargetsTx ends what still refers to a host's retired targets:
+// the links of containers that still run the image, and the package index.
+func releaseRetiredTargetsTx(ctx context.Context, tx *sql.Tx, hostID int64) error {
 	if _, err := tx.ExecContext(ctx, `UPDATE container_images SET target_id = NULL
 		WHERE host_id = ? AND target_id IN (SELECT id FROM targets WHERE host_id = ? AND retired_at IS NOT NULL)`,
 		hostID, hostID); err != nil {

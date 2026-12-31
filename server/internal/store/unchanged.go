@@ -14,7 +14,7 @@ import (
 // history and diffs look as if Grype had run and found the same. It returns
 // nil, having written nothing, when the SBOM has to be matched.
 //
-// A retired target is always matched, because its findings were deleted.
+// A retired target is always matched, because its findings can be deleted.
 func (s *Store) RecordUnchanged(ctx context.Context, m IngestMeta, grypeVersion, dbBuilt string) (*IngestResult, error) {
 	built, err := time.Parse(time.RFC3339, dbBuilt)
 	if err != nil || grypeVersion == "" || m.SBOMSHA == "" || m.Rematch {

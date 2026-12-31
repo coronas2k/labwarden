@@ -397,6 +397,11 @@ func housekeeping(ctx context.Context, st *store.Store, log *slog.Logger, authOf
 		} else if n > 0 {
 			log.Info("pruned old scans", "count", n, "keep_days", scanKeepDays)
 		}
+		if n, err := st.PruneRetiredFindings(ctx, 30); err != nil && ctx.Err() == nil {
+			log.Error("prune findings of missing targets", "err", err)
+		} else if n > 0 {
+			log.Info("pruned findings of missing targets", "count", n)
+		}
 		if n, err := st.PruneOrphanSBOMPackages(ctx); err != nil && ctx.Err() == nil {
 			log.Error("prune orphan sbom packages", "err", err)
 		} else if n > 0 {
