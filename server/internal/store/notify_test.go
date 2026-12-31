@@ -399,6 +399,37 @@ func TestCarriedAlertsPerChannel(t *testing.T) {
 		in("app:1", fixed)
 		want(t, "fixed on this one", waiting(7), "", 0)
 	})
+	t.Run("the old name was retired", func(t *testing.T) {
+		s, in, waiting, a, _ := setup(t)
+		n := waiting(7)["app:1"]
+		in(own, a)
+		if _, err := s.w.ExecContext(ctx, `UPDATE targets SET retired_at = ? WHERE name = 'app:1'`, now()); err != nil {
+			t.Fatal(err)
+		}
+		want(t, "retired", waiting(7), own, n)
+	})
+	t.Run("registry images", func(t *testing.T) {
+		s, _, waiting, a, fixed := setup(t)
+		in := func(target string, r *grype.Report) {
+			t.Helper()
+			if _, err := s.IngestReport(ctx, IngestMeta{Host: "reg", Kind: "central", Target: target, Source: "server"}, r); err != nil {
+				t.Fatal(err)
+			}
+		}
+		in("db:1", a)
+		if err := s.RoutePendingAlerts(ctx, []int64{1, 7}); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := s.w.ExecContext(ctx, `DELETE FROM notify_chan_pending WHERE target = 'app:1'`); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := s.w.ExecContext(ctx, `UPDATE notify_chan_pending SET attempts = 3`); err != nil {
+			t.Fatal(err)
+		}
+		in("db:2", a) // alerts on its own, so not for db:1 as well
+		in("db:1", fixed)
+		want(t, "fixed", waiting(7), "", 0)
+	})
 	t.Run("fixed and back", func(t *testing.T) {
 		_, in, waiting, a, fixed := setup(t)
 		n := waiting(7)["app:1"]

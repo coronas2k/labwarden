@@ -154,6 +154,7 @@ func TestWaitingAlertFollowsRenamedImage(t *testing.T) {
 		{"tried again in between", []string{"older", "flush", "newer", "flush"}, own},
 		{"the tag moves back", []string{"newer", "flush", "back"}, "app:1"},
 		{"the tag moves back after the delivery", []string{"newer", "flush", "older", "up", "flush", "back"}, own},
+		{"both names have the image for a while", []string{"older", "up", "flush", "back"}, "app:1"},
 		{"the older image is gone", []string{"newer", "flush"}, ""},
 	} {
 		t.Run(c.name, func(t *testing.T) {
@@ -212,6 +213,9 @@ func TestWaitingAlertFollowsRenamedImage(t *testing.T) {
 			msg := got.String()
 			if named := strings.Contains(msg, own); (msg != "") != (c.want != "") || named != (c.want == own) {
 				t.Errorf("delivered %q, want an alert for %q", msg, c.want)
+			}
+			if c.want != "" && !strings.Contains(msg, `"title":"1 new `) {
+				t.Errorf("not one alert: %s", msg)
 			}
 			if messages > 1 {
 				t.Errorf("%d messages, want 1: %s", messages, msg)

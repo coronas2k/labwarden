@@ -102,22 +102,27 @@ func (s *Store) routeBatch(ctx context.Context, channels string) (int, error) {
 // tried at the given time, up to limit. An alert is for the target that shows
 // its image now: a tag that moves gives the image another name.
 func (s *Store) ListPendingAlerts(ctx context.Context, channel int64, at time.Time, limit int) ([]PendingAlert, error) {
-	// The label of an engine is part of its targets' names: "<name> (<label>)".
-	// A scan without an image ID is of a container whose image was deleted;
-	// then the ID in the target's name has to do.
-	rows, err := s.r.QueryContext(ctx, `WITH due AS MATERIALIZED (
-		SELECT p.*, (SELECT t.id FROM targets t JOIN scans s ON s.id = t.latest_scan_id
-			WHERE t.host_id = p.host_id AND (t.id = p.target_id OR p.image_id <> ''
-				AND substr(t.name, instr(t.name || ' (', ' (')) = substr(p.target, instr(p.target || ' (', ' ('))
-				AND (s.image_id = p.image_id OR s.image_id = '' AND instr(t.name, '@' || substr(replace(p.image_id, 'sha256:', ''), 1, 12)) > 0))
-			  AND EXISTS (SELECT 1 FROM findings f WHERE f.scan_id = s.id AND f.vuln_id = p.vuln_id)
-			ORDER BY t.retired_at IS NOT NULL, s.image_id <> p.image_id, t.id <> p.target_id LIMIT 1) AS shown
-		FROM notify_chan_pending p WHERE p.channel_id = ? AND p.next_at <= ?)
-		SELECT p.id, p.host_id, p.host, h.grp, COALESCE(t.id, p.target_id), COALESCE(t.name, p.target), p.kind,
-		p.vuln_id, p.severity, p.kev, p.pkg_name, p.pkg_version, p.fix_state, p.fix_versions, p.attempts, p.created_at,
-		p.attempts > 0 AND p.shown IS NULL
-		FROM due p JOIN hosts h ON h.id = p.host_id LEFT JOIN targets t ON t.id = p.shown
-		WHERE p.resolved_at = '' OR p.shown IS NOT NULL ORDER BY p.id LIMIT ?`, channel, at.Unix(), limit)
+	// shown: where the image of a queued alert is now, best place first. A scan
+	// without an image ID is of a container whose image was deleted; then the ID
+	// in the target's name has to do. The label of an engine is part of its
+	// targets' names: "<name> (<label>)".
+	rows, err := s.r.QueryContext(ctx, `WITH shown AS MATERIALIZED (
+		SELECT k.target_id AS queued_for, k.image_id, t.id, t.name, s.id AS scan_id,
+			(t.retired_at IS NOT NULL)*4 + (s.image_id <> k.image_id)*2 + (t.id <> k.target_id) AS place
+		FROM (SELECT DISTINCT host_id, target_id, target, image_id FROM notify_chan_pending WHERE channel_id = ?1) k
+		JOIN targets t ON t.host_id = k.host_id JOIN scans s ON s.id = t.latest_scan_id
+		WHERE t.id = k.target_id OR k.image_id <> ''
+			AND substr(t.name, instr(t.name || ' (', ' (')) = substr(k.target, instr(k.target || ' (', ' ('))
+			AND (s.image_id = k.image_id OR s.image_id = '' AND instr(t.name, '@' || substr(replace(k.image_id, 'sha256:', ''), 1, 12)) > 0))
+		SELECT id, host_id, host, grp, COALESCE(shown_id, target_id), COALESCE(shown_name, target), kind,
+			vuln_id, severity, kev, pkg_name, pkg_version, fix_state, fix_versions, attempts, created_at,
+			attempts > 0 AND shown_id IS NULL
+		FROM (SELECT p.*, h.grp, w.id AS shown_id, w.name AS shown_name, MIN(w.place) -- the names are of the row with the minimum
+			FROM notify_chan_pending p JOIN hosts h ON h.id = p.host_id
+			LEFT JOIN shown w ON w.queued_for = p.target_id AND w.image_id = p.image_id
+				AND EXISTS (SELECT 1 FROM findings f WHERE f.scan_id = w.scan_id AND f.vuln_id = p.vuln_id)
+			WHERE p.channel_id = ?1 AND p.next_at <= ?2 GROUP BY p.id)
+		WHERE resolved_at = '' OR shown_id IS NOT NULL ORDER BY id LIMIT ?3`, channel, at.Unix(), limit)
 	if err != nil {
 		return nil, err
 	}
