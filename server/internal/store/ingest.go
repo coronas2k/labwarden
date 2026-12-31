@@ -505,11 +505,8 @@ func (s *Store) CompleteRunWithImages(ctx context.Context, m IngestMeta, status 
 		}
 		retired, _ = res.RowsAffected()
 		if retired > 0 {
-			if _, err := tx.ExecContext(ctx, `DELETE FROM findings WHERE scan_id IN (
-				SELECT s.id FROM scans s JOIN targets t ON t.id = s.target_id
-				WHERE t.host_id = ? AND t.retired_at IS NOT NULL)`, hostID); err != nil {
-				return 0, err
-			}
+			// The findings stay for PruneRetiredFindings: a target that comes back
+			// keeps their age, and only what is really new alerts.
 			// Forget the indexed SHA on retired targets and reclaim any
 			// sbom_package_sets no longer referenced by a live target.
 			if _, err := tx.ExecContext(ctx, `UPDATE target_sboms SET pkgs_sha='', pkgs_status='pending', pkgs_error=''

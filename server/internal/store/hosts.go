@@ -512,16 +512,15 @@ func (s *Store) scanDiffFindings(ctx context.Context, scanID, otherID int64, inO
 func (s *Store) ScanDiff(ctx context.Context, scanID int64) (*ScanDiff, error) {
 	d := &ScanDiff{Added: []DiffFinding{}, Resolved: []DiffFinding{}}
 	var latest sql.NullInt64
-	var retiredAt sql.NullString
 	err := s.r.QueryRowContext(ctx, `SELECT s.id, s.host_id, h.name, s.target_id, t.name, t.type, s.source, s.run_id, s.grype_version,
 		s.db_built, s.scanned_at, s.received_at, s.duration_ms, s.new_count, s.fixed_count,
-		s.critical, s.high, s.medium, s.low, s.negligible, s.unknown, s.total, s.fixable, t.latest_scan_id, t.retired_at
+		s.critical, s.high, s.medium, s.low, s.negligible, s.unknown, s.total, s.fixable, t.latest_scan_id
 		FROM scans s JOIN hosts h ON h.id=s.host_id JOIN targets t ON t.id=s.target_id WHERE s.id=?`, scanID).Scan(
 		&d.Scan.ID, &d.Scan.HostID, &d.Scan.HostName, &d.Scan.TargetID, &d.Scan.TargetName, &d.Scan.TargetType,
 		&d.Scan.Source, &d.Scan.RunID, &d.Scan.GrypeVersion, &d.Scan.DBBuilt, &d.Scan.ScannedAt, &d.Scan.ReceivedAt,
 		&d.Scan.DurationMS, &d.Scan.New, &d.Scan.FixedCount,
 		&d.Scan.Critical, &d.Scan.High, &d.Scan.Medium, &d.Scan.Low, &d.Scan.Negligible, &d.Scan.Unknown,
-		&d.Scan.Total, &d.Scan.Fixable, &latest, &retiredAt)
+		&d.Scan.Total, &d.Scan.Fixable, &latest)
 	if err != nil {
 		return nil, err
 	}
@@ -534,10 +533,6 @@ func (s *Store) ScanDiff(ctx context.Context, scanID int64) (*ScanDiff, error) {
 	}
 	if err != nil {
 		return nil, err
-	}
-	if retiredAt.Valid && retiredAt.String != "" {
-		d.Reason = "Findings for retired targets are no longer retained"
-		return d, nil
 	}
 	if !latest.Valid || scanID != latest.Int64 {
 		d.Reason = "Findings for earlier scans are no longer retained (only the latest two scans per target keep per-finding details)"
