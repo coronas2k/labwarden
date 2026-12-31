@@ -310,7 +310,7 @@ func TestFindingsOfMissingTargetAreKept(t *testing.T) {
 
 	stop()
 	exec(`UPDATE targets SET retired_at=strftime('%Y-%m-%dT%H:%M:%SZ','now','-31 days')`)
-	live, err := st.IngestReport(ctx, IngestMeta{Host: "dock", Kind: "docker", Target: "db:1", Source: "agent"}, rep)
+	live, err := st.IngestReport(ctx, IngestMeta{Host: "dock", Kind: "docker", Target: "db:1", Source: "agent"}, withImage(*rep, "sha256:other"))
 	if err != nil {
 		t.Fatal(err)
 	}

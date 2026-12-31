@@ -3,11 +3,14 @@ package store
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
+	"fmt"
 	"math"
 	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/coronas2k/labwarden/server/internal/grype"
 	"github.com/coronas2k/labwarden/server/internal/registry"
@@ -539,6 +542,356 @@ func TestImageTargetLinkingPerEngine(t *testing.T) {
 			if got != target {
 				t.Errorf("list first %v: %s links to %q, want %q", listFirst, container, got, target)
 			}
+		}
+	}
+}
+
+// A tag moved, and only one of its containers was started again. The agent then
+// names the older image "<ref>@<image ID>". Each container shows the findings
+// of its own image, in whatever order things arrive, and what was known about
+// the older image under the plain name is not news.
+func TestImagesSharingATag(t *testing.T) {
+	const known = "2026-01-02T03:04:05Z"
+	id := func(c string) string { return "sha256:" + strings.Repeat(c, 64) }
+	rep := *fixture(t, "alpine312.json")
+	older, newer := withImage(rep, "sha256:older"), withImage(rep, "sha256:newer")
+	newer.Matches = newer.Matches[:3]
+	for _, engine := range []string{"", "alice"} {
+		for _, listFirst := range []bool{true, false} {
+			for _, olderFirst := range []bool{true, false} {
+				t.Run(fmt.Sprintf("engine %q, list first %v, older first %v", engine, listFirst, olderFirst), func(t *testing.T) {
+					s, ctx := openTest(t), t.Context()
+					s.SetNotificationsEnabled(true)
+					plain, own, prefix := engineTarget("app:1", engine), engineTarget("app:1@"+strings.Repeat("a", 12), engine), ""
+					if engine != "" {
+						prefix = engine + "/"
+					}
+					ctr := func(name, ref, imageID string) ContainerImage {
+						return ContainerImage{Container: name, Ref: ref, ImageID: imageID}
+					}
+					ingest := func(target string, rep *grype.Report) {
+						t.Helper()
+						if _, err := s.IngestReport(ctx, IngestMeta{Host: "h", Kind: "docker", Target: target}, rep); err != nil {
+							t.Fatal(err)
+						}
+					}
+					complete := func(targets []string, imgs ...ContainerImage) {
+						t.Helper()
+						SetOwnTargets(imgs, targets)
+						if _, err := s.CompleteRunWithImages(ctx, IngestMeta{Host: "h", Kind: "docker"}, "ok", targets, imgs, nil); err != nil {
+							t.Fatal(err)
+						}
+					}
+					links := func(want map[string]string) {
+						t.Helper()
+						for container, target := range want {
+							var got string
+							if err := s.r.QueryRowContext(ctx, `SELECT COALESCE(t.name,'') FROM container_images ci
+								LEFT JOIN targets t ON t.id = ci.target_id WHERE ci.container = ?`, container).Scan(&got); err != nil {
+								t.Fatal(err)
+							}
+							if got != target {
+								t.Errorf("%s links to %q, want %q", container, got, target)
+							}
+						}
+					}
+
+					// The older image alone, under the plain name.
+					old := ctr(prefix+"old", "app:1", id("a"))
+					ingest(plain, older)
+					complete([]string{plain}, old)
+					for _, q := range []string{`UPDATE findings SET first_seen = '` + known + `'`, `DELETE FROM notify_pending`} {
+						if _, err := s.w.ExecContext(ctx, q); err != nil {
+							t.Fatal(err)
+						}
+					}
+
+					// "same" runs the older image under another name: the agent scans it once.
+					// "other" is another engine's, of which nothing was scanned.
+					list := []ContainerImage{old, ctr(prefix+"new", "app:1", id("b")), ctr(prefix+"same", "app:stable", id("a")), ctr("bob/old", "app:1", id("a"))}
+					if listFirst {
+						complete([]string{plain, own}, list...)
+					}
+					if olderFirst {
+						ingest(own, older)
+						ingest(plain, newer)
+					} else {
+						ingest(plain, newer)
+						ingest(own, older)
+					}
+					ingest(plain, newer) // a re-match must not take the containers back
+					if !listFirst {
+						complete([]string{plain, own}, list...)
+					}
+					links(map[string]string{prefix + "old": own, prefix + "new": plain, prefix + "same": own, "bob/old": ""})
+
+					var findings, aged, alerts int
+					if err := s.r.QueryRowContext(ctx, `SELECT COUNT(*), COALESCE(SUM(first_seen = ?), 0), (SELECT COUNT(*) FROM notify_pending)
+						FROM current_findings WHERE target_name = ?`, known, own).Scan(&findings, &aged, &alerts); err != nil {
+						t.Fatal(err)
+					}
+					if _, all := grype.Normalize(older); findings != len(all) || aged != findings || alerts != 0 {
+						t.Errorf("older image: %d findings, %d with their age, %d alerts; want %d, all, 0", findings, aged, alerts, len(all))
+					}
+
+					// The older container was started again: only the plain name is left.
+					complete([]string{plain}, ctr(prefix+"old", "app:1", id("b")), list[1])
+					links(map[string]string{prefix + "old": plain, prefix + "new": plain})
+				})
+			}
+		}
+	}
+}
+
+// withImage is rep as if it were of the image with this ID.
+func withImage(rep grype.Report, id string) *grype.Report {
+	rep.Source.Target, _ = json.Marshal(map[string]string{"userInput": "x", "imageID": id})
+	return &rep
+}
+
+// However an image's target is named from run to run, what is known about the
+// image keeps its age and does not alert again; what is new does.
+func TestRenamedImageKeepsItsFindings(t *testing.T) {
+	const known = "2026-01-02T03:04:05Z"
+	id := func(c string) string { return "sha256:" + strings.Repeat(c, 64) }
+	own := func(c string) string { return "app:1@" + strings.Repeat(c, 12) }
+	rep := *fixture(t, "alpine312.json")
+	image := func(c string, matches []grype.Match) *grype.Report {
+		r := withImage(rep, "sha256:config-"+c)
+		r.Matches = matches
+		return r
+	}
+	// Three images without a finding in common.
+	n := len(rep.Matches) / 3
+	reps := map[string]*grype.Report{"a": image("a", rep.Matches[:n]), "b": image("b", rep.Matches[n:2*n]), "c": image("c", rep.Matches[2*n:])}
+	found := func(r *grype.Report) int {
+		keys := map[string]bool{}
+		_, fs := grype.Normalize(r)
+		for _, f := range fs {
+			keys[fmt.Sprint(f.VulnID, f.PkgName, f.PkgType, f.Location)] = true
+		}
+		return len(keys)
+	}
+	type running struct{ image, ref, target string } // image: a key of reps
+	run := func(images ...running) []running { return images }
+	for name, runs := range map[string][][]running{
+		"a newer container comes, goes and comes again": {
+			run(running{"a", "app:1", "app:1"}),
+			run(running{"a", "app:1", own("a")}, running{"b", "app:1", "app:1"}),
+			run(running{"a", "app:1", "app:1"}),
+			run(running{"a", "app:1", own("a")}, running{"b", "app:1", "app:1"}),
+		},
+		"the tag moves on to a third image and back": {
+			run(running{"a", "app:1", own("a")}, running{"b", "app:1", "app:1"}),
+			run(running{"a", "app:1", own("a")}, running{"b", "app:1", own("b")}, running{"c", "app:1", "app:1"}),
+			run(running{"a", "app:1", own("a")}, running{"b", "app:1", own("b")}),
+			run(running{"b", "app:1", "app:1"}),
+			run(running{"c", "app:1", "app:1"}),
+		},
+		"the older image has a tag of its own": {
+			run(running{"a", "app:stable", "app:stable"}),
+			run(running{"a", "app:stable", own("a")}, running{"b", "app:1", "app:1"}),
+			run(running{"a", "app:stable", "app:stable"}, running{"b", "app:1", "app:1"}),
+		},
+	} {
+		for _, runFirst := range []bool{false, true} {
+			for _, rematches := range []int{0, 2} {
+				t.Run(fmt.Sprintf("%s, run ends first %v, %d re-matches", name, runFirst, rematches), func(t *testing.T) {
+					s, ctx := openTest(t), t.Context()
+					s.SetNotificationsEnabled(true)
+					seen := map[string]bool{}
+					for i, images := range runs {
+						var targets []string
+						var list []ContainerImage
+						want := 0
+						for _, im := range images {
+							targets = append(targets, im.target)
+							list = append(list, ContainerImage{Container: im.image, Ref: im.ref, ImageID: id(im.image)})
+							if !seen[im.image] {
+								want += found(reps[im.image])
+							}
+							seen[im.image] = true
+						}
+						match := func(first int) {
+							for j := range images { // the newest image first
+								im := images[len(images)-1-j]
+								m := IngestMeta{Host: "h", Kind: "docker", Target: im.target, Source: "server"}
+								for range first {
+									if _, err := s.IngestReport(ctx, m, reps[im.image]); err != nil {
+										t.Fatal(err)
+									}
+								}
+							}
+						}
+						finish := func() {
+							SetOwnTargets(list, targets)
+							if _, err := s.CompleteRunWithImages(ctx, IngestMeta{Host: "h", Kind: "docker"}, "ok", targets, list, nil); err != nil {
+								t.Fatal(err)
+							}
+						}
+						if runFirst {
+							finish()
+							match(1 + rematches)
+						} else {
+							match(1 + rematches)
+							finish()
+						}
+						var alerts, aged int
+						if err := s.r.QueryRowContext(ctx, `SELECT (SELECT COUNT(*) FROM notify_pending),
+							(SELECT COUNT(DISTINCT vuln_id||pkg_name||pkg_type||location||target_id) FROM current_findings WHERE first_seen <> ?)`, known).Scan(&alerts, &aged); err != nil {
+							t.Fatal(err)
+						}
+						if alerts != want || aged != want {
+							t.Errorf("run %d: %d alerts and %d findings with a new age, want %d of both", i+1, alerts, aged, want)
+						}
+						for _, q := range []string{`UPDATE findings SET first_seen = '` + known + `'`, `DELETE FROM notify_pending`} {
+							if _, err := s.w.ExecContext(ctx, q); err != nil {
+								t.Fatal(err)
+							}
+						}
+					}
+				})
+			}
+		}
+	}
+}
+
+// What one image has says nothing about another one, another engine or a
+// registry scan that someone added. An earlier image's findings go in a week.
+func TestKnownFindingsStayWithTheirImage(t *testing.T) {
+	s, ctx := openTest(t), t.Context()
+	rep := *fixture(t, "alpine312.json")
+	// The source is "server" for agents' uploads too, as the matching job sets it.
+	ingest := func(target, kind, image string) *IngestResult {
+		t.Helper()
+		res, err := s.IngestReport(ctx, IngestMeta{Host: "h", Kind: kind, Target: target, Source: "server"}, withImage(rep, image))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return res
+	}
+	first := ingest("app:1", "docker", "sha256:a")
+	for _, c := range []struct {
+		name, target, kind, image string
+		known                     bool
+	}{
+		{"the same image under another tag", "app:2", "docker", "sha256:a", true},
+		{"another image", "db:1", "docker", "sha256:b", false},
+		{"another engine", "app:1 (alice)", "docker", "sha256:a", false},
+		{"a registry scan", "app:3", "central", "sha256:a", false},
+	} {
+		res := ingest(c.target, c.kind, c.image)
+		if got := len(res.NewFindings) == 0; got != c.known || !got && len(res.NewFindings) != res.Findings {
+			t.Errorf("%s: %d of %d findings are new, known should be %v", c.name, len(res.NewFindings), res.Findings, c.known)
+		}
+	}
+
+	// Found while the image had its other name, so known when the first one is back.
+	partial, own := *withImage(rep, "sha256:d"), "web:1@"+strings.Repeat("d", 12)
+	partial.Matches = partial.Matches[1:]
+	for _, step := range []struct {
+		target string
+		rep    *grype.Report
+		isNew  bool
+	}{{own, &partial, true}, {"web:1", withImage(rep, "sha256:d"), true}, {own, withImage(rep, "sha256:d"), false}} {
+		res, err := s.IngestReport(ctx, IngestMeta{Host: "h", Kind: "docker", Target: step.target, Source: "server"}, step.rep)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := len(res.NewFindings) > 0; got != step.isNew {
+			t.Errorf("%s: %d findings are new, want some: %v", step.target, len(res.NewFindings), step.isNew)
+		}
+		if _, err := s.w.ExecContext(ctx, `UPDATE targets SET retired_at = ? WHERE id = ?`, now(), res.TargetID); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	kept := func() (n int) {
+		t.Helper()
+		if err := s.r.QueryRowContext(ctx, `SELECT COUNT(DISTINCT f.scan_id) FROM findings f JOIN scans s ON s.id = f.scan_id
+			WHERE s.target_id = ?`, first.TargetID).Scan(&n); err != nil {
+			t.Fatal(err)
+		}
+		return n
+	}
+	for range 3 {
+		ingest("app:1", "docker", "sha256:a")
+	}
+	if n := kept(); n != 2 {
+		t.Errorf("findings of %d scans of one image are kept, want 2", n)
+	}
+	for range 3 {
+		ingest("app:1", "docker", "sha256:c")
+	}
+	if n := kept(); n != 3 {
+		t.Errorf("findings of %d scans are kept after the tag moved, want 3", n)
+	}
+	if _, err := s.w.ExecContext(ctx, `UPDATE scans SET received_at = ? WHERE image_id = 'sha256:a'`, stamp(time.Now().AddDate(0, 0, -8))); err != nil {
+		t.Fatal(err)
+	}
+	ingest("app:1", "docker", "sha256:c")
+	if n := kept(); n != 2 {
+		t.Errorf("findings of %d scans are kept after a week, want 2", n)
+	}
+}
+
+// An image that shares its tag and has no result yet, because its scan failed
+// for example, shows none, not that of the image with the tag.
+func TestImageWithoutResultShowsNone(t *testing.T) {
+	s, ctx := openTest(t), t.Context()
+	rep, dir := fixture(t, "alpine312.json"), fixture(t, "app-dir.json")
+	own := "app:1@" + strings.Repeat("a", 12)
+	list := []ContainerImage{
+		{Container: "old", Ref: "app:1", ImageID: "sha256:" + strings.Repeat("a", 64)},
+		{Container: "same", Ref: "app:stable", ImageID: "sha256:" + strings.Repeat("a", 64)},
+		{Container: "new", Ref: "app:1", ImageID: "sha256:" + strings.Repeat("b", 64)},
+	}
+	ingest := func(target string, r *grype.Report) {
+		t.Helper()
+		if _, err := s.IngestReport(ctx, IngestMeta{Host: "h", Kind: "docker", Target: target}, r); err != nil {
+			t.Fatal(err)
+		}
+	}
+	links := func(when string, want ...string) {
+		t.Helper()
+		for i, c := range list {
+			var got string
+			if err := s.r.QueryRowContext(ctx, `SELECT COALESCE(t.name,'') FROM container_images ci
+				LEFT JOIN targets t ON t.id = ci.target_id WHERE ci.container = ?`, c.Container).Scan(&got); err != nil {
+				t.Fatal(err)
+			}
+			if got != want[i] {
+				t.Errorf("%s: %s links to %q, want %q", when, c.Container, got, want[i])
+			}
+		}
+	}
+	ingest("app:1", rep)
+	SetOwnTargets(list, []string{own, "app:1"})
+	if _, err := s.CompleteRunWithImages(ctx, IngestMeta{Host: "h", Kind: "docker"}, "error", nil, list, nil); err != nil {
+		t.Fatal(err)
+	}
+	links("after the run", "", "", "app:1")
+	ingest("app:1", rep)
+	links("after a match of the other image", "", "", "app:1")
+	ingest(own, dir) // its image was deleted: the container's files
+	links("after its own match", own, own, "app:1")
+}
+
+func TestSplitImageTarget(t *testing.T) {
+	digest := "nginx@sha256:" + strings.Repeat("a", 64)
+	for target, want := range map[string][3]string{
+		"nginx:1":                      {"nginx:1", "", ""},
+		"nginx:1 (alice)":              {"nginx:1", "", "alice"},
+		"nginx:1@0123456789ab":         {"nginx:1", "0123456789ab", ""},
+		"nginx:1@0123456789ab (alice)": {"nginx:1", "0123456789ab", "alice"},
+		digest:                         {digest, "", ""},
+		digest + "@0123456789ab":       {digest, "0123456789ab", ""},
+		"nginx:1@0123456789xy":         {"nginx:1@0123456789xy", "", ""},
+		"@0123456789ab":                {"@0123456789ab", "", ""},
+		"":                             {"", "", ""},
+	} {
+		if name, short, label := splitImageTarget(target); [3]string{name, short, label} != want {
+			t.Errorf("splitImageTarget(%q) = %q, %q, %q; want %q", target, name, short, label, want)
 		}
 	}
 }

@@ -87,6 +87,29 @@ func TestRunReportsRunningImages(t *testing.T) {
 	}
 }
 
+// A failed run says which image has a name of its own, too: without a result,
+// that one must not show the findings of the image with the tag.
+func TestImageWithoutResultInFailedRun(t *testing.T) {
+	ts, st := newTestServer(t)
+	cred := enroll(t, st, "docker-1")
+	ingestFixture(t, st, "docker-1", "nginx:1.27")
+	body := fmt.Sprintf(`{"host":"docker-1","kind":"docker","run_id":"r1","status":"error","targets":["nginx:1.27@%s","nginx:1.27"],"images":[
+		{"container":"old","ref":"nginx:1.27","image_id":"%s"},{"container":"new","ref":"nginx:1.27","image_id":"%s"}]}`,
+		strings.TrimPrefix(imgA, "sha256:")[:12], imgA, imgB)
+	if code, out := postAgent(t, ts, cred, "/api/v1/ingest/run", body); code != http.StatusAccepted {
+		t.Fatalf("run: status %d, %v", code, out)
+	}
+	var list store.List[store.ImageRow]
+	if code := getJSON(t, login(t, ts, testPassword), ts.URL+"/api/v1/images", &list); code != http.StatusOK || len(list.Items) != 2 {
+		t.Fatalf("list: status %d, %+v", code, list.Items)
+	}
+	for _, r := range list.Items {
+		if linked := r.TargetID != 0; linked != (r.ImageID == imgB) {
+			t.Errorf("image %s links to target %d", r.ImageID, r.TargetID)
+		}
+	}
+}
+
 func TestImageFindingsFieldsFiltersSorts(t *testing.T) {
 	ts, st := newTestServer(t)
 	cred := enroll(t, st, "docker-1")

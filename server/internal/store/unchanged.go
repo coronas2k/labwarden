@@ -53,10 +53,10 @@ func (s *Store) RecordUnchanged(ctx context.Context, m IngestMeta, grypeVersion,
 	err = tx.QueryRowContext(ctx, `
 		INSERT INTO scans(target_id, host_id, source, run_id, grype_version, db_built, scanned_at, received_at, duration_ms,
 		  critical, high, medium, low, negligible, unknown, total, fixable, new_count, fixed_count,
-		  dedup_critical, dedup_high, dedup_medium, dedup_low, dedup_negligible, dedup_unknown, dedup_total, dedup_fixable, dedup_vulns)
+		  dedup_critical, dedup_high, dedup_medium, dedup_low, dedup_negligible, dedup_unknown, dedup_total, dedup_fixable, dedup_vulns, image_id)
 		SELECT target_id, host_id, ?, ?, grype_version, db_built, ?, ?, ?,
 		  critical, high, medium, low, negligible, unknown, total, fixable, 0, 0,
-		  dedup_critical, dedup_high, dedup_medium, dedup_low, dedup_negligible, dedup_unknown, dedup_total, dedup_fixable, dedup_vulns
+		  dedup_critical, dedup_high, dedup_medium, dedup_low, dedup_negligible, dedup_unknown, dedup_total, dedup_fixable, dedup_vulns, image_id
 		FROM scans WHERE id = ? RETURNING id`,
 		m.Source, m.RunID, ts, ts, m.DurationMS, prevScan).Scan(&res.ScanID)
 	if err != nil {

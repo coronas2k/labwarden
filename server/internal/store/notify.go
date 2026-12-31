@@ -39,7 +39,7 @@ type PendingAlert struct {
 	FixVersions string
 	Attempts   int
 	CreatedAt  string
-	Resolved   bool // tried before, and the target no longer has the vulnerability in any package
+	Resolved   bool // tried before, and neither the target nor its image has the vulnerability any more
 }
 
 // routeBatch bounds one routing transaction, so a big backlog does not keep
@@ -57,6 +57,10 @@ func (s *Store) RoutePendingAlerts(ctx context.Context, channels []int64) error 
 	}
 	if _, err := s.w.ExecContext(ctx, `DELETE FROM notify_chan_pending
 		WHERE channel_id NOT IN (SELECT value FROM json_each(?))`, string(raw)); err != nil {
+		return err
+	}
+	if _, err := s.w.ExecContext(ctx, `DELETE FROM notify_chan_pending WHERE resolved_at <> '' AND resolved_at < ?`,
+		stamp(time.Now().UTC().AddDate(0, 0, -7))); err != nil { // as long as pruneTargetFindingsTx keeps the findings
 		return err
 	}
 	for {
@@ -82,9 +86,9 @@ func (s *Store) routeBatch(ctx context.Context, channels string) (int, error) {
 		return 0, err
 	}
 	if _, err := tx.ExecContext(ctx, `INSERT INTO notify_chan_pending(channel_id, host_id, host, target_id, target, kind,
-			vuln_id, severity, kev, pkg_name, pkg_version, fix_state, fix_versions, attempts, created_at)
+			vuln_id, severity, kev, pkg_name, pkg_version, fix_state, fix_versions, attempts, created_at, image_id)
 		SELECT c.value, p.host_id, p.host, p.target_id, p.target, p.kind,
-			p.vuln_id, p.severity, p.kev, p.pkg_name, p.pkg_version, p.fix_state, p.fix_versions, p.attempts, p.created_at
+			p.vuln_id, p.severity, p.kev, p.pkg_name, p.pkg_version, p.fix_state, p.fix_versions, p.attempts, p.created_at, p.image_id
 		FROM notify_pending p CROSS JOIN json_each(?) c WHERE p.id <= ? ORDER BY p.id`, channels, last); err != nil {
 		return 0, err
 	}
@@ -95,14 +99,30 @@ func (s *Store) routeBatch(ctx context.Context, channels string) (int, error) {
 }
 
 // ListPendingAlerts returns the oldest alerts queued for a channel that may be
-// tried at the given time, up to limit.
+// tried at the given time, up to limit. An alert is for the target that shows
+// its image now: a tag that moves gives the image another name.
 func (s *Store) ListPendingAlerts(ctx context.Context, channel int64, at time.Time, limit int) ([]PendingAlert, error) {
-	rows, err := s.r.QueryContext(ctx, `SELECT p.id, p.host_id, p.host, h.grp, p.target_id, p.target, p.kind,
-		p.vuln_id, p.severity, p.kev, p.pkg_name, p.pkg_version, p.fix_state, p.fix_versions, p.attempts, p.created_at,
-		p.attempts > 0 AND NOT EXISTS (SELECT 1 FROM targets t JOIN findings f ON f.scan_id = t.latest_scan_id
-			WHERE t.id = p.target_id AND f.vuln_id = p.vuln_id)
-		FROM notify_chan_pending p JOIN hosts h ON h.id = p.host_id
-		WHERE p.channel_id = ? AND p.next_at <= ? ORDER BY p.id LIMIT ?`, channel, at.Unix(), limit)
+	// shown: where the image of a queued alert is now, best place first. A scan
+	// without an image ID is of a container whose image was deleted; then the ID
+	// in the target's name has to do. The label of an engine is part of its
+	// targets' names: "<name> (<label>)".
+	rows, err := s.r.QueryContext(ctx, `WITH shown AS MATERIALIZED (
+		SELECT k.target_id AS queued_for, k.image_id, t.id, t.name, s.id AS scan_id,
+			(t.retired_at IS NOT NULL)*4 + (s.image_id <> k.image_id)*2 + (t.id <> k.target_id) AS place
+		FROM (SELECT DISTINCT host_id, target_id, target, image_id FROM notify_chan_pending WHERE channel_id = ?1) k
+		JOIN targets t ON t.host_id = k.host_id JOIN scans s ON s.id = t.latest_scan_id
+		WHERE t.id = k.target_id OR k.image_id <> ''
+			AND substr(t.name, instr(t.name || ' (', ' (')) = substr(k.target, instr(k.target || ' (', ' ('))
+			AND (s.image_id = k.image_id OR s.image_id = '' AND instr(t.name, '@' || substr(replace(k.image_id, 'sha256:', ''), 1, 12)) > 0))
+		SELECT id, host_id, host, grp, COALESCE(shown_id, target_id), COALESCE(shown_name, target), kind,
+			vuln_id, severity, kev, pkg_name, pkg_version, fix_state, fix_versions, attempts, created_at,
+			attempts > 0 AND shown_id IS NULL
+		FROM (SELECT p.*, h.grp, w.id AS shown_id, w.name AS shown_name, MIN(w.place) -- the names are of the row with the minimum
+			FROM notify_chan_pending p JOIN hosts h ON h.id = p.host_id
+			LEFT JOIN shown w ON w.queued_for = p.target_id AND w.image_id = p.image_id
+				AND EXISTS (SELECT 1 FROM findings f WHERE f.scan_id = w.scan_id AND f.vuln_id = p.vuln_id)
+			WHERE p.channel_id = ?1 AND p.next_at <= ?2 GROUP BY p.id)
+		WHERE resolved_at = '' OR shown_id IS NOT NULL ORDER BY id LIMIT ?3`, channel, at.Unix(), limit)
 	if err != nil {
 		return nil, err
 	}
@@ -120,6 +140,23 @@ func (s *Store) ListPendingAlerts(ctx context.Context, channel int64, at time.Ti
 		out = append(out, a)
 	}
 	return out, rows.Err()
+}
+
+// ResolvePendingAlerts takes queued rows by id out of delivery, but keeps them:
+// the target may have lost the vulnerability because its image gave the name to
+// another one, and that image may still get its first result under its own.
+// ListPendingAlerts then returns them again. RoutePendingAlerts deletes them
+// after a week.
+func (s *Store) ResolvePendingAlerts(ctx context.Context, ids []int64) error {
+	if len(ids) == 0 {
+		return nil
+	}
+	raw, err := json.Marshal(ids)
+	if err != nil {
+		return err
+	}
+	_, err = s.w.ExecContext(ctx, `UPDATE notify_chan_pending SET resolved_at = ? WHERE id IN (SELECT value FROM json_each(?))`, now(), string(raw))
+	return err
 }
 
 // DeletePendingAlerts drops queued rows by id (delivered, filtered out or
@@ -153,7 +190,7 @@ func (s *Store) BumpPendingAlertAttempts(ctx context.Context, ids []int64, at ti
 		return 0, err
 	}
 	defer tx.Rollback()
-	if _, err := tx.ExecContext(ctx, `UPDATE notify_chan_pending SET next_at = ? + min(60 << min(attempts, 6), 3600), attempts = attempts+1
+	if _, err := tx.ExecContext(ctx, `UPDATE notify_chan_pending SET next_at = ? + min(60 << min(attempts, 6), 3600), attempts = attempts+1, resolved_at = ''
 		WHERE id IN (SELECT value FROM json_each(?))`, at.Unix(), string(raw)); err != nil {
 		return 0, err
 	}

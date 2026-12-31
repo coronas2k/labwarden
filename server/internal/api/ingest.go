@@ -299,10 +299,6 @@ func (s *Server) ingestRun(w http.ResponseWriter, r *http.Request) {
 				targets = append(targets, t)
 			}
 		}
-		// A failed run may not have reached every target; don't retire on error.
-		if in.Status == "error" {
-			targets = nil
-		}
 		var imgs []store.ContainerImage
 		dropped := 0
 		if in.Images != nil {
@@ -311,6 +307,11 @@ func (s *Server) ingestRun(w http.ResponseWriter, r *http.Request) {
 				writeErr(w, http.StatusBadRequest, err.Error())
 				return
 			}
+			store.SetOwnTargets(imgs, targets)
+		}
+		// A failed run may not have reached every target; don't retire on error.
+		if in.Status == "error" {
+			targets = nil
 		}
 		repos, err := hostRepos(in.Repos)
 		if err != nil {
