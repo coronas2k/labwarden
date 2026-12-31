@@ -1352,6 +1352,21 @@ describe("Main console pages and Shell", () => {
     expect(screen.queryAllByText('INFO: "1"').length > 0).toBe(hint)
   })
 
+  it("does not save a host note that is too long on HostPage", async () => {
+    const user = userEvent.setup()
+    renderWithProviders(<Routes><Route path="/hosts/:id" element={<HostPage />} /></Routes>, { queryClient: seededClient(), initialEntries: ["/hosts/1"] })
+    await user.click((await screen.findAllByRole("button", { name: "Edit" }))[0]) // the side panel and its small-screen copy
+    const notes = screen.getByRole("textbox", { name: "Notes" })
+    await user.clear(notes)
+    await user.paste("😀".repeat(2001))
+    expect(notes).toHaveAccessibleDescription(/2,001 characters/)
+    expect(screen.getByRole("button", { name: "Save" })).toBeDisabled()
+    await user.clear(notes)
+    await user.paste("😀".repeat(2000))
+    expect(notes).toHaveAccessibleDescription("")
+    expect(screen.getByRole("button", { name: "Save" })).toBeEnabled()
+  })
+
   it("loads host-scoped container counts on HostPage Containers tab via /images?host=1", async () => {
     const host2: HostRow = { ...HOST, id: 2, name: "web-02" }
     const fleetImg: ImageRow = {

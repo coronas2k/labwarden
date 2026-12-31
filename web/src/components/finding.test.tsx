@@ -1,8 +1,8 @@
-import { afterEach, describe, expect, it, vi } from "vitest"
-import { screen, waitFor } from "@testing-library/react"
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
+import { fireEvent, screen, waitFor } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
-import { DecisionForm, FindingDetail, RemoveRule, type DecisionVuln } from "@/components/finding"
-import type { HostRow, PatchResponse } from "@/lib/api"
+import { DecisionForm, FindingDetail, RemoveRule, RuleText, type DecisionVuln } from "@/components/finding"
+import type { HostRow, PatchResponse, TriageRule } from "@/lib/api"
 import { createTestQueryClient, renderWithProviders } from "@/test/render"
 
 const EMPTY_PATCH: PatchResponse = {
@@ -19,6 +19,25 @@ function makeDecisionVuln(id: string): DecisionVuln {
     hosts: [],
   }
 }
+
+const rule = (patch: Partial<TriageRule>): TriageRule => ({
+  id: 7,
+  vuln_id: "CVE-2026-0003",
+  severity: "High",
+  kev: false,
+  scope: "global",
+  scope_label: "Every host",
+  host_id: 0,
+  target_id: 0,
+  group: "",
+  status: "ignored",
+  note: "Until the rebuild",
+  expires_at: "",
+  expired: false,
+  created_at: "2026-01-01T00:00:00Z",
+  updated_at: "2026-01-01T00:00:00Z",
+  ...patch,
+})
 
 describe("DecisionForm and RemoveRule", () => {
   afterEach(() => {
@@ -86,8 +105,79 @@ describe("DecisionForm and RemoveRule", () => {
 
     await waitFor(() => expect(onDone).toHaveBeenCalledTimes(1))
     const body = JSON.parse((fetchMock.mock.calls[0][1] as RequestInit).body as string)
-    const expectedDay = new Date(Date.now() + 30 * 86_400_000).toISOString().slice(0, 10)
-    expect(body.expires_at).toBe(`${expectedDay}T23:59:59Z`)
+    const end = new Date()
+    end.setDate(end.getDate() + 30)
+    end.setHours(23, 59, 59, 0)
+    expect(Date.parse(body.expires_at)).toBe(end.getTime())
+  })
+
+  // The day someone picks is the day they see afterwards, wherever they are.
+  describe.each([
+    ["Asia/Riyadh", "2027-01-15T20:59:59Z"],
+    ["UTC", "2027-01-15T23:59:59Z"],
+    ["America/New_York", "2027-01-16T04:59:59Z"],
+  ])("end date in %s", (zone, stored) => {
+    const before = process.env.TZ
+    beforeEach(() => {
+      process.env.TZ = zone
+    })
+    afterEach(() => {
+      vi.useRealTimers()
+      if (before === undefined) delete process.env.TZ
+      else process.env.TZ = before
+    })
+
+    it("ends at the end of the chosen day and shows that day", async () => {
+      const fetchMock = vi.fn().mockResolvedValue(new Response(JSON.stringify({ applied: 1, skipped: [] }), { status: 200 }))
+      vi.stubGlobal("fetch", fetchMock)
+      const user = userEvent.setup()
+      const onDone = vi.fn()
+
+      const form = renderWithProviders(<DecisionForm vulns={[makeDecisionVuln("CVE-2026-0003")]} onDone={onDone} />)
+      screen.getByRole("combobox", { name: "Ends on" }).focus()
+      await user.keyboard("{ArrowDown}")
+      await user.click(await screen.findByRole("option", { name: "Custom date" }))
+      fireEvent.change(screen.getByLabelText("Expiration date"), { target: { value: "2027-01-15" } })
+      await user.type(screen.getByLabelText(/Reason/), "Until the rebuild")
+      await user.click(screen.getByRole("button", { name: "Save decision" }))
+      await waitFor(() => expect(onDone).toHaveBeenCalledTimes(1))
+      const body = JSON.parse((fetchMock.mock.calls[0][1] as RequestInit).body as string)
+      expect(body.expires_at).toBe(stored)
+      form.unmount()
+
+      const saved = rule({ expires_at: stored })
+      renderWithProviders(<><RuleText rule={saved} /><DecisionForm vulns={[makeDecisionVuln("CVE-2026-0003")]} rules={[saved]} /></>)
+      expect(screen.getByText("Until 15 Jan 2027")).toBeInTheDocument()
+      expect(screen.getByLabelText("Expiration date")).toHaveValue("2027-01-15")
+    })
+
+    it("counts the days of a preset from the local day", async () => {
+      vi.useFakeTimers({ now: new Date("2027-01-15T22:30:00Z"), toFake: ["Date"] })
+      const fetchMock = vi.fn().mockResolvedValue(new Response(JSON.stringify({ applied: 1, skipped: [] }), { status: 200 }))
+      vi.stubGlobal("fetch", fetchMock)
+      const user = userEvent.setup()
+      const onDone = vi.fn()
+      renderWithProviders(<DecisionForm vulns={[makeDecisionVuln("CVE-2026-0005")]} onDone={onDone} />)
+      screen.getByRole("combobox", { name: "Ends on" }).focus()
+      await user.keyboard("{ArrowDown}")
+      await user.click(await screen.findByRole("option", { name: "In 7 days" }))
+      await user.type(screen.getByLabelText(/Reason/), "Until the rebuild")
+      await user.click(screen.getByRole("button", { name: "Save decision" }))
+      await waitFor(() => expect(onDone).toHaveBeenCalledTimes(1))
+      const body = JSON.parse((fetchMock.mock.calls[0][1] as RequestInit).body as string)
+      expect(body.expires_at).toBe({ "Asia/Riyadh": "2027-01-23T20:59:59Z", UTC: "2027-01-22T23:59:59Z", "America/New_York": "2027-01-23T04:59:59Z" }[zone])
+    })
+
+    it("offers the local day as the earliest one", () => {
+      vi.useFakeTimers({ now: new Date("2027-01-15T22:30:00Z") })
+      renderWithProviders(<DecisionForm vulns={[makeDecisionVuln("CVE-2026-0004")]} rules={[rule({ expires_at: stored.replace("2027", "2028") })]} />)
+      expect(screen.getByLabelText("Expiration date")).toHaveAttribute("min", zone === "Asia/Riyadh" ? "2027-01-16" : "2027-01-15")
+    })
+  })
+
+  it("keeps the line breaks of a reason", () => {
+    renderWithProviders(<RuleText rule={rule({ note: "Not reachable\nAsk the owner" })} />)
+    expect(screen.getByText(/Not reachable/)).toHaveClass("whitespace-pre-line")
   })
 
   it("chunks bulk triage submissions into batches of at most 200 vulnerability IDs", async () => {
@@ -383,6 +473,27 @@ describe("DecisionForm and RemoveRule", () => {
     scopeTrigger.focus()
     await user.keyboard("{ArrowDown}")
     expect(await screen.findByRole("option", { name: "Only nginx:1.25 on web-02" })).toBeInTheDocument()
+  })
+
+  it("says when a reason is too long instead of cutting it", async () => {
+    const fetchMock = vi.fn().mockImplementation(async () => new Response(JSON.stringify({ applied: 1, skipped: [] }), { status: 200 }))
+    vi.stubGlobal("fetch", fetchMock)
+    const user = userEvent.setup()
+    renderWithProviders(<DecisionForm vulns={[makeDecisionVuln("CVE-2026-0001")]} />)
+    const reason = screen.getByRole("textbox", { name: "Reason" })
+    await user.click(reason)
+    await user.paste("س".repeat(2001))
+    expect(reason).toHaveValue("س".repeat(2001))
+    expect(reason).toHaveAccessibleDescription(/2,001 characters/)
+    await user.click(screen.getByRole("button", { name: "Save decision" }))
+    expect(fetchMock).not.toHaveBeenCalled()
+    expect(reason).toHaveFocus()
+
+    await user.type(reason, "{Backspace}")
+    expect(reason).toBeValid()
+    await user.click(screen.getByRole("button", { name: "Save decision" }))
+    await waitFor(() => expect(fetchMock).toHaveBeenCalled())
+    expect(JSON.parse(fetchMock.mock.calls[0][1].body).note).toBe("س".repeat(2000))
   })
 
   it("disables Save decision when DecisionForm receives no vulnerabilities", async () => {
