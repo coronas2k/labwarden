@@ -537,14 +537,23 @@ check "image_target cuts at 512 bytes with an image ID too" 0 test "$(ENGINE_LAB
 
 # Images that share a reference: only the one the tag points to keeps the name.
 WORK=$(mktemp -d)
-image_id_of() { [ -z "$TAG" ] || echo "$TAG"; }
-printf '%s\n' 'sha256:aaaaaaaaaaaa1 c1 app:1' 'sha256:bbbbbbbbbbbb1 c2 app:1' 'sha256:cccccccccccc1 c3 my db:2' >"$WORK/images.txt"
+image_id_of() { [ "$TAG" != fails ] && { [ -z "$TAG" ] || echo "$TAG"; }; }
+running() { printf '%s\n' "$@" >"$WORK/images.raw" && sort -u -k1,1 "$WORK/images.raw" >"$WORK/images.txt"; }
+running 'sha256:aaaaaaaaaaaa1 c1 app:1' 'sha256:bbbbbbbbbbbb1 c2 app:1' 'sha256:cccccccccccc1 c3 my db:2'
 names() { image_targets && tr '\n' ';' <"$WORK/names.txt"; }
 check "image_targets: the older image gets its ID" 0 test "$(ENGINE_LABEL='' TAG=sha256:bbbbbbbbbbbb1 names)" = "app:1@aaaaaaaaaaaa;app:1;my db:2;"
 check "image_targets: so it does on a user's engine" 0 test "$(ENGINE_LABEL=alice TAG=sha256:bbbbbbbbbbbb1 names)" = "app:1@aaaaaaaaaaaa (alice);app:1 (alice);my db:2 (alice);"
 check "image_targets: both do when the tag points to neither" 0 test "$(ENGINE_LABEL='' TAG=sha256:dddddddddddd1 names)" = "app:1@aaaaaaaaaaaa;app:1@bbbbbbbbbbbb;my db:2;"
 check "image_targets: and when the tag is gone" 0 test "$(ENGINE_LABEL='' TAG='' names)" = "app:1@aaaaaaaaaaaa;app:1@bbbbbbbbbbbb;my db:2;"
-sed -i 1d "$WORK/images.txt"
+check "image_targets: neither has a name when the engine does not say where the tag points" 0 test "$(ENGINE_LABEL='' TAG=fails names)" = ";;my db:2;"
+# The older image also runs under a tag of its own, listed first or last.
+for order in 'c0 app:stable' 'c9 app:stable'; do
+	running "sha256:aaaaaaaaaaaa1 $order" 'sha256:aaaaaaaaaaaa1 c1 app:1' 'sha256:bbbbbbbbbbbb1 c2 app:1'
+	check "image_targets: the older image gets its ID with another tag too ($order)" 0 test "$(ENGINE_LABEL='' TAG=sha256:bbbbbbbbbbbb1 names)" = "app:1@aaaaaaaaaaaa;app:1;"
+done
+running 'sha256:aaaaaaaaaaaa1 c1 app:1' 'sha256:aaaaaaaaaaaa1 c2 app:1'
+check "image_targets: two containers of one image share no name" 0 test "$(ENGINE_LABEL='' TAG=fails names)" = "app:1;"
+running 'sha256:bbbbbbbbbbbb1 c2 app:1' 'sha256:cccccccccccc1 c3 my db:2'
 check "image_targets: an image alone under its name keeps it, wherever the tag points" 0 test "$(ENGINE_LABEL='' TAG=sha256:dddddddddddd1 names)" = "app:1;my db:2;"
 rm -rf "$WORK"
 
@@ -1126,7 +1135,8 @@ case "$1 $2" in
 	eval "n=\${$#}"
 	id=$(awk -v n="$n" '$3 == n || $2 == n {print $2; exit}' "$STUB/containers")
 	[ "$n" != redis:7 ] || [ ! -e "$STUB/moved" ] || id=$(cat "$STUB/moved")
-	kept "$id" || exit 1
+	[ ! -e "$STUB/no-lookup" ] || [ "$n" != redis:7 ] || { echo "Cannot connect to the Docker daemon" >&2 && exit 1; }
+	kept "$id" || { echo "Error response from daemon: No such image: $n" >&2 && exit 1; }
 	case "$4" in *RepoDigests*) echo '"repo_digests":[],"created":""' ;; *) echo "$id" ;; esac ;;
 "save -o") kept "$4" && echo "$4" >"$3" ;;
 "export -o") tar -cf "$3" -C "$STUB/rootfs" etc ;;
@@ -1300,6 +1310,13 @@ check "cache: the image the tag points to keeps the plain name" 0 holds redis:7 
 check "cache: the other one is held under its ID" 0 holds redis:7@i8 sha256:i8
 agent_run
 check "cache: then both are unchanged" 0 cataloged ""
+: >"$STUB/no-lookup"
+agent_run
+check "cache: a failed tag lookup fails the run" 0 grep -q 'could not look up which image redis:7 points to' "$STUB/out"
+check "cache: and catalogs neither image" 0 cataloged ""
+check "cache: and retires none" 0 eval 'holds redis:7 sha256:i7 && holds redis:7@i8 sha256:i8'
+rm "$STUB/no-lookup"
+agent_run
 running 'c1 sha256:i1 nginx:latest' 'c2 sha256:i7 redis:7'
 agent_run
 check "cache: the image left is not cataloged again" 0 cataloged ""

@@ -20,7 +20,7 @@ import (
 //     decisions until then;
 //   - a target shows the upload that arrived last of those that were matched;
 //   - a container shows the target of its own image, also when another running
-//     image has the same tag;
+//     image has the same tag, and none while its own has no result;
 //   - a finding is new once, however often its target disappears and returns.
 //
 // Data was lost before between two features that were each right on their own.
@@ -54,6 +54,7 @@ type lifeHost struct {
 	note, decision string
 	agent          bool              // enrolled, else scanned from a registry
 	listed         bool              // reported its two containers
+	olderOwn       bool              // the older image has a name of its own
 	live           map[string]string // target: SHA of its SBOM, "" when not checked
 	images         map[string]int64  // registry images: central target ID
 	scanned        map[string]bool   // targets that ever had a result
@@ -181,6 +182,7 @@ func (l *lifecycle) match(u lifeUpload) {
 	}
 	l.matched[key] = u.job.ID
 	u.host.live[a.Target], u.host.scanned[a.Target] = a.SHA256, true
+	u.host.olderOwn = u.host.olderOwn || a.Target == olderTarget
 }
 
 // finishRun reports a complete run that found one target and no other, and a
@@ -191,12 +193,14 @@ func (l *lifecycle) finishRun(name, target string) {
 		return
 	}
 	l.did("%s finishes a run with only %s", name, target)
-	_, err := l.st.CompleteRunWithImages(l.t.Context(), store.IngestMeta{Host: name, Kind: "vm"}, "ok", []string{target}, []store.ContainerImage{
+	images := []store.ContainerImage{
 		{Container: "older", Ref: "app", Repository: "app", ImageID: olderImage},
 		{Container: "newer", Ref: "app", Repository: "app", ImageID: newerImage},
-	}, nil)
+	}
+	store.SetOwnTargets(images, []string{target}) // as the API does
+	_, err := l.st.CompleteRunWithImages(l.t.Context(), store.IngestMeta{Host: name, Kind: "vm"}, "ok", []string{target}, images, nil)
 	l.must(err)
-	h.listed = true
+	h.listed, h.olderOwn = true, target == olderTarget
 	maps.DeleteFunc(h.live, func(tg, _ string) bool { return tg != target })
 }
 
@@ -317,7 +321,7 @@ func (l *lifecycle) check() {
 			images, err := l.st.ListImages(ctx, store.ImageFilter{HostID: row.ID}, store.Page{})
 			l.must(err)
 			got, want := map[string]int64{}, map[string]int64{olderImage: ids["app"], newerImage: ids["app"]}
-			if ids[olderTarget] != 0 {
+			if h.olderOwn {
 				want[olderImage] = ids[olderTarget]
 			}
 			for _, img := range images.Items {

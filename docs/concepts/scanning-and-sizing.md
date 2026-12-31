@@ -18,11 +18,13 @@ This page explains when scans run and what hardware they need. Agents list packa
 When a tag moves and only some of its containers are started again, a host runs two images under one reference. Each gets a result of its own:
 
 - The image the tag points to now keeps the plain name, such as `myapp:latest`.
-- Every other one is named after its image ID as well: `myapp:latest@3f1c0a9b2d4e`. If the tag points to none of the running images, all of them are named that way until one has the tag again.
+- Every other one is named after its image ID as well: `myapp:latest@3f1c0a9b2d4e`, also when it runs under a second tag. If the tag points to none of the running images, all of them are named that way until one has the tag again.
 
-On **Images**, each container shows the findings of its own image. Findings already known under the plain name keep their age and do not alert again. Decisions for everywhere, a group or the host apply to the older image too; a decision for the target `myapp:latest` alone does not.
+On **Images**, each container shows the findings of its own image, or none while that image has no result yet. An image's findings keep their age and do not alert again when its name changes, in either direction. Decisions for everywhere, a group or the host apply to the older image too; a decision for the target `myapp:latest` alone does not.
 
 Once a single image is left under the reference, the next run uses the plain name again and retires the other one.
+
+If Docker does not answer when the agent asks which image the tag points to, that run scans none of the images that share it and ends as failed. The dashboard keeps what it has, and the next run tries again.
 
 ### When nothing changed
 
