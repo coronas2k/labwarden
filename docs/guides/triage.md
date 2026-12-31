@@ -24,7 +24,7 @@ When multiple rules match a finding, the most specific active rule wins.
 
 ## Expiring exceptions
 
-When you create a rule, you can set it to expire after a number of days or on a date (`YYYY-MM-DD`, at the end of that day in UTC). After it expires:
+When you create a rule, you can set it to expire after a number of days or on a date (until 23:59 that day, in your browser's time zone). After it expires:
 
 - The rule stops suppressing the finding automatically.
 - The finding returns to active status; expired rules remain visible in the audit trail for 30 days before being pruned automatically.

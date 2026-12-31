@@ -68,14 +68,10 @@ func deref(s *string) string {
 	return *s
 }
 
+// clean is for one-line values: it drops every control character, line breaks
+// included, and cuts the value at max bytes.
 func clean(s string, max int) string {
-	s = strings.ToValidUTF8(s, "")
-	s = strings.TrimSpace(strings.Map(func(r rune) rune {
-		if r < 32 || r == 127 {
-			return -1
-		}
-		return r
-	}, s))
+	s = dropControl(s, "")
 	if len(s) > max {
 		for max > 0 && !utf8.RuneStart(s[max]) {
 			max--
@@ -83,6 +79,29 @@ func clean(s string, max int) string {
 		s = s[:max]
 	}
 	return s
+}
+
+// maxNote matches NOTE_MAX in web/src/lib/format.ts.
+const maxNote = 2000
+
+// noteText is for text somebody typed into a text area. Line breaks (as \n) and
+// tabs stay, and a text over maxNote characters is refused, never cut.
+func noteText(s string) (string, error) {
+	s = dropControl(strings.NewReplacer("\r\n", "\n", "\r", "\n").Replace(s), "\n\t")
+	if n := utf8.RuneCountInString(s); n > maxNote {
+		return "", fmt.Errorf("%w: the text has %d characters, at most %d are allowed", store.ErrInvalid, n, maxNote)
+	}
+	return s, nil
+}
+
+// dropControl removes control characters other than keep, and outer space.
+func dropControl(s, keep string) string {
+	return strings.TrimSpace(strings.Map(func(r rune) rune {
+		if (r < 32 || r == 127) && !strings.ContainsRune(keep, r) {
+			return -1
+		}
+		return r
+	}, strings.ToValidUTF8(s, "")))
 }
 
 // body returns the request body, transparently gunzipped and size-limited.

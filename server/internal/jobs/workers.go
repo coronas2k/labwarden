@@ -221,12 +221,15 @@ func (w *scheduleWorker) Work(ctx context.Context, _ *river.Job[ScheduleArgs]) e
 // the result; an unchanged SBOM is recorded without running grype. An agent
 // retrying the same upload of a run is matched once.
 type MatchSBOMArgs struct {
-	SHA256 string           `json:"sha256" river:"unique"`
-	Size   int64            `json:"size"`
-	Host   string           `json:"host" river:"unique"`
-	Target string           `json:"target" river:"unique"`
-	RunID  string           `json:"run_id" river:"unique"`
-	Meta   store.IngestMeta `json:"meta"`
+	SHA256 string `json:"sha256" river:"unique"`
+	Size   int64  `json:"size"`
+	Host   string `json:"host" river:"unique"`
+	Target string `json:"target" river:"unique"`
+	RunID  string `json:"run_id" river:"unique"`
+	// HostSince: see store.IngestMeta. Unique, so that an upload for a host
+	// that was deleted and added again is not taken for the old host's.
+	HostSince string           `json:"host_since,omitempty" river:"unique"`
+	Meta      store.IngestMeta `json:"meta"`
 }
 
 func (MatchSBOMArgs) Kind() string { return "match_sbom" }
@@ -250,7 +253,15 @@ func (w *matchSBOMWorker) Work(ctx context.Context, job *river.Job[MatchSBOMArgs
 	}
 	a := job.Args
 	meta := a.Meta
-	meta.SBOMSHA, meta.SBOMSize = a.SHA256, a.Size
+	meta.SBOMSHA, meta.SBOMSize, meta.HostSince = a.SHA256, a.Size, a.HostSince
+	meta.Outdated = func(ctx context.Context) (bool, error) { return w.q.newerUpload(ctx, job.ID, a) }
+	// Asked again when the result is written; here it saves running grype.
+	if newer, err := meta.Outdated(ctx); err != nil {
+		return fmt.Errorf("look for a newer upload of %s/%s: %w", a.Host, a.Target, err)
+	} else if newer {
+		w.skipped(ctx, a)
+		return nil
+	}
 	same, err := w.q.sc.RecordUnchanged(ctx, meta)
 	if err != nil {
 		return fmt.Errorf("record %s/%s: %w", a.Host, a.Target, err)
@@ -272,10 +283,18 @@ func (w *matchSBOMWorker) Work(ctx context.Context, job *river.Job[MatchSBOMArgs
 	if err != nil { // the error handler records the final failure
 		return fmt.Errorf("match %s/%s: %w", a.Host, a.Target, err)
 	}
+	if res.Superseded {
+		w.skipped(ctx, a)
+		return nil
+	}
 	if res.NeedsPackageIndex {
 		w.q.EnqueueIndexPackages(ctx, res.TargetID, a.SHA256)
 	}
 	w.q.event(ctx, "info", a.Meta, fmt.Sprintf("matched SBOM for %s: %d findings (%d new, %d fixed)",
 		res.Target, res.Findings, res.New, res.Fixed))
 	return nil
+}
+
+func (w *matchSBOMWorker) skipped(ctx context.Context, a MatchSBOMArgs) {
+	w.q.event(ctx, "info", a.Meta, fmt.Sprintf("skipped an SBOM for %s: a newer one took its place, or the host was deleted", a.Target))
 }

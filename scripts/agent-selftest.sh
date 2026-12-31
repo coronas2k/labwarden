@@ -1172,7 +1172,8 @@ while [ $# -gt 0 ]; do
 	shift
 done
 case "$url" in
-*/ingest/enroll) printf '{"credential":"vxa_new"}' >"$out" && printf 201 && exit 0 ;;
+*/ingest/enroll) [ ! -e "$STUB/refuse" ] || { printf '{"error":"name in use"}' >"$out" && printf 409 && exit 0; }
+	printf '{"credential":"vxa_new"}' >"$out" && printf 201 && exit 0 ;;
 */ingest/sboms) [ ! -e "$STUB/old" ] || exit 22 ;; # a dashboard without this answer
 */ingest/sbom*)
 	[ -e "$STUB/fail-once" ] && rm "$STUB/fail-once" && { [ -n "$w" ] && printf 503; exit 22; }
@@ -1202,6 +1203,12 @@ held_line() { echo "$(printf '{"image":"%s"}\n' "$2" | sha256sum | cut -d' ' -f1
 holds() { grep -qxF "$(held_line "$1" "$2")" "$STUB/dashboard.held"; } # holds <target> <what its SBOM was made of>
 running() { printf '%s\n' "$@" >"$STUB/containers"; }
 all="docker:nginx:latest docker:redis:7 "
+
+running
+: >"$STUB/refuse"
+agent_run LABWARDEN_HOST=other LABWARDEN_STATE="$STUB/refused"
+check "enroll: a refusal shows the dashboard's reason" 0 grep -q "enrollment refused: .*name in use" "$STUB/out"
+rm -r "$STUB/refuse" "$STUB/refused"
 
 running 'c1 sha256:i1 nginx:1' 'c2 sha256:i2 redis:7'
 agent_run

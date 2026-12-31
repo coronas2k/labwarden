@@ -27,7 +27,7 @@ Exchanges a valid enrollment token (`vxe_…`) for a per-host credential (`vxa_�
 - **Responses:**
   - `201 Created` — returns `{"host": "<hostname>", "credential": "vxa_…"}`, which the agent stores in `/var/lib/labwarden/credential` (mode `0600`).
   - `401 Unauthorized` — missing, invalid, revoked, expired, or exhausted enrollment token.
-  - `409 Conflict` — that host name already holds an active credential. Reset it on the host's page before re-enrolling.
+  - `409 Conflict` — that host name already holds an active credential. Reset it on the host's page before re-enrolling. Also returned while a registry scan uses the name; once its last image is removed, an agent can enroll and takes over the host.
   - `429 Too Many Requests` — client IP is temporarily locked out after repeated bad enrollment attempts.
 
 If an enrolled agent later receives `401` on a credentialed ingest call (for example, after an admin clicked **Reset credential**), it attempts to re-enroll once using its configured token.
@@ -81,6 +81,7 @@ Uploads a Syft JSON SBOM for one scan target and queues asynchronous Grype match
 - **Query parameters:** `host` (required), `target`, `kind`, `group`, `os`, `arch`, `ip`, `agent_version`, `interval`, `run_id`, `duration_ms`
 - **Size limits:** Compressed body capped at `LABWARDEN_MAX_REPORT_MB` (default `256` MiB); decompressed gzip stream capped at `4 × LABWARDEN_MAX_REPORT_MB` to block decompression bombs.
 - **Idempotency:** Retrying the same `(host, target, run_id)` is deduplicated and not matched twice.
+- **Order:** When several uploads of one target are waiting, the one that arrived last wins: an older one is skipped once a newer one is being matched or was matched. An upload is also skipped when its host was deleted after it arrived.
 - **Responses:**
   - `202 Accepted` — `{"queued": true, "job_id": <id>}`
   - `413 Payload Too Large` — upload or decompressed stream exceeds configured limit

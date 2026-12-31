@@ -101,15 +101,68 @@ func TestRevokedBootstrapTokenStaysRevoked(t *testing.T) {
 	}
 }
 
-func TestCentralHostCannotEnroll(t *testing.T) {
+// A host stays when its registry images are removed. An agent can take it over
+// once the last one is gone, not before.
+func TestAgentTakesOverALeftoverCentralHost(t *testing.T) {
 	ctx := context.Background()
 	s := openTest(t)
-	if _, err := s.Heartbeat(ctx, IngestMeta{Host: "registry", Kind: "central"}); err != nil {
+	var images []*CentralTarget
+	for _, ref := range []string{"alpine:3.20", "nginx:1.27"} {
+		c, err := s.CreateCentralTarget(ctx, CentralTarget{Ref: ref, HostName: "nas"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := s.IngestReport(ctx, IngestMeta{Host: "nas", Kind: "central", Target: ref}, fixture(t, "app-dir.json")); err != nil {
+			t.Fatal(err)
+		}
+		images = append(images, c)
+	}
+	host := func() HostRow {
+		t.Helper()
+		l, err := s.ListHosts(ctx, HostFilter{}, Page{})
+		if err != nil || len(l.Items) != 1 {
+			t.Fatalf("hosts = %+v, %v; want one", l, err)
+		}
+		return l.Items[0]
+	}
+	before, notes := host(), "rack 2"
+	if err := s.UpdateHost(ctx, before.ID, nil, &notes); err != nil {
 		t.Fatal(err)
 	}
-	_, tok, _ := s.CreateToken(ctx, "lab", 0, 0)
-	if _, err := s.Enroll(ctx, tok, "registry", ""); !errors.Is(err, ErrConflict) {
-		t.Fatalf("enroll central host: %v, want ErrConflict", err)
+	_, tok, _ := s.CreateToken(ctx, "lab", 0, 1)
+	for _, c := range images {
+		if _, err := s.Enroll(ctx, tok, "nas", ""); !errors.Is(err, ErrConflict) {
+			t.Fatalf("enroll while %s is scanned: %v, want ErrConflict", c.Ref, err)
+		}
+		if err := s.DeleteCentralTarget(ctx, c.ID); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := s.Enroll(ctx, tok, "nas", ""); err != nil {
+		t.Fatalf("enroll on a leftover host: %v", err)
+	}
+	if _, err := s.CreateCentralTarget(ctx, CentralTarget{Ref: "redis:7", HostName: "nas"}); !errors.Is(err, ErrConflict) {
+		t.Fatalf("registry scan under the agent's name: %v, want ErrConflict", err)
+	}
+	// Its first run makes it an agent host; the registry images are gone from it.
+	m := IngestMeta{Host: "nas", Kind: "vm", Target: "/"}
+	if _, err := s.IngestReport(ctx, m, fixture(t, "app-dir.json")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.CompleteRun(ctx, m, "ok", []string{"/"}); err != nil {
+		t.Fatal(err)
+	}
+	if h := host(); h.ID != before.ID || h.FirstSeen != before.FirstSeen || h.Notes != notes || h.Kind != "vm" {
+		t.Fatalf("host = %+v, want the same one as a vm", h)
+	}
+	targets, err := s.HostTargets(ctx, before.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tg := range targets {
+		if (tg.RetiredAt == "") != (tg.Name == "/") {
+			t.Errorf("target %s retired at %q", tg.Name, tg.RetiredAt)
+		}
 	}
 }
 
