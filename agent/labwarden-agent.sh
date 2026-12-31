@@ -197,7 +197,7 @@ enroll() {
 	case "$_code" in
 	201) ;;
 	401) log error "enrollment refused: the token is unknown, revoked, expired or used up; create a new one in Settings and re-run install.sh" && return 1 ;;
-	409) log error "$LABWARDEN_HOST is already enrolled; reset its agent credential on the host's page in the dashboard" && return 1 ;;
+	409) log error "enrollment refused: $(printable "$WORK/enrolled.json")" && return 1 ;;
 	*) log error "enrollment failed (HTTP ${_code:-none}); will try again on the next run" && return 1 ;;
 	esac
 	_cred=$(sed -n 's/.*"credential":"\([A-Za-z0-9_]*\)".*/\1/p' "$WORK/enrolled.json")
