@@ -296,3 +296,107 @@ func TestRoutePendingAlertsBigBacklog(t *testing.T) {
 		t.Fatalf("outbox %d, channels %d and %d; want 0, %d, %d", left, zero, seven, total, total)
 	}
 }
+
+// One channel delivered the alerts and one could not. When the image gets
+// another name, only the second still has to tell them, for a week at most.
+func TestCarriedAlertsPerChannel(t *testing.T) {
+	const own = "app:1@aaaaaaaaaaaa"
+	ctx := t.Context()
+	setup := func(t *testing.T) (s *Store, in func(string, *grype.Report), waiting func(int64) map[string]int, a, fixed *grype.Report) {
+		s = openTest(t)
+		in = func(target string, r *grype.Report) {
+			t.Helper()
+			if _, err := s.IngestReport(ctx, IngestMeta{Host: "h", Kind: "docker", Target: target, Source: "server"}, r); err != nil {
+				t.Fatal(err)
+			}
+			if err := s.RoutePendingAlerts(ctx, []int64{1, 7}); err != nil {
+				t.Fatal(err)
+			}
+		}
+		waiting = func(channel int64) map[string]int {
+			t.Helper()
+			rows, err := s.ListPendingAlerts(ctx, channel, anyTime, 5000)
+			if err != nil {
+				t.Fatal(err)
+			}
+			n := map[string]int{}
+			var resolved []int64
+			for _, r := range rows {
+				if r.Resolved {
+					resolved = append(resolved, r.ID)
+				} else {
+					n[r.Target]++
+				}
+			}
+			if err := s.ResolvePendingAlerts(ctx, resolved); err != nil { // as a flush does
+				t.Fatal(err)
+			}
+			return n
+		}
+		rep := *fixture(t, "alpine312.json")
+		a, fixed = withImage(rep, "sha256:a"), withImage(rep, "sha256:b")
+		fixed.Matches = nil
+		in("app:1", a)
+		for _, q := range []string{`DELETE FROM notify_chan_pending WHERE channel_id = 1`, `UPDATE notify_chan_pending SET attempts = 3`} {
+			if _, err := s.w.ExecContext(ctx, q); err != nil {
+				t.Fatal(err)
+			}
+		}
+		return s, in, waiting, a, fixed
+	}
+	want := func(t *testing.T, what string, got map[string]int, target string, n int) {
+		t.Helper()
+		if n == 0 && len(got) > 0 || n > 0 && (len(got) != 1 || got[target] != n) {
+			t.Errorf("%s: %v waiting, want %d for %q", what, got, n, target)
+		}
+	}
+
+	t.Run("renamed", func(t *testing.T) {
+		_, in, waiting, a, fixed := setup(t)
+		n := waiting(7)["app:1"]
+		if n == 0 {
+			t.Fatal("nothing waits")
+		}
+		in("app:1", fixed)
+		want(t, "fixed under the old name", waiting(7), "", 0)
+		in(own, a)
+		want(t, "the channel that failed", waiting(7), own, n)
+		want(t, "the channel that delivered", waiting(1), "", 0)
+		in("app:1", a) // back, while the alerts still wait under the other name
+		in(own, a)
+		if got := waiting(7); got[own] != n || got["app:1"] != n {
+			t.Errorf("after a second rename: %v waiting, want %d under each name", got, n)
+		}
+	})
+	t.Run("the tag moves back before the next try", func(t *testing.T) {
+		_, in, waiting, a, fixed := setup(t)
+		n := waiting(7)["app:1"]
+		in("app:1", fixed)
+		in("app:1", a)
+		want(t, "back", waiting(7), "app:1", n)
+	})
+	t.Run("the new name had the findings before", func(t *testing.T) {
+		s, in, waiting, a, _ := setup(t)
+		in(own, a)
+		same := withImage(*a, "sha256:b")
+		in("app:1", same)
+		if _, err := s.w.ExecContext(ctx, `DELETE FROM notify_chan_pending WHERE target = 'app:1'`); err != nil { // delivered
+			t.Fatal(err)
+		}
+		in("app:1", a)
+		if got := waiting(7); got["app:1"] != 0 || got[own] == 0 {
+			t.Errorf("%v waiting, want none for app:1", got)
+		}
+	})
+	t.Run("after a week", func(t *testing.T) {
+		s, in, waiting, a, fixed := setup(t)
+		in("app:1", fixed)
+		waiting(7)
+		if _, err := s.w.ExecContext(ctx, `UPDATE notify_chan_pending SET resolved_at = ?`, stamp(time.Now().AddDate(0, 0, -8))); err != nil {
+			t.Fatal(err)
+		}
+		in("app:1", fixed)
+		in(own, a)
+		want(t, "after a week", waiting(7), "", 0)
+	})
+}

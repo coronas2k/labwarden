@@ -59,6 +59,10 @@ func (s *Store) RoutePendingAlerts(ctx context.Context, channels []int64) error 
 		WHERE channel_id NOT IN (SELECT value FROM json_each(?))`, string(raw)); err != nil {
 		return err
 	}
+	if _, err := s.w.ExecContext(ctx, `DELETE FROM notify_chan_pending WHERE resolved_at <> '' AND resolved_at < ?`,
+		stamp(time.Now().UTC().AddDate(0, 0, -7))); err != nil { // as long as pruneTargetFindingsTx keeps the findings
+		return err
+	}
 	for {
 		n, err := s.routeBatch(ctx, string(raw))
 		if err != nil || n < routeBatch {
@@ -102,7 +106,7 @@ func (s *Store) ListPendingAlerts(ctx context.Context, channel int64, at time.Ti
 		p.attempts > 0 AND NOT EXISTS (SELECT 1 FROM targets t JOIN findings f ON f.scan_id = t.latest_scan_id
 			WHERE t.id = p.target_id AND f.vuln_id = p.vuln_id)
 		FROM notify_chan_pending p JOIN hosts h ON h.id = p.host_id
-		WHERE p.channel_id = ? AND p.next_at <= ? ORDER BY p.id LIMIT ?`, channel, at.Unix(), limit)
+		WHERE p.channel_id = ? AND p.next_at <= ? AND p.resolved_at = '' ORDER BY p.id LIMIT ?`, channel, at.Unix(), limit)
 	if err != nil {
 		return nil, err
 	}
@@ -120,6 +124,22 @@ func (s *Store) ListPendingAlerts(ctx context.Context, channel int64, at time.Ti
 		out = append(out, a)
 	}
 	return out, rows.Err()
+}
+
+// ResolvePendingAlerts takes queued rows by id out of delivery, but keeps them:
+// the target may have lost the vulnerability because its image gave the name to
+// another one. When that image is scanned under its new name, carryAlertsTx
+// queues them for it. RoutePendingAlerts deletes them after a week.
+func (s *Store) ResolvePendingAlerts(ctx context.Context, ids []int64) error {
+	if len(ids) == 0 {
+		return nil
+	}
+	raw, err := json.Marshal(ids)
+	if err != nil {
+		return err
+	}
+	_, err = s.w.ExecContext(ctx, `UPDATE notify_chan_pending SET resolved_at = ? WHERE id IN (SELECT value FROM json_each(?))`, now(), string(raw))
+	return err
 }
 
 // DeletePendingAlerts drops queued rows by id (delivered, filtered out or

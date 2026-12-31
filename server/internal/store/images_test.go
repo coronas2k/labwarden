@@ -715,7 +715,7 @@ func TestRenamedImageKeepsItsFindings(t *testing.T) {
 						match := func(first int) {
 							for j := range images { // the newest image first
 								im := images[len(images)-1-j]
-								m := IngestMeta{Host: "h", Kind: "docker", Target: im.target, Source: "agent"}
+								m := IngestMeta{Host: "h", Kind: "docker", Target: im.target, Source: "server"}
 								for range first {
 									if _, err := s.IngestReport(ctx, m, reps[im.image]); err != nil {
 										t.Fatal(err)
@@ -761,25 +761,26 @@ func TestRenamedImageKeepsItsFindings(t *testing.T) {
 func TestKnownFindingsStayWithTheirImage(t *testing.T) {
 	s, ctx := openTest(t), t.Context()
 	rep := *fixture(t, "alpine312.json")
-	ingest := func(target, source, image string) *IngestResult {
+	// The source is "server" for agents' uploads too, as the matching job sets it.
+	ingest := func(target, kind, image string) *IngestResult {
 		t.Helper()
-		res, err := s.IngestReport(ctx, IngestMeta{Host: "h", Kind: "docker", Target: target, Source: source}, withImage(rep, image))
+		res, err := s.IngestReport(ctx, IngestMeta{Host: "h", Kind: kind, Target: target, Source: "server"}, withImage(rep, image))
 		if err != nil {
 			t.Fatal(err)
 		}
 		return res
 	}
-	first := ingest("app:1", "agent", "sha256:a")
+	first := ingest("app:1", "docker", "sha256:a")
 	for _, c := range []struct {
-		name, target, source, image string
+		name, target, kind, image string
 		known                       bool
 	}{
-		{"the same image under another tag", "app:2", "agent", "sha256:a", true},
-		{"another image", "db:1", "agent", "sha256:b", false},
-		{"another engine", "app:1 (alice)", "agent", "sha256:a", false},
-		{"a registry scan", "app:3", "server", "sha256:a", false},
+		{"the same image under another tag", "app:2", "docker", "sha256:a", true},
+		{"another image", "db:1", "docker", "sha256:b", false},
+		{"another engine", "app:1 (alice)", "docker", "sha256:a", false},
+		{"a registry scan", "app:3", "central", "sha256:a", false},
 	} {
-		res := ingest(c.target, c.source, c.image)
+		res := ingest(c.target, c.kind, c.image)
 		if got := len(res.NewFindings) == 0; got != c.known || !got && len(res.NewFindings) != res.Findings {
 			t.Errorf("%s: %d of %d findings are new, known should be %v", c.name, len(res.NewFindings), res.Findings, c.known)
 		}
@@ -793,7 +794,7 @@ func TestKnownFindingsStayWithTheirImage(t *testing.T) {
 		rep    *grype.Report
 		isNew  bool
 	}{{own, &partial, true}, {"web:1", withImage(rep, "sha256:d"), true}, {own, withImage(rep, "sha256:d"), false}} {
-		res, err := s.IngestReport(ctx, IngestMeta{Host: "h", Kind: "docker", Target: step.target, Source: "agent"}, step.rep)
+		res, err := s.IngestReport(ctx, IngestMeta{Host: "h", Kind: "docker", Target: step.target, Source: "server"}, step.rep)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -814,13 +815,13 @@ func TestKnownFindingsStayWithTheirImage(t *testing.T) {
 		return n
 	}
 	for range 3 {
-		ingest("app:1", "agent", "sha256:a")
+		ingest("app:1", "docker", "sha256:a")
 	}
 	if n := kept(); n != 2 {
 		t.Errorf("findings of %d scans of one image are kept, want 2", n)
 	}
 	for range 3 {
-		ingest("app:1", "agent", "sha256:c")
+		ingest("app:1", "docker", "sha256:c")
 	}
 	if n := kept(); n != 3 {
 		t.Errorf("findings of %d scans are kept after the tag moved, want 3", n)
@@ -828,7 +829,7 @@ func TestKnownFindingsStayWithTheirImage(t *testing.T) {
 	if _, err := s.w.ExecContext(ctx, `UPDATE scans SET received_at = ? WHERE image_id = 'sha256:a'`, stamp(time.Now().AddDate(0, 0, -8))); err != nil {
 		t.Fatal(err)
 	}
-	ingest("app:1", "agent", "sha256:c")
+	ingest("app:1", "docker", "sha256:c")
 	if n := kept(); n != 2 {
 		t.Errorf("findings of %d scans are kept after a week, want 2", n)
 	}
