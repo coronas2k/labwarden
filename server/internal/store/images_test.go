@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"database/sql"
+	"fmt"
 	"math"
 	"path/filepath"
 	"slices"
@@ -539,6 +540,120 @@ func TestImageTargetLinkingPerEngine(t *testing.T) {
 			if got != target {
 				t.Errorf("list first %v: %s links to %q, want %q", listFirst, container, got, target)
 			}
+		}
+	}
+}
+
+// A tag moved, and only one of its containers was started again. The agent then
+// names the older image "<ref>@<image ID>". Each container shows the findings
+// of its own image, in whatever order things arrive, and what was known about
+// the older image under the plain name is not news.
+func TestImagesSharingATag(t *testing.T) {
+	const known = "2026-01-02T03:04:05Z"
+	id := func(c string) string { return "sha256:" + strings.Repeat(c, 64) }
+	older, newer := fixture(t, "alpine312.json"), fixture(t, "alpine312.json")
+	newer.Matches = newer.Matches[:3]
+	for _, engine := range []string{"", "alice"} {
+		for _, listFirst := range []bool{true, false} {
+			for _, olderFirst := range []bool{true, false} {
+				t.Run(fmt.Sprintf("engine %q, list first %v, older first %v", engine, listFirst, olderFirst), func(t *testing.T) {
+					s, ctx := openTest(t), t.Context()
+					s.SetNotificationsEnabled(true)
+					plain, own, prefix := engineTarget("app:1", engine), engineTarget("app:1@"+strings.Repeat("a", 12), engine), ""
+					if engine != "" {
+						prefix = engine + "/"
+					}
+					ctr := func(name, ref, imageID string) ContainerImage {
+						return ContainerImage{Container: name, Ref: ref, ImageID: imageID}
+					}
+					ingest := func(target string, rep *grype.Report) {
+						t.Helper()
+						if _, err := s.IngestReport(ctx, IngestMeta{Host: "h", Kind: "docker", Target: target}, rep); err != nil {
+							t.Fatal(err)
+						}
+					}
+					complete := func(targets []string, imgs ...ContainerImage) {
+						t.Helper()
+						if _, err := s.CompleteRunWithImages(ctx, IngestMeta{Host: "h", Kind: "docker"}, "ok", targets, imgs, nil); err != nil {
+							t.Fatal(err)
+						}
+					}
+					links := func(want map[string]string) {
+						t.Helper()
+						for container, target := range want {
+							var got string
+							if err := s.r.QueryRowContext(ctx, `SELECT COALESCE(t.name,'') FROM container_images ci
+								LEFT JOIN targets t ON t.id = ci.target_id WHERE ci.container = ?`, container).Scan(&got); err != nil {
+								t.Fatal(err)
+							}
+							if got != target {
+								t.Errorf("%s links to %q, want %q", container, got, target)
+							}
+						}
+					}
+
+					// The older image alone, under the plain name.
+					old := ctr(prefix+"old", "app:1", id("a"))
+					ingest(plain, older)
+					complete([]string{plain}, old)
+					for _, q := range []string{`UPDATE findings SET first_seen = '` + known + `'`, `DELETE FROM notify_pending`} {
+						if _, err := s.w.ExecContext(ctx, q); err != nil {
+							t.Fatal(err)
+						}
+					}
+
+					// "same" runs the older image under another name: the agent scans it once.
+					// "other" is another engine's, of which nothing was scanned.
+					list := []ContainerImage{old, ctr(prefix+"new", "app:1", id("b")), ctr(prefix+"same", "app:stable", id("a")), ctr("bob/old", "app:1", id("a"))}
+					if listFirst {
+						complete([]string{plain, own}, list...)
+					}
+					if olderFirst {
+						ingest(own, older)
+						ingest(plain, newer)
+					} else {
+						ingest(plain, newer)
+						ingest(own, older)
+					}
+					ingest(plain, newer) // a re-match must not take the containers back
+					if !listFirst {
+						complete([]string{plain, own}, list...)
+					}
+					links(map[string]string{prefix + "old": own, prefix + "new": plain, prefix + "same": own, "bob/old": ""})
+
+					var findings, aged, alerts int
+					if err := s.r.QueryRowContext(ctx, `SELECT COUNT(*), COALESCE(SUM(first_seen = ?), 0), (SELECT COUNT(*) FROM notify_pending)
+						FROM current_findings WHERE target_name = ?`, known, own).Scan(&findings, &aged, &alerts); err != nil {
+						t.Fatal(err)
+					}
+					if _, all := grype.Normalize(older); findings != len(all) || aged != findings || alerts != 0 {
+						t.Errorf("older image: %d findings, %d with their age, %d alerts; want %d, all, 0", findings, aged, alerts, len(all))
+					}
+
+					// The older container was started again: only the plain name is left.
+					complete([]string{plain}, ctr(prefix+"old", "app:1", id("b")), list[1])
+					links(map[string]string{prefix + "old": plain, prefix + "new": plain})
+				})
+			}
+		}
+	}
+}
+
+func TestSplitImageTarget(t *testing.T) {
+	digest := "nginx@sha256:" + strings.Repeat("a", 64)
+	for target, want := range map[string][3]string{
+		"nginx:1":                      {"nginx:1", "", ""},
+		"nginx:1 (alice)":              {"nginx:1", "", "alice"},
+		"nginx:1@0123456789ab":         {"nginx:1", "0123456789ab", ""},
+		"nginx:1@0123456789ab (alice)": {"nginx:1", "0123456789ab", "alice"},
+		digest:                         {digest, "", ""},
+		digest + "@0123456789ab":       {digest, "0123456789ab", ""},
+		"nginx:1@0123456789xy":         {"nginx:1@0123456789xy", "", ""},
+		"@0123456789ab":                {"@0123456789ab", "", ""},
+		"":                             {"", "", ""},
+	} {
+		if name, short, label := splitImageTarget(target); [3]string{name, short, label} != want {
+			t.Errorf("splitImageTarget(%q) = %q, %q, %q; want %q", target, name, short, label, want)
 		}
 	}
 }
