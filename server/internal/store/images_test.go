@@ -773,7 +773,7 @@ func TestKnownFindingsStayWithTheirImage(t *testing.T) {
 	first := ingest("app:1", "docker", "sha256:a")
 	for _, c := range []struct {
 		name, target, kind, image string
-		known                       bool
+		known                     bool
 	}{
 		{"the same image under another tag", "app:2", "docker", "sha256:a", true},
 		{"another image", "db:1", "docker", "sha256:b", false},
