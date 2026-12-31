@@ -1,12 +1,15 @@
 import { afterEach, describe, expect, it, vi } from "vitest"
-import { screen, within } from "@testing-library/react"
+import { act, screen, within } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
+import { useQuery } from "@tanstack/react-query"
 import { Route, Routes } from "react-router"
+import { EventList } from "@/components/records"
 import { readScanner } from "@/components/scanner"
 import { Shell } from "@/components/shell"
-import { DAY, imageKey, imageNewest } from "@/lib/model"
+import { DAY, imageKey, imageNewest, useDataSync } from "@/lib/model"
+import { targetNameQuery } from "@/lib/queries"
 import { useStore } from "@/lib/store"
-import type { FindingsFacets, FindingRow, HostRow, ImageRow, PatchCounts, PatchFix, PatchHostCell, PatchResponse, SystemInfo, VulnRow } from "@/lib/api"
+import type { FindingsFacets, FindingRow, HostRow, ImageRow, LocationRow, PatchCounts, PatchFix, PatchHostCell, PatchResponse, ScanRow, SystemInfo, VulnRow } from "@/lib/api"
 import { ActivityPage } from "@/pages/activity"
 import { FindingsPage } from "@/pages/findings"
 import { HostPage } from "@/pages/host"
@@ -526,6 +529,12 @@ function seedClientWith(hosts: HostRow[], images: ImageRow[], findings: FindingR
 
 function seededClient() {
   return seedClientWith([HOST], [IMAGE], FINDINGS, VULNS).qc
+}
+
+/** Answers one endpoint with body, and the others as seedClientWith does. */
+function answer(path: string, body: unknown) {
+  const rest = globalThis.fetch
+  vi.stubGlobal("fetch", vi.fn(async (u: string, init?: RequestInit) => (u.startsWith(path) ? new Response(JSON.stringify(body), { status: 200 }) : rest(u, init))))
 }
 
 describe("Main console pages and Shell", () => {
@@ -1422,5 +1431,142 @@ describe("Main console pages and Shell", () => {
     // Displays host-1's counts (0 critical / 1 high), not fleet-wide 9 critical!
     expect(within(row).queryByText("9")).not.toBeInTheDocument()
     expect(within(row).getByText("1")).toBeInTheDocument()
+  })
+
+  it("names the scan target that narrows FindingsPage", async () => {
+    const user = userEvent.setup()
+    const r1 = renderWithProviders(<FindingsPage />, { queryClient: seededClient(), initialEntries: ["/findings?target_id=20"] })
+    expect(await screen.findByText("nginx:1.25 on web-01")).toBeInTheDocument()
+    await user.click(screen.getByRole("button", { name: /Remove.*nginx:1.25 on web-01|nginx:1.25 on web-01/ }))
+    expect(screen.queryByText("nginx:1.25 on web-01")).not.toBeInTheDocument()
+    r1.unmount()
+
+    const r2 = renderWithProviders(<FindingsPage />, { queryClient: seededClient(), initialEntries: ["/findings?target_id=10"] })
+    expect(await screen.findByText("The whole system on web-01")).toBeInTheDocument()
+    r2.unmount()
+
+    // Podman names Docker Hub in full, which would push the host out of the chip.
+    const podman = FINDINGS.map((f) => (f.target_id === 20 ? { ...f, target_name: "docker.io/library/nginx:1.25 (alice)" } : f))
+    const r3 = renderWithProviders(<FindingsPage />, { queryClient: seedClientWith([HOST], [IMAGE], podman, VULNS).qc, initialEntries: ["/findings?target_id=20"] })
+    expect(await screen.findByText("nginx:1.25 (alice) on web-01")).toBeInTheDocument()
+    r3.unmount()
+
+    // Nothing was ever found there, so there is no name to show.
+    renderWithProviders(<FindingsPage />, { queryClient: seededClient(), initialEntries: ["/findings?target_id=99"] })
+    expect(await screen.findByText("Target #99")).toBeInTheDocument()
+  })
+
+  it("tells two builds of the same tag apart in ImagesPage", () => {
+    const build = (digest: string, container: string): ImageRow => ({ ...IMAGE, name: "alpine", repository: "alpine", tag: "3.14", ref: "alpine:3.14", digest, hosts: [{ id: 1, name: "web-01", target_id: 20, containers: [container] }] })
+    const { qc } = seedClientWith([HOST], [build("sha256:aaa", "web"), build("sha256:bbb", "alice/web"), IMAGE], FINDINGS, VULNS)
+    renderWithProviders(<ImagesPage />, { queryClient: qc, initialEntries: ["/images"] })
+    const lines = screen.getAllByRole("listitem").map((li) => li.textContent).filter((t) => /container on web-01/.test(t ?? ""))
+    // First on the line: a phone cuts off its end.
+    expect(lines.filter((t) => t!.includes("alice/web · 1 container on web-01"))).toHaveLength(1)
+    expect(lines.filter((t) => /(^|[^/])web · 1 container on web-01/.test(t!))).toHaveLength(1)
+    // One row for its tag needs no container name.
+    expect(lines.find((t) => t!.includes("nginx"))).not.toContain("proxy")
+  })
+
+  it("names a container once when several hosts run it in ImagesPage", () => {
+    const hosts = ["web-01", "web-02", "web-03"].map((name, n) => ({ id: n + 1, name, target_id: 20 + n, containers: ["web"] }))
+    const build = (digest: string): ImageRow => ({ ...IMAGE, name: "alpine", repository: "alpine", tag: "3.14", ref: "alpine:3.14", digest, containers: 3, hosts })
+    const { qc } = seedClientWith([HOST], [build("sha256:aaa"), build("sha256:bbb")], FINDINGS, VULNS)
+    renderWithProviders(<ImagesPage />, { queryClient: qc, initialEntries: ["/images"] })
+    expect(screen.getAllByRole("listitem").filter((li) => li.textContent!.includes("web · 3 containers on web-01, web-02, web-03"))).toHaveLength(2)
+    expect(screen.queryByText(/web, web/)).not.toBeInTheDocument()
+  })
+
+  it("shortens a long list of containers in ImagesPage, so the hosts stay in view", () => {
+    const build = (digest: string, containers: string[]): ImageRow => ({ ...IMAGE, name: "alpine", repository: "alpine", tag: "3.14", ref: "alpine:3.14", digest, containers: containers.length, hosts: [{ id: 1, name: "web-01", target_id: 20, containers }] })
+    const { qc } = seedClientWith([HOST], [build("sha256:aaa", ["a", "b", "c", "d"]), build("sha256:bbb", ["x", "y", "z"])], FINDINGS, VULNS)
+    renderWithProviders(<ImagesPage />, { queryClient: qc, initialEntries: ["/images"] })
+    const lines = screen.getAllByRole("listitem").map((li) => li.textContent)
+    expect(lines.filter((t) => t!.includes("a, b and 2 more · 4 containers on web-01"))).toHaveLength(1)
+    expect(lines.filter((t) => t!.includes("x, y, z · 3 containers on web-01"))).toHaveLength(1)
+  })
+
+  it("looks up a target's name again when new data arrives", async () => {
+    // The target has no finding yet, then gets its first.
+    const qc = seededClient()
+    const findings = { items: [] as FindingRow[] }
+    vi.stubGlobal("fetch", vi.fn(async () => new Response(JSON.stringify(findings), { status: 200 })))
+    const Name = () => { useDataSync(); return <p>name: {useQuery(targetNameQuery("20")).data}</p> }
+    qc.setQueryDefaults(["system"], { staleTime: Infinity })
+    qc.setQueryData(["system"], { ...SYSTEM, data_version: 1 })
+    renderWithProviders(<Name />, { queryClient: qc })
+    await vi.waitFor(() => expect(qc.getQueryData(["target-name", "20"])).toBe(""))
+    findings.items = FINDINGS.filter((f) => f.target_id === 20)
+    act(() => { qc.setQueryData(["system"], { ...SYSTEM, data_version: 2 }) })
+    expect(await screen.findByText("name: nginx:1.25 on web-01")).toBeInTheDocument()
+  })
+
+  it("keeps when, where and level next to the message when the Log has no room for columns", () => {
+    renderWithProviders(<EventList rows={[{ id: 1, ts: "2026-01-02T10:00:00Z", level: "error", source: "agent", host: "web-01", run_id: "", message: "scan failed" }]} />)
+    const cell = within(screen.getByText("scan failed").closest("td")!)
+    expect(cell.getByText("Error")).toBeInTheDocument()
+    expect(cell.getByRole("link", { name: "web-01" })).toBeInTheDocument()
+    expect(cell.getByText("Error").closest("p")).toHaveClass("md:hidden")
+    expect(screen.getByRole("table")).toHaveClass("max-md:[&_.wide]:hidden")
+  })
+
+  it("opens Last 24 hours at its newest end, with the host names in view", async () => {
+    const width = vi.spyOn(Element.prototype, "scrollWidth", "get").mockReturnValue(544)
+    try {
+      renderWithProviders(
+        <Routes>
+          <Route path="/activity/:view?" element={<ActivityPage />} />
+        </Routes>,
+        { queryClient: seededClient(), initialEntries: ["/activity"] },
+      )
+      const host = await within(screen.getByRole("region", { name: "Scans in the last 24 hours" })).findByRole("link", { name: "web-01" })
+      expect(host).toHaveClass("sticky", "w-32")
+      expect(host.closest(".overflow-x-auto")!.scrollLeft).toBe(544)
+      // A mark that is scrolled into view must stop next to the names, not behind them.
+      expect(host.closest(".overflow-x-auto")).toHaveClass("scroll-pl-32")
+    } finally {
+      width.mockRestore()
+    }
+  })
+
+  it("scrolls a mark that gets the keyboard focus out from under the host names", async () => {
+    const scan: ScanRow = { ...HOST, id: 900, host_id: HOST.id, host_name: HOST.name, target_id: 10, target_name: "/", target_type: "directory", source: "server", grype_version: "", db_built: "", scanned_at: "", received_at: new Date(Date.now() - 3_600_000).toISOString(), duration_ms: 1, new: 6, fixed: 2 }
+    const queryClient = seededClient()
+    answer("/api/v1/scans", { items: [scan], total: 1, page: 1, size: 200 })
+    const scroll = vi.spyOn(Element.prototype, "scrollIntoView")
+    const user = userEvent.setup()
+    try {
+      renderWithProviders(<Routes><Route path="/activity/:view?" element={<ActivityPage />} /></Routes>, { queryClient, initialEntries: ["/activity"] })
+      const chart = screen.getByRole("region", { name: "Scans in the last 24 hours" })
+      const mark = await within(chart).findByRole("button", { name: /6 new, 2 closed/ })
+      within(chart).getByRole("link", { name: "web-01" }).focus()
+      await user.tab()
+      expect(mark).toHaveFocus()
+      expect(scroll.mock.contexts).toContain(mark)
+      expect(scroll).toHaveBeenCalledWith({ block: "nearest", inline: "nearest" })
+    } finally {
+      scroll.mockRestore()
+    }
+  })
+
+  it("shows the column that sorts Findings by file at every width", async () => {
+    const row: LocationRow = { ...HOST, location: "/usr/lib/libssl.so", host_id: 1, host_name: "web-01", target_id: 10, target_name: "/", packages: "openssl", vulns: 2, kev: 0, max_risk: 4.2, first_seen: HOST.last_seen }
+    // Columns with "wider" are hidden below 1536 px, those with "wide" on phones.
+    const hidden = async (sort: string) => {
+      const queryClient = seededClient()
+      answer("/api/v1/findings/by-location", { items: [row], total: 1, page: 1, size: 100 })
+      const r = renderWithProviders(<FindingsPage />, { queryClient, initialEntries: [`/findings?view=locations&sort=${sort}`] })
+      await screen.findByRole("link", { name: "web-01" })
+      const at = (rows: string) => [...document.querySelectorAll(`${rows} > tr > *`)].flatMap((c, i) => c.matches(".wide, .wider") ? [i] : [])
+      const names = [...document.querySelectorAll("thead th.wide, thead th.wider")].map((th) => th.textContent!)
+      expect(at("tbody")).toEqual(at("thead"))
+      r.unmount()
+      return names.flatMap((n) => n.match(/Packages|Vulnerabilities|Places|risk|Newest/) ?? []) // not the severities
+    }
+    expect(await hidden("severity")).toEqual(["Packages", "Vulnerabilities", "Places", "risk", "Newest"])
+    expect(await hidden("vulns")).toEqual(["Packages", "Places", "risk", "Newest"])
+    expect(await hidden("places")).toEqual(["Packages", "Vulnerabilities", "risk", "Newest"])
+    expect(await hidden("risk")).toEqual(["Packages", "Vulnerabilities", "Places", "Newest"])
+    expect(await hidden("seen")).toEqual(["Packages", "Vulnerabilities", "Places", "risk"])
   })
 })

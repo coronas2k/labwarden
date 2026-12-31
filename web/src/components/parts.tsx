@@ -335,7 +335,7 @@ export const When = ({ t }: { t: string | number | undefined }) => <time dateTim
 
 /** A filter set by a link, shown so it can be taken off. */
 export const Narrowed = ({ children, onClear }: { children: ReactNode; onClear: () => void }) => (
-  <Button variant="outline" className="max-w-72 border-foreground/45" onClick={onClear}><span className="truncate">{children}</span><X aria-label="Remove this filter" /></Button>
+  <Button variant="outline" className="max-w-72 border-foreground/45" onClick={onClear}><span className="truncate" title={typeof children === "string" ? children : undefined}>{children}</span><X aria-label="Remove this filter" /></Button>
 )
 
 export const Nothing = ({ children, onReset }: { children: ReactNode; onReset?: () => void }) => (

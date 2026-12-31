@@ -2,6 +2,8 @@ package store
 
 import (
 	"context"
+	"database/sql"
+	"errors"
 	"fmt"
 	"strings"
 	"time"
@@ -203,14 +205,49 @@ func (s *Store) CreateCentralTarget(ctx context.Context, c CentralTarget) (*Cent
 	return &c, nil
 }
 
+// ErrCentralRemoved is returned for a scan whose central target was removed
+// while it ran.
+var ErrCentralRemoved = errors.New("the image was removed while it was scanned")
+
+// DeleteCentralTarget stops scanning a registry image and closes its findings.
+// The host it is listed under stays: only DeleteHost removes one. Before v0.5.0
+// an agent could share that host. Then the target can be the agent's as well,
+// so it is left to the agent's next complete run.
 func (s *Store) DeleteCentralTarget(ctx context.Context, id int64) error {
-	res, err := s.w.ExecContext(ctx, `DELETE FROM central_targets WHERE id=?`, id)
+	tx, err := s.w.BeginTx(ctx, nil)
 	if err != nil {
 		return err
 	}
-	if n, _ := res.RowsAffected(); n == 0 {
+	defer tx.Rollback()
+	var ref, host string
+	err = tx.QueryRowContext(ctx, `DELETE FROM central_targets WHERE id=? RETURNING ref, host_name`, id).Scan(&ref, &host)
+	if errors.Is(err, sql.ErrNoRows) {
 		return ErrNotFound
 	}
+	if err != nil {
+		return err
+	}
+	// kind only says who reported last. A credential, even one that was reset,
+	// says an agent was here, unless it ended before this host existed.
+	var hostID int64
+	err = tx.QueryRowContext(ctx, `SELECT id FROM hosts h WHERE name=? AND kind='central' AND NOT EXISTS(
+		SELECT 1 FROM agent_credentials WHERE host=h.name AND (revoked_at IS NULL OR revoked_at >= h.first_seen))`, host).Scan(&hostID)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return err
+	}
+	if err == nil {
+		if _, err := tx.ExecContext(ctx, `UPDATE targets SET retired_at=? WHERE host_id=? AND name=? AND retired_at IS NULL`, now(), hostID, ref); err != nil {
+			return err
+		}
+		if err := dropRetiredFindingsTx(ctx, tx, hostID); err != nil {
+			return err
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		return err
+	}
+	s.markDailyDirty()
+	s.bumpGen()
 	return nil
 }
 

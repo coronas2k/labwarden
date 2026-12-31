@@ -145,4 +145,25 @@ describe("SettingsPage", () => {
     )
     expect(screen.getByLabelText("Image")).toHaveFocus()
   })
+
+  it("says what goes when a registry image is removed", async () => {
+    const image = (id: number, ref: string, host_name: string) => ({ id, ref, host_name, group: "images", interval_min: 60, enabled: true, last_run: "", last_status: "", created_at: "2026-01-01T00:00:00Z" })
+    vi.stubGlobal("fetch", vi.fn(async (url: string) => new Response(JSON.stringify(url === "/api/v1/central-targets" ? [image(1, "alpine:3.21", "shared"), image(2, "nginx:1.27", "shared"), image(3, "redis:7", "alone")] : []), { status: 200 })))
+    const user = userEvent.setup()
+    renderWithProviders(
+      <Routes>
+        <Route path="/settings/:section?" element={<SettingsPage />} />
+      </Routes>,
+      { initialEntries: ["/settings/registry"] },
+    )
+    const remove = async (row: number) => {
+      await user.click((await screen.findAllByRole("button", { name: "Remove" }))[row])
+      const text = (await screen.findByRole("alertdialog")).textContent
+      await user.click(screen.getByRole("button", { name: "Cancel" }))
+      return text
+    }
+    expect(await remove(0)).toContain("It is no longer scanned, and its findings are closed.")
+    expect(await remove(1)).not.toContain("That host stays")
+    expect(await remove(2)).toContain("It is the last image under alone. That host stays with its history, notes and decisions")
+  })
 })

@@ -33,6 +33,11 @@ import { useHosts } from "@/lib/queries"
 import { useSheet } from "@/lib/useSheet"
 import { ago, exact, num, plural, stamp, time } from "@/lib/format"
 
+// On a phone the chart is wider than the screen; it opens at "Now", not a day ago.
+const toNewest = (el: HTMLDivElement | null) => {
+  if (el) el.scrollLeft = el.scrollWidth
+}
+
 type ActivityView = "day" | "scans" | "logs"
 
 const ACTIVITY_VIEWS: { id: ActivityView; to: string; label: string; icon: LucideIcon }[] = [
@@ -241,71 +246,75 @@ function Day() {
         ) : !scans.data ? (
           <Failed what="The scans" error={scans.error!} onRetry={() => void scans.refetch()} />
         ) : (
-          <div className="overflow-x-auto pb-1">
-            <div className="min-w-[34rem]">
-              <div className="relative ml-32 h-6 text-xs text-muted-foreground">
-                {MARKS.map((x) => (
-                  <span
-                    key={x}
-                    className={cn("absolute", x === 0 ? "-translate-x-full" : x < 24 && "-translate-x-1/2")}
-                    style={{ left: `${x === 24 ? 0 : x === 0 ? 100 : 99 - (x / 24) * 98}%` }}
-                  >
-                    {x ? time(Date.now() - x * 3_600_000) : "Now"}
-                  </span>
-                ))}
-              </div>
-              <div className="space-y-1.5">
-                {hosts.map((h) => {
-                  const mine = scans.data.items.filter((s) => s.host_id === h.id)
-                  const silentRow = h.status === "stale" && !mine.length
-                  return (
-                    <div key={h.id} className="relative grid grid-cols-[8rem_1fr] items-center">
-                      <Link to={`/hosts/${h.id}?tab=scans`} className="truncate rounded pr-3 font-medium outline-none hover:underline focus-visible:ring-2 focus-visible:ring-ring/50">
-                        {h.name}
-                      </Link>
-                      <div className={cn("relative h-6 rounded-[0.125rem]", silentRow ? "bg-critical-1" : "bg-tile-empty")}>
-                        {silentRow && <span className="absolute top-1/2 left-2 -translate-y-1/2 text-xs font-medium text-critical">Last report {ago(h.last_seen)}</span>}
-                        {/* A scan every few minutes is a rhythm, not a row of buttons: only changes are marks. */}
-                        {mine.map((s) =>
-                          s.new || s.fixed ? (
-                            <Tooltip key={s.id}>
-                              <TooltipTrigger asChild>
-                                <button
-                                  type="button"
-                                  onClick={() => { setScan(s); diff.showWith({ scan: s.id }) }}
-                                  aria-label={`${h.name} at ${time(s.received_at)}: ${s.new} new, ${s.fixed} closed`}
-                                  className="group/s absolute inset-y-0 z-[1] grid min-w-5 -translate-x-1/2 place-items-center outline-none"
-                                  style={{ left: `${at(s.received_at)}%` }}
-                                >
-                                  <span className="flex overflow-hidden rounded-[0.1875rem] text-xs font-medium transition-transform group-hover/s:scale-110 group-focus-visible/s:ring-2 group-focus-visible/s:ring-ring">
-                                    {s.new > 0 && <span className="bg-tile px-1 leading-4.5">+{s.new}</span>}
-                                    {s.fixed > 0 && <span className="bg-cleared-tile px-1 leading-4.5 text-cleared">−{s.fixed}</span>}
-                                  </span>
-                                </button>
-                              </TooltipTrigger>
-                              <TooltipContent className="block">
-                                <p className="font-semibold">{[s.new && `${s.new} new`, s.fixed && `${s.fixed} closed`].filter(Boolean).join(", ")}</p>
-                                <p className="text-muted-foreground">{stamp(s.received_at)}</p>
-                              </TooltipContent>
-                            </Tooltip>
-                          ) : (
-                            <span
-                              key={s.id}
-                              aria-hidden
-                              title={time(s.received_at)}
-                              className={cn("absolute top-1/2 -translate-1/2 rounded-full bg-muted-foreground/65", mine.length > 48 ? "h-1.5 w-px" : "size-1")}
-                              style={{ left: `${at(s.received_at)}%` }}
-                            />
-                          ),
-                        )}
+          <>
+            <div ref={toNewest} className="scroll-pl-32 overflow-x-auto pb-1">
+              <div className="min-w-[34rem]">
+                <div className="relative ml-32 h-6 text-xs text-muted-foreground">
+                  {MARKS.map((x) => (
+                    <span
+                      key={x}
+                      className={cn("absolute", x === 0 ? "-translate-x-full" : x < 24 && "-translate-x-1/2")}
+                      style={{ left: `${x === 24 ? 0 : x === 0 ? 100 : 99 - (x / 24) * 98}%` }}
+                    >
+                      {x ? time(Date.now() - x * 3_600_000) : "Now"}
+                    </span>
+                  ))}
+                </div>
+                <div className="space-y-1.5">
+                  {hosts.map((h) => {
+                    const mine = scans.data.items.filter((s) => s.host_id === h.id)
+                    const silentRow = h.status === "stale" && !mine.length
+                    return (
+                      <div key={h.id} className="flex items-center">
+                        <Link to={`/hosts/${h.id}?tab=scans`} className="sticky left-0 z-[2] w-32 shrink-0 truncate rounded bg-background pr-3 leading-6 font-medium outline-none hover:underline focus-visible:ring-2 focus-visible:ring-ring/50">
+                          {h.name}
+                        </Link>
+                        <div className={cn("relative h-6 flex-1 rounded-[0.125rem]", silentRow ? "bg-critical-1" : "bg-tile-empty")}>
+                          {silentRow && <span className="absolute top-1/2 left-2 -translate-y-1/2 text-xs font-medium text-critical max-sm:right-2 max-sm:left-auto">Last report {ago(h.last_seen)}</span>}
+                          {/* A scan every few minutes is a rhythm, not a row of buttons: only changes are marks. */}
+                          {mine.map((s) =>
+                            s.new || s.fixed ? (
+                              <Tooltip key={s.id}>
+                                <TooltipTrigger asChild>
+                                  <button
+                                    type="button"
+                                    onClick={() => { setScan(s); diff.showWith({ scan: s.id }) }}
+                                    aria-label={`${h.name} at ${time(s.received_at)}: ${s.new} new, ${s.fixed} closed`}
+                                    // Browsers leave a mark half under the names when it gets the focus.
+                                    onFocus={(e) => { if (e.currentTarget.matches(":focus-visible")) e.currentTarget.scrollIntoView({ block: "nearest", inline: "nearest" }) }}
+                                    className="group/s absolute inset-y-0 z-[1] grid min-w-5 -translate-x-1/2 place-items-center outline-none"
+                                    style={{ left: `${at(s.received_at)}%` }}
+                                  >
+                                    <span className="flex overflow-hidden rounded-[0.1875rem] text-xs font-medium transition-transform group-hover/s:scale-110 group-focus-visible/s:ring-2 group-focus-visible/s:ring-ring">
+                                      {s.new > 0 && <span className="bg-tile px-1 leading-4.5">+{s.new}</span>}
+                                      {s.fixed > 0 && <span className="bg-cleared-tile px-1 leading-4.5 text-cleared">−{s.fixed}</span>}
+                                    </span>
+                                  </button>
+                                </TooltipTrigger>
+                                <TooltipContent className="block">
+                                  <p className="font-semibold">{[s.new && `${s.new} new`, s.fixed && `${s.fixed} closed`].filter(Boolean).join(", ")}</p>
+                                  <p className="text-muted-foreground">{stamp(s.received_at)}</p>
+                                </TooltipContent>
+                              </Tooltip>
+                            ) : (
+                              <span
+                                key={s.id}
+                                aria-hidden
+                                title={time(s.received_at)}
+                                className={cn("absolute top-1/2 -translate-1/2 rounded-full bg-muted-foreground/65", mine.length > 48 ? "h-1.5 w-px" : "size-1")}
+                                style={{ left: `${at(s.received_at)}%` }}
+                              />
+                            ),
+                          )}
+                        </div>
                       </div>
-                    </div>
-                  )
-                })}
+                    )
+                  })}
+                </div>
               </div>
-              <p className="mt-2.5 text-xs text-muted-foreground">A dot is a scan without changes. +6 is six new findings, −2 is two closed. Select one to see it.</p>
             </div>
-          </div>
+            <p className="mt-1.5 text-xs text-muted-foreground">A dot is a scan without changes. +6 is six new findings, −2 is two closed. Select one to see it.</p>
+          </>
         )}
       </section>
       <Trend group={f.get("group")} pick={<GroupPick value={f.get("group")} onChange={(group) => f.set({ group })} />} />

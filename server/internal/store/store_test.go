@@ -2464,6 +2464,186 @@ func TestCentralTargetLifecycle(t *testing.T) {
 	}
 }
 
+// Removing a registry image closes its findings and never removes a host.
+func TestDeleteCentralTargetClosesFindings(t *testing.T) {
+	ctx := t.Context()
+	st := openTest(t)
+	add := func(ref, host string) *CentralTarget {
+		t.Helper()
+		c, err := st.CreateCentralTarget(ctx, CentralTarget{Ref: ref, HostName: host})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return c
+	}
+	scan := func(ref, host, kind string) {
+		t.Helper()
+		if _, err := st.IngestReport(ctx, IngestMeta{Host: host, Kind: kind, Target: ref, Source: "server"}, fixture(t, "alpine312.json")); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// state is "<open targets>/<targets>" of a host, or "gone".
+	state := func(host string) string {
+		t.Helper()
+		var id, live, all, findings int64
+		err := st.r.QueryRowContext(ctx, `SELECT id FROM hosts WHERE name=?`, host).Scan(&id)
+		if errors.Is(err, sql.ErrNoRows) {
+			return "gone"
+		}
+		if err == nil {
+			err = st.r.QueryRowContext(ctx, `SELECT COUNT(*) FILTER (WHERE retired_at IS NULL), COUNT(*) FROM targets WHERE host_id=?`, id).Scan(&live, &all)
+		}
+		if err == nil {
+			err = st.r.QueryRowContext(ctx, `SELECT COUNT(DISTINCT s.target_id) FROM findings f JOIN scans s ON s.id=f.scan_id JOIN targets t ON t.id=s.target_id WHERE t.host_id=?`, id).Scan(&findings)
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		if findings != live {
+			t.Errorf("%s: %d targets have findings, %d are live", host, findings, live)
+		}
+		return fmt.Sprintf("%d/%d", live, all)
+	}
+	remove := func(c *CentralTarget, host, want string) {
+		t.Helper()
+		if err := st.DeleteCentralTarget(ctx, c.ID); err != nil {
+			t.Fatal(err)
+		}
+		if got := state(host); got != want {
+			t.Errorf("%s after removing %s: %s, want %s", host, c.Ref, got, want)
+		}
+	}
+
+	a, b := add("alpine:3.20", "registry"), add("nginx:1.27", "registry")
+	other, never := add("redis:7", "other"), add("busybox:1", "never-scanned")
+	scan(a.Ref, "registry", "central")
+	scan(b.Ref, "registry", "central")
+	scan(other.Ref, "other", "central")
+	scan("/", "vm-1", "vm")
+
+	remove(a, "registry", "1/2")
+	remove(never, "never-scanned", "gone")
+	// Adding it again brings it back.
+	a = add("alpine:3.20", "registry")
+	scan(a.Ref, "registry", "central")
+	if got := state("registry"); got != "2/2" {
+		t.Errorf("added again: %s, want 2/2", got)
+	}
+	remove(a, "registry", "1/2")
+	remove(b, "registry", "0/2")
+	for _, h := range []string{"other", "vm-1"} {
+		if got := state(h); got != "1/1" {
+			t.Errorf("%s: %s, want 1/1 (not touched)", h, got)
+		}
+	}
+
+	// The agent of a deleted host does not count for a new one of that name.
+	_, tok, err := st.CreateToken(ctx, "lab", time.Hour, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.Enroll(ctx, tok, "reused", ""); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.RevokeCredential(ctx, "reused"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.w.ExecContext(ctx, `UPDATE agent_credentials SET revoked_at='2026-01-01T00:00:00Z' WHERE host='reused'`); err != nil {
+		t.Fatal(err)
+	}
+	reused := add("alpine:3.18", "reused")
+	scan(reused.Ref, "reused", "central")
+	remove(reused, "reused", "0/1")
+}
+
+// Before v0.5.0 an agent and a registry image could share a host. Whichever
+// reported last, removing the image changes nothing there, and the agent's next
+// complete run closes what it does not report.
+func TestDeleteCentralTargetKeepsAgentHost(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		target    string // what the agent reports; "" is nothing yet
+		agentLast bool
+		revoked   bool // the agent's credential was reset
+	}{
+		{name: "image last", target: "/"},
+		{name: "agent last", target: "/", agentLast: true},
+		{name: "credential reset", target: "/", revoked: true},
+		{name: "agent never reported"},
+		{name: "agent never reported, credential reset", revoked: true},
+		{name: "same image, image last", target: "alpine:3.20"},
+		{name: "same image, agent last", target: "alpine:3.20", agentLast: true},
+		{name: "same image, image last, credential reset", target: "alpine:3.20", revoked: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := t.Context()
+			st := openTest(t)
+			_, tok, err := st.CreateToken(ctx, "lab", time.Hour, 0)
+			if err != nil {
+				t.Fatal(err)
+			}
+			cred, err := st.Enroll(ctx, tok, "nas", "")
+			if err != nil {
+				t.Fatal(err)
+			}
+			scan := func(target, kind string) {
+				t.Helper()
+				if _, err := st.IngestReport(ctx, IngestMeta{Host: "nas", Kind: kind, Target: target, Source: "server"}, fixture(t, "alpine312.json")); err != nil {
+					t.Fatal(err)
+				}
+			}
+			// check wants these targets, and no others, live and with findings.
+			check := func(when string, want ...string) {
+				t.Helper()
+				for what, q := range map[string]string{
+					"live targets": `SELECT t.name FROM targets t JOIN hosts h ON h.id=t.host_id WHERE h.name='nas' AND t.retired_at IS NULL ORDER BY t.name`,
+					"findings":     `SELECT DISTINCT target_name name FROM current_findings ORDER BY target_name`,
+				} {
+					var got string
+					if err := st.r.QueryRowContext(ctx, `SELECT COALESCE(group_concat(name), '') FROM (`+q+`)`).Scan(&got); err != nil || got != strings.Join(want, ",") {
+						t.Errorf("%s: %s = %q, %v; want %q", when, what, got, err, want)
+					}
+				}
+			}
+			both := []string{"alpine:3.20"}
+			if tc.target != "" {
+				scan(tc.target, "docker")
+				if tc.target != both[0] {
+					both = []string{tc.target, both[0]}
+				}
+			}
+			// CreateCentralTarget refuses this today.
+			if _, err := st.w.ExecContext(ctx, `INSERT INTO central_targets(id, ref, host_name, created_at) VALUES (1,'alpine:3.20','nas',?)`, now()); err != nil {
+				t.Fatal(err)
+			}
+			scan("alpine:3.20", "central")
+			if tc.agentLast {
+				scan(tc.target, "docker")
+			}
+			if tc.revoked {
+				if err := st.RevokeCredential(ctx, "nas"); err != nil {
+					t.Fatal(err)
+				}
+			}
+
+			if err := st.DeleteCentralTarget(ctx, 1); err != nil {
+				t.Fatal(err)
+			}
+			check("after the removal", both...)
+			if _, err := st.VerifyCredential(ctx, cred, ""); (err != nil) != tc.revoked {
+				t.Errorf("agent credential: %v", err)
+			}
+			if tc.target == "" {
+				return
+			}
+			if _, err := st.CompleteRun(ctx, IngestMeta{Host: "nas", Kind: "docker"}, "ok", []string{tc.target}); err != nil {
+				t.Fatal(err)
+			}
+			check("after the agent's next run", tc.target)
+		})
+	}
+}
+
 func TestOpenPragmasPoolAndURIEncoding(t *testing.T) {
 	ctx := t.Context()
 	dir := filepath.Join(t.TempDir(), "dir #1 %20?q")
