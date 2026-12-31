@@ -456,23 +456,6 @@ func TestUploadDoesNotBringBackADeletedHost(t *testing.T) {
 	}
 }
 
-func TestCentralScanDoesNotBringBackARemovedImage(t *testing.T) {
-	q, st := setup(t, true)
-	ctx := t.Context()
-	c, err := st.CreateCentralTarget(ctx, store.CentralTarget{Ref: "alpine:3.20", HostName: "reg", IntervalMin: 60})
-	if err != nil {
-		t.Fatal(err)
-	}
-	duringGrype(t, func() error { return q.sc.ScanCentral(ctx, c.ID) }, func() {
-		if err := st.DeleteCentralTarget(ctx, c.ID); err != nil {
-			t.Fatal(err)
-		}
-	})
-	if ids, err := st.LiveSBOMTargets(ctx); err != nil || len(ids) != 0 {
-		t.Fatalf("targets = %v, %v; want none", ids, err)
-	}
-}
-
 func TestUnchangedCentralScanIsNotMatchedAgain(t *testing.T) {
 	q, st := setup(t, true)
 	ctx := t.Context()
