@@ -381,16 +381,33 @@ func (q *Queue) SubmitSBOM(ctx context.Context, m store.IngestMeta, r io.Reader)
 	if free, err := q.sboms.Free(); err == nil && free < q.cfg.MinFreeBytes {
 		return 0, fmt.Errorf("%w: %d MB free for SBOMs", ErrBusy, free>>20)
 	}
+	// Before the body is read, which can take minutes.
+	since, err := q.st.HostSince(ctx, m.Host)
+	if err != nil {
+		return 0, err
+	}
 	sha, size, err := q.sboms.Put(r)
 	if err != nil {
 		return 0, err
 	}
 	res, err := q.client.Insert(ctx, MatchSBOMArgs{SHA256: sha, Size: size, Host: m.Host, Target: m.Target,
-		RunID: m.RunID, Meta: m}, nil)
+		RunID: m.RunID, HostSince: since, Meta: m}, nil)
 	if err != nil {
 		return 0, err
 	}
 	return res.Job.ID, nil
+}
+
+// newerUpload reports whether a later upload for the same target was matched
+// or is being matched. Job IDs give the order in which uploads arrived; clocks
+// are not needed. A newer upload that still waits, or that failed for good,
+// does not count: until it is matched, this one is the best there is.
+func (q *Queue) newerUpload(ctx context.Context, id int64, a MatchSBOMArgs) (bool, error) {
+	var newer bool
+	err := q.db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM river_job
+		WHERE kind=? AND id > ? AND state IN ('running','completed')
+		  AND args->>'host'=? AND args->>'target'=?)`, a.Kind(), id, a.Host, a.Target).Scan(&newer)
+	return newer, err
 }
 
 func (q *Queue) event(ctx context.Context, level string, m store.IngestMeta, msg string) {
