@@ -2554,6 +2554,7 @@ func TestDeleteCentralTargetKeepsAgentHost(t *testing.T) {
 		images          []string
 		agentLast       bool
 		revoked, silent bool // the agent's credential was reset; it never reported
+		runs            bool // the agent runs the first image too, as its only target
 		want            string
 	}{
 		{name: "image last", images: []string{"alpine:3.20"}, want: "/"},
@@ -2562,6 +2563,10 @@ func TestDeleteCentralTargetKeepsAgentHost(t *testing.T) {
 		{name: "two images, agent last", images: []string{"alpine:3.20", "nginx:1.27"}, agentLast: true, want: "/,nginx:1.27"},
 		{name: "credential reset", images: []string{"alpine:3.20"}, revoked: true, want: "/"},
 		{name: "agent never reported", images: []string{"alpine:3.20"}, silent: true, want: ""},
+		{name: "same image, image last", images: []string{"alpine:3.20"}, runs: true, want: "alpine:3.20"},
+		{name: "same image, agent last", images: []string{"alpine:3.20"}, runs: true, agentLast: true, want: "alpine:3.20"},
+		{name: "same image, image last, credential reset", images: []string{"alpine:3.20"}, runs: true, revoked: true, want: "alpine:3.20"},
+		{name: "same image, agent last, credential reset", images: []string{"alpine:3.20"}, runs: true, agentLast: true, revoked: true, want: "alpine:3.20"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			ctx := t.Context()
@@ -2580,8 +2585,20 @@ func TestDeleteCentralTargetKeepsAgentHost(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
+			agent := func() {
+				t.Helper()
+				if !tc.runs {
+					scan("/", "vm")
+					return
+				}
+				scan("alpine:3.20", "docker")
+				img := ContainerImage{Container: "web", Ref: "alpine:3.20", Registry: "docker.io", Repository: "docker.io/library/alpine", Tag: "3.20", ImageID: "sha256:" + strings.Repeat("1", 64)}
+				if _, err := st.CompleteRunWithImages(ctx, IngestMeta{Host: "nas", Kind: "docker"}, "ok", nil, []ContainerImage{img}, nil); err != nil {
+					t.Fatal(err)
+				}
+			}
 			if !tc.silent {
-				scan("/", "vm")
+				agent()
 			}
 			for i, ref := range tc.images { // CreateCentralTarget refuses this today
 				if _, err := st.w.ExecContext(ctx, `INSERT INTO central_targets(id, ref, host_name, created_at) VALUES (?,?,'nas',?)`, i+1, ref, now()); err != nil {
@@ -2590,7 +2607,7 @@ func TestDeleteCentralTargetKeepsAgentHost(t *testing.T) {
 				scan(ref, "central")
 			}
 			if tc.agentLast {
-				scan("/", "vm")
+				agent()
 			}
 			if tc.revoked {
 				if err := st.RevokeCredential(ctx, "nas"); err != nil {

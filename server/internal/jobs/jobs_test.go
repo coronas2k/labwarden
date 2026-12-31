@@ -380,6 +380,21 @@ func TestCentralTargetRemovedDuringItsScan(t *testing.T) {
 				t.Errorf("agent credential: %v", err)
 			}
 		})
+		t.Run(end+" after it was added again to another group", func(t *testing.T) {
+			var again *store.CentralTarget
+			st := run(t, func(st *store.Store) {
+				var err error
+				if again, err = st.CreateCentralTarget(t.Context(), store.CentralTarget{Ref: "alpine:3.20", HostName: "reg", Group: "prod", IntervalMin: 60}); err != nil {
+					t.Fatal(err)
+				}
+			})
+			if got := hosts(t, st); len(got) != 0 { // the next scan creates it, in the new group
+				t.Errorf("hosts = %+v; want none", got)
+			}
+			if c, err := st.GetCentralTarget(t.Context(), again.ID); err != nil || c.LastStatus != "" {
+				t.Errorf("%s = %+v, %v; want not scanned yet", again.Ref, c, err)
+			}
+		})
 		t.Run(end+" after another image took the ID", func(t *testing.T) {
 			var other *store.CentralTarget
 			st := run(t, func(st *store.Store) {

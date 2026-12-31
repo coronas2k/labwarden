@@ -234,7 +234,10 @@ func (s *Store) DeleteCentralTarget(ctx context.Context, id int64) error {
 	if err != nil {
 		return err
 	}
-	if _, err := tx.ExecContext(ctx, `UPDATE targets SET retired_at=? WHERE host_id=? AND name=? AND retired_at IS NULL`, now(), hostID, ref); err != nil {
+	// A container that links to the target means the agent there reports the
+	// same image: then it stays.
+	if _, err := tx.ExecContext(ctx, `UPDATE targets SET retired_at=? WHERE host_id=? AND name=? AND retired_at IS NULL
+		AND NOT EXISTS(SELECT 1 FROM container_images WHERE target_id=targets.id)`, now(), hostID, ref); err != nil {
 		return err
 	}
 	if err := dropRetiredFindingsTx(ctx, tx, hostID); err != nil {

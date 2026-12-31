@@ -383,9 +383,10 @@ func upsertHost(ctx context.Context, tx *sql.Tx, m IngestMeta, ts string) (int64
 	var id int64
 	if m.CentralID != 0 {
 		// SQLite gives the ID of a removed row to a new one, so it is not enough.
+		// The group tells an image that was added again to change it.
 		var there bool
-		if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM central_targets WHERE id=? AND ref=? AND host_name=?)`,
-			m.CentralID, m.Target, m.Host).Scan(&there); err != nil {
+		if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM central_targets WHERE id=? AND ref=? AND host_name=? AND grp=?)`,
+			m.CentralID, m.Target, m.Host, m.Group).Scan(&there); err != nil {
 			return 0, err
 		}
 		if !there {
