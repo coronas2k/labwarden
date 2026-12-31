@@ -19,6 +19,8 @@ import (
 //   - a host goes away only when someone deletes it, and it keeps its note and
 //     decisions until then;
 //   - a target shows the upload that arrived last of those that were matched;
+//   - a container shows the target of its own image, also when another running
+//     image has the same tag;
 //   - a finding is new once, however often its target disappears and returns.
 //
 // Data was lost before between two features that were each right on their own.
@@ -39,11 +41,19 @@ func TestLifecycleInAnyOrder(t *testing.T) {
 	}
 }
 
-const lifeVuln = "CVE-2022-2068" // in the fixture report
+const (
+	lifeVuln = "CVE-2022-2068" // in the fixture report
+
+	// The tag moved from the older image to the newer one, and a container of
+	// each is running.
+	olderImage, newerImage = "sha256:0123456789ab", "sha256:ba9876543210"
+	olderTarget            = "app@0123456789ab"
+)
 
 type lifeHost struct {
 	note, decision string
 	agent          bool              // enrolled, else scanned from a registry
+	listed         bool              // reported its two containers
 	live           map[string]string // target: SHA of its SBOM, "" when not checked
 	images         map[string]int64  // registry images: central target ID
 	scanned        map[string]bool   // targets that ever had a result
@@ -84,7 +94,7 @@ func (l *lifecycle) step() {
 	l.n++
 	nas := fmt.Sprint("nas", l.nas)
 	agentHost := pick(l.r, []string{"vm1", nas})
-	target := pick(l.r, []string{"/", "app"})
+	target := pick(l.r, []string{"/", "app", olderTarget})
 	var names []string
 	for _, n := range slices.Sorted(maps.Keys(l.hosts)) {
 		names = append(names, n)
@@ -173,15 +183,20 @@ func (l *lifecycle) match(u lifeUpload) {
 	u.host.live[a.Target], u.host.scanned[a.Target] = a.SHA256, true
 }
 
-// finishRun reports a complete run that found one target and no other.
+// finishRun reports a complete run that found one target and no other, and a
+// container of each image.
 func (l *lifecycle) finishRun(name, target string) {
 	h := l.startRun(name)
 	if h == nil {
 		return
 	}
 	l.did("%s finishes a run with only %s", name, target)
-	_, err := l.st.CompleteRun(l.t.Context(), store.IngestMeta{Host: name, Kind: "vm"}, "ok", []string{target})
+	_, err := l.st.CompleteRunWithImages(l.t.Context(), store.IngestMeta{Host: name, Kind: "vm"}, "ok", []string{target}, []store.ContainerImage{
+		{Container: "older", Ref: "app", Repository: "app", ImageID: olderImage},
+		{Container: "newer", Ref: "app", Repository: "app", ImageID: newerImage},
+	}, nil)
 	l.must(err)
+	h.listed = true
 	maps.DeleteFunc(h.live, func(tg, _ string) bool { return tg != target })
 }
 
@@ -283,11 +298,12 @@ func (l *lifecycle) check() {
 		}
 		targets, err := l.st.HostTargets(ctx, row.ID)
 		l.must(err)
-		live := map[string]string{}
+		live, ids := map[string]string{}, map[string]int64{}
 		for _, tg := range targets {
 			if tg.RetiredAt != "" {
 				continue
 			}
+			ids[tg.Name] = tg.ID
 			sha, _, err := l.st.TargetSBOM(ctx, tg.ID)
 			l.must(err)
 			if live[tg.Name] = sha; h.live[tg.Name] == "" {
@@ -296,6 +312,20 @@ func (l *lifecycle) check() {
 		}
 		if !maps.Equal(live, h.live) {
 			l.t.Errorf("%s shows %v, want %v", row.Name, live, h.live)
+		}
+		if h.listed {
+			images, err := l.st.ListImages(ctx, store.ImageFilter{HostID: row.ID}, store.Page{})
+			l.must(err)
+			got, want := map[string]int64{}, map[string]int64{olderImage: ids["app"], newerImage: ids["app"]}
+			if ids[olderTarget] != 0 {
+				want[olderImage] = ids[olderTarget]
+			}
+			for _, img := range images.Items {
+				got[img.ImageID] = img.TargetID
+			}
+			if !maps.Equal(got, want) {
+				l.t.Errorf("%s: images link to targets %v, want %v", row.Name, got, want)
+			}
 		}
 		scans, err := l.st.ListScans(ctx, store.ScanFilter{HostID: row.ID}, store.Page{Size: 200})
 		l.must(err)
