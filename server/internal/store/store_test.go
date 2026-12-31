@@ -2477,11 +2477,13 @@ func TestDeleteCentralTargetClosesFindings(t *testing.T) {
 		}
 		return c
 	}
-	scan := func(ref, host, kind string) {
+	scan := func(ref, host, kind string) *IngestResult {
 		t.Helper()
-		if _, err := st.IngestReport(ctx, IngestMeta{Host: host, Kind: kind, Target: ref, Source: "server"}, fixture(t, "alpine312.json")); err != nil {
+		res, err := st.IngestReport(ctx, IngestMeta{Host: host, Kind: kind, Target: ref, Source: "server"}, fixture(t, "alpine312.json"))
+		if err != nil {
 			t.Fatal(err)
 		}
+		return res
 	}
 	// state is "<open targets>/<targets>" of a host, or "gone".
 	state := func(host string) string {
@@ -2524,9 +2526,11 @@ func TestDeleteCentralTargetClosesFindings(t *testing.T) {
 
 	remove(a, "registry", "1/2")
 	remove(never, "never-scanned", "gone")
-	// Adding it again brings it back.
+	// Adding it again brings it back, and what was known does not alert again.
 	a = add("alpine:3.20", "registry")
-	scan(a.Ref, "registry", "central")
+	if res := scan(a.Ref, "registry", "central"); res.Findings == 0 || len(res.NewFindings) > 0 {
+		t.Errorf("added again: %d of %d findings alert, want none", len(res.NewFindings), res.Findings)
+	}
 	if got := state("registry"); got != "2/2" {
 		t.Errorf("added again: %s, want 2/2", got)
 	}
