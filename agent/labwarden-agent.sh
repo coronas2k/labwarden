@@ -842,18 +842,38 @@ docker_inventory() {
 	return "$_bad"
 }
 
-# image_target <image-id> <ref>: the name of its scan. The dashboard links the
-# container <label>/<name> to "<ref> (<label>)" and cuts names at 512 bytes; the
-# label must survive that, or a user's scan would pass for root's. No image
-# reference starts with "/", but the name of a scanned directory does.
+# image_target <image-id> <ref> [<suffix>]: the name of its scan. The dashboard
+# links the container <label>/<name> to "<ref> (<label>)" and cuts names at 512
+# bytes; suffix and label must survive that, or a user's scan would pass for
+# root's. No image reference starts with "/", but the name of a scanned
+# directory does.
 image_target() {
-	_name=$2
-	case "$_name" in "" | sha256:* | /*) _name=$(printf '%.12s' "${1#sha256:}") ;; esac
-	if [ -n "$ENGINE_LABEL" ]; then
-		_max=$((509 - ${#ENGINE_LABEL}))
-		_name="$(printf "%.${_max}s" "$_name") ($ENGINE_LABEL)"
-	fi
-	printf '%s' "$_name"
+	_name=$2 _end="${3:-}${ENGINE_LABEL:+ ($ENGINE_LABEL)}"
+	case "$_name" in "" | sha256:* | /*) _name=$(short_id "$1") ;; esac
+	[ -z "$_end" ] || _name=$(printf "%.$((512 - ${#_end}))s" "$_name")
+	printf '%s%s' "$_name" "$_end"
+}
+
+short_id() { printf '%.12s' "${1#sha256:}"; }
+
+# image_targets: the name of each image in $WORK/images.txt, one per line, into
+# $WORK/names.txt. When a tag moved and only some of its containers were started
+# again, several running images share a reference. The one the tag points to now
+# keeps the plain name; the others are "<ref>@<image ID>", or the dashboard
+# would show one of them for all.
+image_targets() {
+	while read -r id cid ref; do
+		image_target "$id" "$ref" && echo
+	done <"$WORK/images.txt" >"$WORK/names.txt"
+	sort "$WORK/names.txt" | uniq -d >"$WORK/shared.txt"
+	[ -s "$WORK/shared.txt" ] || return 0
+	while read -r id cid ref && IFS= read -r name <&4; do
+		if grep -qxF -e "$name" "$WORK/shared.txt" && [ "$(short_id "$(image_id_of "$ref")")" != "$(short_id "$id")" ]; then
+			name=$(image_target "$id" "$ref" "@$(short_id "$id")")
+		fi
+		printf '%s\n' "$name"
+	done <"$WORK/images.txt" 4<"$WORK/names.txt" >"$WORK/names.new"
+	mv "$WORK/names.new" "$WORK/names.txt"
 }
 
 image_id_of() { # image_id_of <name>: current image ID behind a tag
@@ -927,9 +947,6 @@ unchanged() {
 	# Not a plain number (shell arithmetic would read 08 as bad octal): no cache.
 	case "$LABWARDEN_RESCAN_DAYS" in "" | 0* | *[!0-9]*) return 1 ;; esac
 	[ -f "$SCANNED" ] && [ -f "$WORK/held" ] || return 1
-	# The dashboard keeps one SBOM per name. While two running images share a
-	# name (a rolling update), catalog both, or they would take turns.
-	[ "$(grep -cxF -e "$2" "$WORK/names.txt")" -eq 1 ] || return 1
 	_now=$(date +%s)
 	# The name goes through the environment: awk -v would read its backslashes.
 	_last=$(NAME=$2 awk -v id="$1" -v v="$TOOLS/$ENGINE_TRUST" -v max="$_now" -v min=$((_now - LABWARDEN_RESCAN_DAYS * 86400)) '
@@ -1290,11 +1307,8 @@ main() {
 			_inv=$(sed -e 's/^\[//' -e 's/\]$//' "$WORK/inventory.json")
 			[ -z "$_inv" ] || images="$images${images:+,}$_inv"
 			sort -u -k1,1 "$WORK/images.raw" >"$WORK/images.txt"
-			while read -r id cid ref; do
-				image_target "$id" "$ref" && echo
-			done <"$WORK/images.txt" >"$WORK/names.txt"
-			while read -r id cid ref; do
-				name=$(image_target "$id" "$ref")
+			image_targets
+			while read -r id cid ref && IFS= read -r name <&4; do
 				add_target "$name"
 				if _last=$(unchanged "$id" "$name") && image_kept "$id"; then
 					log info "$name has not changed since its last upload; not cataloged again"
@@ -1314,7 +1328,7 @@ main() {
 				else
 					failed=$((failed + 1))
 				fi
-			done <"$WORK/images.txt"
+			done <"$WORK/images.txt" 4<"$WORK/names.txt"
 		done 3<"$WORK/engines"
 		mv "$SCANNED.new" "$SCANNED"
 		if [ "$_listed" -eq 1 ]; then images="[$images]"; else images=""; fi

@@ -158,6 +158,33 @@ func (s *Store) IngestReport(ctx context.Context, m IngestMeta, rep *grype.Repor
 		rows.Close()
 	}
 
+	// An image that lost its tag to another one gets a target of its own. Its
+	// findings were known under the plain name: they keep their age and do not
+	// alert again. That target's last two scans are kept, so it does not matter
+	// which of the two images is matched first.
+	known := prev
+	if name, short, label := splitImageTarget(targetName); !prevScan.Valid && short != "" {
+		known = map[findingKey]string{}
+		rows, err := tx.QueryContext(ctx, `SELECT f.vuln_id, f.pkg_name, f.pkg_type, f.location, MIN(f.first_seen)
+			FROM targets t JOIN scans s ON s.target_id = t.id JOIN findings f ON f.scan_id = s.id
+			WHERE t.host_id = ? AND t.name = ? GROUP BY 1, 2, 3, 4`, hostID, engineTarget(name, label))
+		if err != nil {
+			return nil, err
+		}
+		defer rows.Close()
+		for rows.Next() {
+			var k findingKey
+			var fs string
+			if err := rows.Scan(&k.vulnID, &k.pkgName, &k.pkgType, &k.location, &fs); err != nil {
+				return nil, err
+			}
+			known[k] = fs
+		}
+		if err := rows.Err(); err != nil {
+			return nil, err
+		}
+	}
+
 	type dedupVal struct {
 		maxRank int
 		fixable bool
@@ -180,7 +207,7 @@ func (s *Store) IngestReport(ctx context.Context, m IngestMeta, rep *grype.Repor
 		}
 		v.fixable = v.fixable || fixed
 		current[k] = v
-		if _, ok := prev[k]; !ok {
+		if _, ok := known[k]; !ok {
 			if prevScan.Valid {
 				newCount++
 			}
@@ -264,7 +291,7 @@ func (s *Store) IngestReport(ctx context.Context, m IngestMeta, rep *grype.Repor
 	defer fstmt.Close()
 	for _, f := range findings {
 		fs := ts
-		if p, ok := prev[findingKey{f.VulnID, f.PkgName, f.PkgType, f.Location}]; ok {
+		if p, ok := known[findingKey{f.VulnID, f.PkgName, f.PkgType, f.Location}]; ok {
 			fs = p
 		}
 		if _, err := fstmt.ExecContext(ctx, scanID, f.VulnID, f.Severity, grype.SeverityRank(f.Severity), f.PkgName, f.PkgVersion,
@@ -330,29 +357,37 @@ func (s *Store) IngestReport(ctx context.Context, m IngestMeta, rep *grype.Repor
 // agent names an image target after the container's ref (Config.Image), or the
 // 12-char image_id prefix when started from a bare ID. Sibling containers
 // sharing the scanned image_id (deduplicated to one scan by the agent) point
-// at the same target.
+// at the same target. An image that shares its ref with another one can have a
+// target of its own (see splitImageTarget), and then links only to that.
 func linkContainerImagesTx(ctx context.Context, tx *sql.Tx, hostID, targetID int64, target, targetType string) error {
 	if targetType == "filesystem" {
 		return nil
 	}
 	// "<name> (<label>)" is an image of a labelled engine: only containers named
 	// <label>/... are on it (see engineLabel), and only they link to it.
-	name, label := target, ""
-	if i := strings.LastIndex(target, " ("); i > 0 && strings.HasSuffix(target, ")") {
-		name, label = target[:i], target[i+2:len(target)-1]
-	}
+	name, short, label := splitImageTarget(target)
 	const sameEngine = `substr(container, 1, instr(container, '/')) = ?`
-	prefix, refLen := "", 512
+	prefix, suffix, refLen := "", "", 512
 	if label != "" {
-		prefix, refLen = label+"/", maxEngineName(label)
+		prefix, suffix, refLen = label+"/", " ("+label+")", maxEngineName(label)
+	}
+	if short != "" {
+		if _, err := tx.ExecContext(ctx, `UPDATE container_images SET target_id = ?
+			WHERE host_id = ? AND `+sameEngine+` AND substr(replace(image_id,'sha256:',''),1,12) = ?`,
+			targetID, hostID, prefix, short); err != nil {
+			return fmt.Errorf("link container images: %w", err)
+		}
+		return nil
 	}
 	if _, err := tx.ExecContext(ctx, `
 		UPDATE container_images SET target_id = ?
 		WHERE host_id = ? AND `+sameEngine+` AND (
 		  substr(ref,1,?) = ? OR substr(replace(image_id,'sha256:',''),1,12) = ?
 		  OR image_id IN (SELECT image_id FROM container_images WHERE host_id = ? AND `+sameEngine+`
-		    AND (substr(ref,1,?) = ? OR substr(replace(image_id,'sha256:',''),1,12) = ?)))`,
-		targetID, hostID, prefix, refLen, name, name, hostID, prefix, refLen, name, name); err != nil {
+		    AND (substr(ref,1,?) = ? OR substr(replace(image_id,'sha256:',''),1,12) = ?)))
+		  AND NOT EXISTS (SELECT 1 FROM targets t WHERE t.host_id = container_images.host_id AND t.retired_at IS NULL
+		    AND substr(t.name, -13 - length(?)) = '@' || substr(replace(image_id,'sha256:',''),1,12) || ?)`,
+		targetID, hostID, prefix, refLen, name, name, hostID, prefix, refLen, name, name, suffix, suffix); err != nil {
 		return fmt.Errorf("link container images: %w", err)
 	}
 	return nil

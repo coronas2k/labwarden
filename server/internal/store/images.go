@@ -51,10 +51,12 @@ func replaceHostImagesTx(ctx context.Context, tx *sql.Tx, hostID int64, imgs []C
 	// The agent (agent/labwarden-agent.sh) scans one target per distinct
 	// image_id and names it after the container's Config.Image (ref), or the
 	// 12-char image_id prefix when the container was started from a bare ID.
-	// Link each container to its target so its findings show on the image.
+	// Images that share a ref get "<ref>@<image_id prefix>", except the one the
+	// tag points to. Link each container to its target so its findings show on the image.
 	// On a host with several engines (rootless Podman), containers are named
 	// <label>/<container> and only link to targets of that label.
 	targets := map[string]int64{}
+	ownTargets := map[string]int64{} // of images that share their ref, by "<label>/<image_id prefix>"
 	trows, err := tx.QueryContext(ctx, `SELECT name, id FROM targets WHERE host_id=? AND retired_at IS NULL`, hostID)
 	if err != nil {
 		return err
@@ -67,6 +69,9 @@ func replaceHostImagesTx(ctx context.Context, tx *sql.Tx, hostID int64, imgs []C
 			return err
 		}
 		targets[name] = id
+		if _, short, label := splitImageTarget(name); short != "" {
+			ownTargets[label+"/"+short] = id
+		}
 	}
 	if err := trows.Err(); err != nil {
 		trows.Close()
@@ -77,7 +82,10 @@ func replaceHostImagesTx(ctx context.Context, tx *sql.Tx, hostID int64, imgs []C
 	byImageID := map[string]int64{}
 	for i, c := range imgs {
 		label := engineLabel(c.Container)
-		id := targets[engineTarget(c.Ref, label)]
+		id := ownTargets[label+"/"+shortID(c.ImageID)]
+		if id == 0 {
+			id = targets[engineTarget(c.Ref, label)]
+		}
 		if id == 0 {
 			id = targets[engineTarget(shortID(c.ImageID), label)]
 		}
@@ -512,6 +520,21 @@ func engineTarget(name, label string) string {
 // engine: a target has at most 512 bytes, label included.
 func maxEngineName(label string) int {
 	return max(0, 512-len(label)-len(" ()"))
+}
+
+// splitImageTarget takes the name of an image target apart:
+// "<name>@<image_id prefix> (<label>)". The prefix is there only for an image
+// that shares its ref with the one the tag points to now, the label only on a
+// labelled engine.
+func splitImageTarget(target string) (name, short, label string) {
+	name = target
+	if i := strings.LastIndex(name, " ("); i > 0 && strings.HasSuffix(name, ")") {
+		name, label = name[:i], name[i+2:len(name)-1]
+	}
+	if i := len(name) - 13; i > 0 && name[i] == '@' && strings.Trim(name[i+1:], "0123456789abcdef") == "" {
+		name, short = name[:i], name[i+1:]
+	}
+	return name, short, label
 }
 
 func shortID(id string) string {
